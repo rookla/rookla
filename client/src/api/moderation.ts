@@ -1,0 +1,146 @@
+// Moderation, reports, operator tools and account endpoints (milestone M3).
+// Mirrors `crates/opencom-proto/src/moderation.rs`.
+
+import type { ApiClient } from "./client";
+import type { Id, User } from "./types";
+
+export interface Account {
+  user: User;
+  is_admin: boolean;
+}
+
+export interface Ban {
+  user: User;
+  reason: string | null;
+  actor_id: Id | null;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: Id;
+  guild_id: Id;
+  actor: User | null;
+  action: string;
+  target_id: Id | null;
+  details: Record<string, string>;
+  created_at: string;
+}
+
+export const REPORT_CATEGORIES = [
+  "spam",
+  "harassment",
+  "hate",
+  "violence",
+  "sexual",
+  "illegal",
+  "other",
+] as const;
+export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
+export type ReportStatus = "open" | "resolved" | "dismissed";
+
+export interface Report {
+  id: Id;
+  guild_id: Id | null;
+  channel_id: Id;
+  message_id: Id;
+  reporter: User;
+  reported_user: User;
+  category: ReportCategory;
+  reason: string;
+  message_content: string;
+  status: ReportStatus;
+  escalated: boolean;
+  resolution: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface AdminUser {
+  user: User;
+  is_admin: boolean;
+  suspended: boolean;
+  suspension_reason: string | null;
+  created_at: string;
+}
+
+export interface ResolveRequest {
+  status: "resolved" | "dismissed";
+  resolution?: string;
+  delete_message?: boolean;
+}
+
+const q = (params: Record<string, string | undefined>) => {
+  const s = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) s.set(k, v);
+  const str = s.toString();
+  return str ? `?${str}` : "";
+};
+
+// ---------------------------------------------------------------- account
+
+export const getAccount = (api: ApiClient) => api.request<Account>("GET", "/users/@me/account");
+export const updateMe = (api: ApiClient, displayName: string) =>
+  api.request<User>("PATCH", "/users/@me", { display_name: displayName });
+export const changePassword = (api: ApiClient, current: string, next: string) =>
+  api.request<void>("POST", "/users/@me/password", {
+    current_password: current,
+    new_password: next,
+  });
+export const myReports = (api: ApiClient) => api.request<Report[]>("GET", "/users/@me/reports");
+
+// ------------------------------------------------------------ moderation
+
+export const kick = (api: ApiClient, guildId: Id, userId: Id, reason?: string) =>
+  api.request<void>("DELETE", `/guilds/${guildId}/members/${userId}${q({ reason })}`);
+export const ban = (
+  api: ApiClient,
+  guildId: Id,
+  userId: Id,
+  reason?: string,
+  deleteMessageSeconds?: number,
+) =>
+  api.request<void>("PUT", `/guilds/${guildId}/bans/${userId}`, {
+    reason: reason || null,
+    delete_message_seconds: deleteMessageSeconds || null,
+  });
+export const unban = (api: ApiClient, guildId: Id, userId: Id) =>
+  api.request<void>("DELETE", `/guilds/${guildId}/bans/${userId}`);
+export const listBans = (api: ApiClient, guildId: Id) =>
+  api.request<Ban[]>("GET", `/guilds/${guildId}/bans`);
+export const auditLog = (api: ApiClient, guildId: Id, before?: Id) =>
+  api.request<AuditLogEntry[]>("GET", `/guilds/${guildId}/audit-log${q({ before, limit: "50" })}`);
+
+// --------------------------------------------------------------- reports
+
+export const reportMessage = (
+  api: ApiClient,
+  channelId: Id,
+  messageId: Id,
+  category: ReportCategory,
+  reason: string,
+  escalate: boolean,
+) =>
+  api.request<Report>("POST", `/channels/${channelId}/messages/${messageId}/report`, {
+    category,
+    reason,
+    escalate,
+  });
+export const guildReports = (api: ApiClient, guildId: Id, status: ReportStatus = "open") =>
+  api.request<Report[]>("GET", `/guilds/${guildId}/reports${q({ status })}`);
+export const resolveGuildReport = (api: ApiClient, guildId: Id, reportId: Id, req: ResolveRequest) =>
+  api.request<Report>("POST", `/guilds/${guildId}/reports/${reportId}/resolve`, req);
+export const escalateGuildReport = (api: ApiClient, guildId: Id, reportId: Id) =>
+  api.request<Report>("POST", `/guilds/${guildId}/reports/${reportId}/escalate`);
+
+// ----------------------------------------------------------------- admin
+
+export const adminReports = (api: ApiClient, status: ReportStatus = "open") =>
+  api.request<Report[]>("GET", `/admin/reports${q({ status })}`);
+export const adminResolveReport = (api: ApiClient, reportId: Id, req: ResolveRequest) =>
+  api.request<Report>("POST", `/admin/reports/${reportId}/resolve`, req);
+export const adminUsers = (api: ApiClient, query: string) =>
+  api.request<AdminUser[]>("GET", `/admin/users${q({ q: query })}`);
+export const suspendUser = (api: ApiClient, userId: Id, reason?: string) =>
+  api.request<AdminUser>("PUT", `/admin/users/${userId}/suspension`, { reason: reason || null });
+export const unsuspendUser = (api: ApiClient, userId: Id) =>
+  api.request<AdminUser>("DELETE", `/admin/users/${userId}/suspension`);

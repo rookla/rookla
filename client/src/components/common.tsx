@@ -7,6 +7,9 @@ import { ApiError } from "../api/client";
 /** Translates an API error code, falling back to a generic message. */
 export function errorText(t: TFunction, err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.code === "rate_limited") {
+      return t("errors.rate_limited", { seconds: err.retryAfter ?? 1 });
+    }
     return t(`errors.${err.code}`, { defaultValue: t("errors.unknown_error") });
   }
   return t("errors.unknown_error");

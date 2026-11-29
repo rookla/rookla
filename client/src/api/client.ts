@@ -18,6 +18,8 @@ export class ApiError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    /** Seconds to wait before retrying (429 responses). */
+    public readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -89,6 +91,11 @@ export class ApiClient {
     });
   }
 
+  /** Called when the server revoked this session (e.g. logout elsewhere). */
+  invalidateSession() {
+    this.clearSession();
+  }
+
   private clearSession() {
     this.accessToken = null;
     this.refreshToken = null;
@@ -149,7 +156,13 @@ export class ApiClient {
     const data: unknown = text ? JSON.parse(text) : undefined;
     if (!res.ok) {
       const err = (data ?? {}) as Partial<ErrorBody>;
-      throw new ApiError(res.status, err.code ?? "unknown_error", err.message ?? res.statusText);
+      const retry = Number(res.headers.get("Retry-After"));
+      throw new ApiError(
+        res.status,
+        err.code ?? "unknown_error",
+        err.message ?? res.statusText,
+        Number.isFinite(retry) && retry > 0 ? retry : undefined,
+      );
     }
     return data as T;
   }

@@ -4,6 +4,8 @@ import type { ServerEvent } from "./types";
 export type GatewayStatus = "connecting" | "connected" | "reconnecting" | "closed";
 
 const INVALID_TOKEN = 4004;
+/** Logout, password change or suspension: do not reconnect. */
+const SESSION_REVOKED = 4005;
 const MAX_BACKOFF_MS = 30_000;
 
 /**
@@ -81,6 +83,11 @@ export class Gateway {
     ws.onclose = (ev) => {
       this.cleanup();
       if (this.stopped || this.ws !== ws) return;
+      if (ev.code === SESSION_REVOKED) {
+        this.stop();
+        this.api.invalidateSession();
+        return;
+      }
       if (ev.code === INVALID_TOKEN) {
         // Access token expired between fetch and identify; get a new one.
         this.attempts = Math.max(this.attempts, 1);
