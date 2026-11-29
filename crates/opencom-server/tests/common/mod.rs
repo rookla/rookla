@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use opencom_proto::api::TokenResponse;
 use opencom_server::config::Config;
 use opencom_server::keys::ServerKey;
+use opencom_server::ratelimit::{RateLimits, Rule};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -23,10 +24,21 @@ pub struct TestServer {
 }
 
 pub async fn spawn(db: PgPool) -> TestServer {
+    spawn_with(db, |_| {}).await
+}
+
+/// Spawns a server after adjusting the test configuration. Defaults: the
+/// user `admin` is a server operator; the auth rate limit is generous so
+/// tests can register many users from 127.0.0.1.
+pub async fn spawn_with(db: PgPool, adjust: impl FnOnce(&mut Config)) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_name = format!("localhost:{}", addr.port());
-    let config = Config {
+    let limits = RateLimits {
+        auth: Rule::new(1000, 60),
+        ..RateLimits::default()
+    };
+    let mut config = Config {
         server_name: server_name.clone(),
         bind_addr: addr,
         public_url: format!("http://{addr}"),
@@ -34,10 +46,15 @@ pub async fn spawn(db: PgPool) -> TestServer {
         database_url: String::new(),
         worker_id: 1,
         registration_open: true,
+        admins: vec!["admin".to_owned()],
+        trusted_proxy: None,
+        limits,
     };
+    adjust(&mut config);
     let key = ServerKey::from_signing_key(ServerKey::generate().unwrap());
     let state = opencom_server::build_state(config, key, db).unwrap();
-    let app = opencom_server::routes::router(state);
+    let app =
+        opencom_server::routes::router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     TestServer {
         addr,

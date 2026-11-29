@@ -25,6 +25,7 @@ use tokio::time::{interval_at, timeout, Instant};
 
 use crate::api::{guild_access, load_guild_detail, load_user, users::list_dms, visible_channels};
 use crate::events::{Envelope, Topic};
+use crate::guard::Control;
 use crate::state::{db_id, sf, AppState};
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,6 +40,11 @@ pub mod codes {
     pub const DECODE_ERROR: u16 = 4001;
     pub const NOT_AUTHENTICATED: u16 = 4003;
     pub const AUTHENTICATION_FAILED: u16 = 4004;
+    /// The session was revoked (logout, password change, suspension).
+    /// The client must not reconnect with the same credentials.
+    pub const SESSION_REVOKED: u16 = 4005;
+    /// The user has too many concurrent gateway connections.
+    pub const TOO_MANY_CONNECTIONS: u16 = 4008;
     pub const SESSION_TIMEOUT: u16 = 4009;
     /// The client fell behind; it should reconnect and resync.
     pub const RESYNC: u16 = 4010;
@@ -89,12 +95,32 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
         close(&mut socket, codes::NOT_AUTHENTICATED, "expected identify").await;
         return Ok(());
     };
-    let Some(user_id) = state.tokens.verify_access(&token) else {
+    let Some(claims) = state.tokens.verify_access_claims(&token) else {
         close(&mut socket, codes::AUTHENTICATION_FAILED, "invalid token").await;
+        return Ok(());
+    };
+    let user_id = claims.user_id;
+    let session_id = claims.session_id;
+    if !state.guard.is_allowed(user_id, session_id) {
+        close(&mut socket, codes::SESSION_REVOKED, "session revoked").await;
+        return Ok(());
+    }
+    // Held for the lifetime of the connection.
+    let Some(_slot) = state
+        .guard
+        .acquire_gateway(user_id, state.config.limits.gateway_connections)
+    else {
+        close(
+            &mut socket,
+            codes::TOO_MANY_CONNECTIONS,
+            "too many connections",
+        )
+        .await;
         return Ok(());
     };
 
     // 2. Subscribe first, then snapshot.
+    let mut control = state.guard.subscribe();
     let mut events = state.bus.subscribe();
     let (ready, mut session) = match build_ready(&state, user_id).await {
         Ok(r) => r,
@@ -147,6 +173,23 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                         socket.send(WsMessage::Text(envelope.json.clone().into())).await?;
                     }
                     Route::Replace(event) => send_event(&mut socket, &event).await?,
+                }
+            }
+            signal = control.recv() => {
+                let revoked = match signal {
+                    Ok(Control::RevokeSession { user, session }) => {
+                        user == user_id && session_id == Some(session)
+                    }
+                    Ok(Control::RevokeUser { user, except }) => {
+                        user == user_id && (except.is_none() || except != session_id)
+                    }
+                    // Missed signals: fall back to the authoritative check.
+                    Err(RecvError::Lagged(_)) => !state.guard.is_allowed(user_id, session_id),
+                    Err(RecvError::Closed) => false,
+                };
+                if revoked {
+                    close(&mut socket, codes::SESSION_REVOKED, "session revoked").await;
+                    break;
                 }
             }
             _ = check.tick() => {

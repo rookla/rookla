@@ -71,6 +71,15 @@ pub async fn create(
         Topic::Guild(guild_id),
         ServerEvent::ChannelCreate(channel.clone()),
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::CHANNEL_CREATE,
+        Some(channel.id),
+        &[("name", channel.name.as_deref().unwrap_or(""))],
+    )
+    .await;
     channel.my_permissions = my_channel_permissions(&state, channel.id, me).await;
     Ok((StatusCode::CREATED, Json(channel)))
 }
@@ -115,6 +124,15 @@ pub async fn update(
         Topic::Guild(guild_id),
         ServerEvent::ChannelUpdate(channel.clone()),
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::CHANNEL_UPDATE,
+        Some(channel.id),
+        &[("name", channel.name.as_deref().unwrap_or(""))],
+    )
+    .await;
     channel.my_permissions = my_channel_permissions(&state, channel.id, me).await;
     Ok(Json(channel))
 }
@@ -143,6 +161,15 @@ pub async fn delete(
             guild_id: Some(guild_id),
         },
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::CHANNEL_DELETE,
+        Some(channel_id),
+        &[],
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -200,6 +227,20 @@ pub async fn set_overwrite(
     .execute(&state.db)
     .await?;
 
+    let (allow_s, deny_s) = (allow.to_string(), deny.to_string());
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::OVERWRITE_SET,
+        Some(target_id),
+        &[
+            ("channel", &channel_id.to_string()),
+            ("allow", &allow_s),
+            ("deny", &deny_s),
+        ],
+    )
+    .await;
     respond_with_channel(&state, row, guild_id, me).await
 }
 
@@ -238,6 +279,15 @@ pub async fn delete_overwrite(
         .bind(db_id(target_id))
         .execute(&state.db)
         .await?;
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::OVERWRITE_DELETE,
+        Some(target_id),
+        &[("channel", &channel_id.to_string())],
+    )
+    .await;
     respond_with_channel(&state, row, guild_id, me).await
 }
 

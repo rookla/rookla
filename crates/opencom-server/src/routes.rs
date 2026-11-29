@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, Method};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use opencom_proto::{WellKnown, PROTOCOL_VERSION};
@@ -11,6 +13,7 @@ use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
+use crate::error::ApiError;
 use crate::state::AppState;
 use crate::{api, gateway};
 
@@ -40,9 +43,87 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/.well-known/opencom", get(well_known))
         .nest("/api/v0", api)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn(harden))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Requests taking longer than this are aborted with 503.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Applies request timeouts, security headers and a uniform JSON error
+/// format for errors produced by the framework itself (malformed JSON,
+/// bad path parameters, unknown routes, oversized bodies, ...).
+async fn harden(req: Request, next: Next) -> Response {
+    // WebSocket upgrades answer immediately; the connection lives on.
+    let is_upgrade = req.headers().contains_key(header::UPGRADE);
+    let mut response = if is_upgrade {
+        next.run(req).await
+    } else {
+        match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+            Ok(response) => response,
+            Err(_) => ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "timeout",
+                "the request took too long",
+            )
+            .into_response(),
+        }
+    };
+
+    let status = response.status();
+    let is_json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if (status.is_client_error() || status.is_server_error()) && !is_json {
+        let (parts, body) = response.into_parts();
+        let text = axum::body::to_bytes(body, 4096).await.unwrap_or_default();
+        let message = String::from_utf8_lossy(&text).trim().to_owned();
+        let code = match status.as_u16() {
+            404 => "not_found",
+            405 => "method_not_allowed",
+            408 => "timeout",
+            413 => "payload_too_large",
+            415 => "unsupported_media_type",
+            400 | 422 => "invalid_request",
+            s if s >= 500 => "internal_error",
+            _ => "bad_request",
+        };
+        let message = if message.is_empty() {
+            status.canonical_reason().unwrap_or("error").to_lowercase()
+        } else {
+            message
+        };
+        let mut fixed = ApiError::new(status, code, message).into_response();
+        // Keep headers such as Allow or Retry-After.
+        for (name, value) in parts.headers.iter() {
+            if name != header::CONTENT_TYPE && name != header::CONTENT_LENGTH {
+                fixed.headers_mut().insert(name.clone(), value.clone());
+            }
+        }
+        response = fixed;
+    }
+
+    let headers = response.headers_mut();
+    let set = |headers: &mut axum::http::HeaderMap, name: &'static str, value: &'static str| {
+        headers
+            .entry(name)
+            .or_insert(axum::http::HeaderValue::from_static(value));
+    };
+    set(headers, "x-content-type-options", "nosniff");
+    set(headers, "referrer-policy", "no-referrer");
+    set(headers, "x-frame-options", "DENY");
+    set(
+        headers,
+        "content-security-policy",
+        "default-src 'none'; frame-ancestors 'none'",
+    );
+    // API responses may contain tokens or private data.
+    set(headers, "cache-control", "no-store");
+    response
 }
 
 async fn health() -> Json<Value> {

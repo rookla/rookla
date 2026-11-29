@@ -2,13 +2,16 @@
 //! lets integration tests build the full application in-process.
 
 pub mod api;
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
 pub mod gateway;
+pub mod guard;
 pub mod ids;
 pub mod keys;
+pub mod ratelimit;
 pub mod routes;
 pub mod state;
 
@@ -37,7 +40,16 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .await
         .context("connecting to database")?;
     MIGRATOR.run(&db).await.context("running migrations")?;
-    build_state(config, key, db)
+    let suspended: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE suspended_at IS NOT NULL")
+            .fetch_all(&db)
+            .await
+            .context("loading suspended users")?;
+    let state = build_state(config, key, db)?;
+    state
+        .guard
+        .load_suspended(suspended.into_iter().map(state::sf));
+    Ok(state)
 }
 
 /// Builds the state from already prepared parts (used by tests).
@@ -50,5 +62,7 @@ pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<App
         db,
         tokens,
         bus: EventBus::new(),
+        guard: guard::Guard::new(),
+        limiter: Box::new(ratelimit::MemoryLimiter::default()),
     }))
 }

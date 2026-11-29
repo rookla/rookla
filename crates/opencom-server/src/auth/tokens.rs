@@ -61,6 +61,41 @@ impl TokenService {
             .map_err(|e| anyhow!("signing failed: {e}"))
     }
 
+    /// Issues an access token bound to a session (refresh token family), so
+    /// revoking the session also rejects its access tokens.
+    pub fn issue_session_access(&self, user_id: Snowflake, session: Snowflake) -> Result<String> {
+        let mut claims =
+            Claims::new_expires_in(&ACCESS_TOKEN_TTL).map_err(|e| anyhow!("claims: {e}"))?;
+        claims
+            .issuer(&self.server_name)
+            .and_then(|()| claims.audience(&self.server_name))
+            .and_then(|()| claims.subject(&user_id.to_string()))
+            .and_then(|()| claims.add_additional("sid", session.to_string()))
+            .map_err(|e| anyhow!("claims: {e}"))?;
+        public::sign(&self.secret, &claims, None, Some(ACCESS_PURPOSE))
+            .map_err(|e| anyhow!("signing failed: {e}"))
+    }
+
+    /// Verifies an access token and returns its user and session.
+    pub fn verify_access_claims(&self, token: &str) -> Option<AccessClaims> {
+        let untrusted = UntrustedToken::<Public, V4>::try_from(token).ok()?;
+        let mut rules = ClaimsValidationRules::new();
+        rules.validate_issuer_with(&self.server_name);
+        rules.validate_audience_with(&self.server_name);
+        let trusted =
+            public::verify(&self.public, &untrusted, &rules, None, Some(ACCESS_PURPOSE)).ok()?;
+        let claims = trusted.payload_claims()?;
+        let user_id = claims.get_claim("sub")?.as_str()?.parse().ok()?;
+        let session_id = claims
+            .get_claim("sid")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse().ok());
+        Some(AccessClaims {
+            user_id,
+            session_id,
+        })
+    }
+
     /// Verifies an access token and returns the user id, or `None`.
     pub fn verify_access(&self, token: &str) -> Option<Snowflake> {
         let untrusted = UntrustedToken::<Public, V4>::try_from(token).ok()?;
@@ -76,6 +111,14 @@ impl TokenService {
             .parse()
             .ok()
     }
+}
+
+/// Verified contents of an access token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessClaims {
+    pub user_id: Snowflake,
+    /// Refresh token family the token was issued for.
+    pub session_id: Option<Snowflake>,
 }
 
 /// A new random refresh token and the hash to store for it.
@@ -116,6 +159,18 @@ mod tests {
         assert_eq!(b.verify_access(&token), None);
         assert_eq!(a.verify_access("v4.public.garbage"), None);
         assert_eq!(a.verify_access(""), None);
+    }
+
+    #[test]
+    fn session_claim_roundtrip() {
+        let svc = service("a.example");
+        let token = svc
+            .issue_session_access(Snowflake(7), Snowflake(99))
+            .unwrap();
+        let claims = svc.verify_access_claims(&token).unwrap();
+        assert_eq!(claims.user_id, Snowflake(7));
+        assert_eq!(claims.session_id, Some(Snowflake(99)));
+        assert_eq!(svc.verify_access(&token), Some(Snowflake(7)));
     }
 
     #[test]

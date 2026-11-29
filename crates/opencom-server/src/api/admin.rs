@@ -1,0 +1,221 @@
+//! Server operator endpoints (`/admin/...`).
+//!
+//! Operators are the local users listed in `OPENCOM_ADMINS`. They handle
+//! escalated reports, suspend accounts and can delete guilds hosted on
+//! this server.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use opencom_proto::gateway::ServerEvent;
+use opencom_proto::moderation::{
+    AdminUser, AdminUserQuery, Report, ReportQuery, ReportStatus, ResolveReportRequest,
+    SuspendRequest,
+};
+use opencom_proto::Snowflake;
+use time::OffsetDateTime;
+
+use super::reports::{fetch_report, resolve, to_report, ReportRow, REPORT_SELECT};
+use crate::auth::AuthUser;
+use crate::error::{validate_text, ApiError, ApiResult};
+use crate::events::Topic;
+use crate::state::{db_id, AppState, UserRow};
+
+/// Fails with 403 unless `user` is a server operator.
+pub async fn require_admin(state: &AppState, user: Snowflake) -> ApiResult<()> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT username, home_server FROM users WHERE id = $1")
+            .bind(db_id(user))
+            .fetch_optional(&state.db)
+            .await?;
+    match row {
+        Some((username, home)) if state.is_admin_username(&username, home.as_deref()) => Ok(()),
+        _ => Err(ApiError::forbidden()),
+    }
+}
+
+/// `GET /admin/reports?status=&before=`: escalated reports.
+pub async fn reports(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<ReportQuery>,
+) -> ApiResult<Json<Vec<Report>>> {
+    require_admin(&state, me).await?;
+    let status = match query.status.unwrap_or(ReportStatus::Open) {
+        ReportStatus::Open => 0i16,
+        ReportStatus::Resolved => 1,
+        ReportStatus::Dismissed => 2,
+    };
+    let rows: Vec<ReportRow> = sqlx::query_as(&format!(
+        "{REPORT_SELECT} WHERE r.escalated AND r.status = $1 AND r.id < $2
+         ORDER BY r.id DESC LIMIT 50"
+    ))
+    .bind(status)
+    .bind(query.before.map(db_id).unwrap_or(i64::MAX))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(|r| to_report(&state, r)).collect(),
+    ))
+}
+
+/// `POST /admin/reports/{report}/resolve`
+pub async fn resolve_report(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(report_id): Path<Snowflake>,
+    Json(req): Json<ResolveReportRequest>,
+) -> ApiResult<Json<Report>> {
+    require_admin(&state, me).await?;
+    let row = fetch_report(&state, report_id).await?;
+    // Guild-internal reports stay with the guild's moderators.
+    if !row.is_escalated() {
+        return Err(ApiError::not_found("report"));
+    }
+    let report = resolve(&state, row, me, req).await?;
+    tracing::info!(report_id = %report.id, operator = %me, status = ?report.status, "report resolved");
+    Ok(Json(report))
+}
+
+#[derive(sqlx::FromRow)]
+struct AdminUserRow {
+    id: i64,
+    username: String,
+    home_server: Option<String>,
+    display_name: String,
+    suspended_at: Option<OffsetDateTime>,
+    suspension_reason: Option<String>,
+    created_at: OffsetDateTime,
+}
+
+const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, suspended_at,
+            suspension_reason, created_at FROM users";
+
+fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
+    let is_admin = state.is_admin_username(&r.username, r.home_server.as_deref());
+    AdminUser {
+        user: state.user_from_row(UserRow {
+            id: r.id,
+            username: r.username,
+            home_server: r.home_server,
+            display_name: r.display_name,
+        }),
+        is_admin,
+        suspended: r.suspended_at.is_some(),
+        suspension_reason: r.suspension_reason,
+        created_at: r.created_at,
+    }
+}
+
+/// `GET /admin/users?q=`: search users by username prefix.
+pub async fn users(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<AdminUserQuery>,
+) -> ApiResult<Json<Vec<AdminUser>>> {
+    require_admin(&state, me).await?;
+    let q = query.q.unwrap_or_default().trim().to_lowercase();
+    // Escape LIKE wildcards in the user input.
+    let pattern = format!(
+        "{}%",
+        q.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let rows: Vec<AdminUserRow> = sqlx::query_as(&format!(
+        "{ADMIN_USER_SELECT} WHERE username LIKE $1 ORDER BY username LIMIT 50"
+    ))
+    .bind(pattern)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(|r| to_admin_user(&state, r)).collect(),
+    ))
+}
+
+async fn fetch_admin_user(state: &AppState, id: Snowflake) -> ApiResult<AdminUser> {
+    let row: AdminUserRow = sqlx::query_as(&format!("{ADMIN_USER_SELECT} WHERE id = $1"))
+        .bind(db_id(id))
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+    Ok(to_admin_user(state, row))
+}
+
+/// `PUT /admin/users/{user}/suspension`
+pub async fn suspend(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+    body: Option<Json<SuspendRequest>>,
+) -> ApiResult<Json<AdminUser>> {
+    require_admin(&state, me).await?;
+    let target = fetch_admin_user(&state, user_id).await?;
+    if user_id == me || target.is_admin {
+        return Err(ApiError::bad_request(
+            "invalid_target",
+            "server operators cannot be suspended",
+        ));
+    }
+    let reason = match body.and_then(|Json(b)| b.reason) {
+        Some(r) if !r.trim().is_empty() => Some(validate_text(&r, 512, "reason")?),
+        _ => None,
+    };
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET suspended_at = now(), suspension_reason = $2 WHERE id = $1")
+        .bind(db_id(user_id))
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM refresh_tokens WHERE user_id = $1")
+        .bind(db_id(user_id))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    // Rejects all access tokens and closes gateway connections.
+    state.guard.set_suspended(user_id, true);
+    tracing::warn!(%user_id, operator = %me, "user suspended");
+    Ok(Json(fetch_admin_user(&state, user_id).await?))
+}
+
+/// `DELETE /admin/users/{user}/suspension`
+pub async fn unsuspend(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<AdminUser>> {
+    require_admin(&state, me).await?;
+    fetch_admin_user(&state, user_id).await?;
+    sqlx::query("UPDATE users SET suspended_at = NULL, suspension_reason = NULL WHERE id = $1")
+        .bind(db_id(user_id))
+        .execute(&state.db)
+        .await?;
+    state.guard.set_suspended(user_id, false);
+    tracing::warn!(%user_id, operator = %me, "user unsuspended");
+    Ok(Json(fetch_admin_user(&state, user_id).await?))
+}
+
+/// `DELETE /admin/guilds/{guild}`
+pub async fn delete_guild(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    require_admin(&state, me).await?;
+    let deleted = sqlx::query("DELETE FROM guilds WHERE id = $1")
+        .bind(db_id(guild_id))
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if deleted == 0 {
+        return Err(ApiError::not_found("guild"));
+    }
+    state.bus.publish(
+        Topic::Guild(guild_id),
+        ServerEvent::GuildDelete { id: guild_id },
+    );
+    tracing::warn!(%guild_id, operator = %me, "guild deleted by operator");
+    Ok(StatusCode::NO_CONTENT)
+}

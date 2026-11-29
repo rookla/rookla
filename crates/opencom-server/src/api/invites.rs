@@ -72,6 +72,7 @@ pub async fn create(
     Path(guild_id): Path<Snowflake>,
     Json(req): Json<CreateInviteRequest>,
 ) -> ApiResult<(StatusCode, Json<Invite>)> {
+    state.rate_limit(&format!("invite:{me}"), state.config.limits.invites)?;
     guild_access(&state.db, guild_id, me)
         .await?
         .require(Permissions::CREATE_INVITE)?;
@@ -99,6 +100,15 @@ pub async fn create(
     .execute(&state.db)
     .await?;
     let row = fetch(&state, &code).await?;
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::INVITE_CREATE,
+        None,
+        &[("code", &code)],
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(row.into())))
 }
 
@@ -149,6 +159,13 @@ pub async fn accept(
         && max_uses.is_none_or(|m| uses < m);
     if !usable {
         return Err(ApiError::not_found("invite"));
+    }
+    if super::moderation::is_banned(&mut *tx, sf(guild_id), me).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "banned",
+            "you are banned from this guild",
+        ));
     }
 
     let joined = sqlx::query(

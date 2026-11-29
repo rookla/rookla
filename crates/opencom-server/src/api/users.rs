@@ -64,6 +64,7 @@ pub async fn create_dm(
     AuthUser(me): AuthUser,
     Json(req): Json<CreateDmRequest>,
 ) -> ApiResult<Json<Channel>> {
+    state.rate_limit(&format!("dm:{me}"), state.config.limits.dms)?;
     if req.recipient.server_name() != state.config.server_name {
         return Err(ApiError::bad_request(
             "federation_unsupported",
