@@ -95,6 +95,8 @@ existence is not revealed.
 | POST   | `/guilds/{id}/channels` `{name, topic?}` | MANAGE_CHANNELS |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?}` | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
+| PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
+| DELETE | `/channels/{id}/overwrites/{target}` | MANAGE_ROLES |
 | GET    | `/channels/{id}/messages?before=&limit=` | READ_HISTORY |
 | POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES |
 | PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
@@ -122,8 +124,23 @@ Bit flags, serialized as decimal strings:
 Effective permissions = union of the `@everyone` role (id = guild id) and
 all assigned roles. The owner and ADMINISTRATOR have everything. Role
 hierarchy: members can only edit, delete or assign roles below their own
-highest role, and cannot grant permissions they lack. Channel-level
-permission overrides are planned.
+highest role, and cannot grant permissions they lack.
+
+### Channel overwrites
+
+A guild channel can override the channel-scoped permissions (VIEW_CHANNELS,
+SEND_MESSAGES, READ_HISTORY, MANAGE_MESSAGES, MANAGE_CHANNELS) for a role
+(, the guild id targets ) or a single member
+(). They are applied in this order:
+
+1. the  overwrite,
+2. all overwrites of the member's roles combined (denies, then allows),
+3. the member's own overwrite.
+
+Owner and ADMINISTRATOR are never restricted. A bit in both  and
+ counts as denied. The same no-escalation rules as for roles apply.
+Guild channels carry their  and the receiving user's
+; channels without VIEW_CHANNELS are omitted entirely.
 
 ## Gateway – *implemented*
 
@@ -141,6 +158,9 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`.
+Channel-scoped events are only delivered for channels the receiver can
+view. If a permission change hides a channel, the client receives
+`CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.
 `MESSAGE_CREATE` echoes the sender's `nonce` so clients can match
 optimistic sends.
 

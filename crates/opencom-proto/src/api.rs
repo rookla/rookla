@@ -73,6 +73,32 @@ pub struct Channel {
     /// Participants of a DM channel; empty for guild channels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<User>,
+    /// Permission overwrites of a guild channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwrites: Vec<PermissionOverwrite>,
+    /// Effective permissions of the receiving user in this guild channel.
+    /// Set in responses and gateway events addressed to one user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_permissions: Option<Permissions>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverwriteKind {
+    Role,
+    Member,
+}
+
+/// Allows or denies channel-scoped permissions for a role or member in one
+/// channel. Precedence: `@everyone` overwrite, then role overwrites (all
+/// denies, then all allows), then the member overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionOverwrite {
+    /// Role id (the guild id for `@everyone`) or user id.
+    pub id: Snowflake,
+    pub kind: OverwriteKind,
+    pub allow: Permissions,
+    pub deny: Permissions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +212,15 @@ pub struct UpdateRoleRequest {
     pub name: Option<String>,
     pub permissions: Option<Permissions>,
     pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetOverwriteRequest {
+    pub kind: OverwriteKind,
+    #[serde(default)]
+    pub allow: Permissions,
+    #[serde(default)]
+    pub deny: Permissions,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

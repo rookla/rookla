@@ -50,6 +50,15 @@ impl Permissions {
             | Self::CREATE_INVITE.0,
     );
 
+    /// Permissions that channel overwrites can change.
+    pub const CHANNEL_SCOPED: Self = Self(
+        Self::VIEW_CHANNELS.0
+            | Self::SEND_MESSAGES.0
+            | Self::READ_HISTORY.0
+            | Self::MANAGE_MESSAGES.0
+            | Self::MANAGE_CHANNELS.0,
+    );
+
     /// Drops bits that do not correspond to a defined permission.
     pub fn truncate(self) -> Self {
         Self(self.0 & Self::ALL.0)

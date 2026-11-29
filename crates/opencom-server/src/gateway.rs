@@ -8,7 +8,7 @@
 //! 3. sends `READY`, then forwards events for its topics,
 //! 4. closes if heartbeats stop or the connection lags behind the bus.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,13 +17,14 @@ use axum::extract::ws::{
 };
 use axum::extract::State;
 use axum::response::Response;
+use opencom_proto::api::Channel;
 use opencom_proto::gateway::{ClientOp, ServerEvent};
-use opencom_proto::Snowflake;
+use opencom_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{interval_at, timeout, Instant};
 
-use crate::api::{load_guild_detail, load_user, users::list_dms};
-use crate::events::Topic;
+use crate::api::{guild_access, load_guild_detail, load_user, users::list_dms, visible_channels};
+use crate::events::{Envelope, Topic};
 use crate::state::{db_id, sf, AppState};
 
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -95,7 +96,7 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
 
     // 2. Subscribe first, then snapshot.
     let mut events = state.bus.subscribe();
-    let (ready, mut topics) = match build_ready(&state, user_id).await {
+    let (ready, mut session) = match build_ready(&state, user_id).await {
         Ok(r) => r,
         Err(_) => {
             close(&mut socket, codes::UNKNOWN_ERROR, "failed to load state").await;
@@ -140,11 +141,13 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                         break;
                     }
                 };
-                if !topics.contains(&envelope.topic) {
-                    continue;
+                match session.route(&state, &envelope).await {
+                    Route::Skip => {}
+                    Route::Forward => {
+                        socket.send(WsMessage::Text(envelope.json.clone().into())).await?;
+                    }
+                    Route::Replace(event) => send_event(&mut socket, &event).await?,
                 }
-                update_subscriptions(&mut topics, user_id, &envelope.event);
-                socket.send(WsMessage::Text(envelope.json.clone().into())).await?;
             }
             _ = check.tick() => {
                 if last_heartbeat.elapsed() > HEARTBEAT_GRACE {
@@ -157,26 +160,152 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Keeps guild subscriptions in sync with membership changes.
-fn update_subscriptions(topics: &mut HashSet<Topic>, me: Snowflake, event: &ServerEvent) {
-    match event {
-        ServerEvent::GuildCreate(detail) => {
-            topics.insert(Topic::Guild(detail.guild.id));
+/// What to do with a bus event for one connection.
+enum Route {
+    Skip,
+    /// Send the shared pre-serialized JSON.
+    Forward,
+    /// Send a connection-specific version of the event.
+    Replace(ServerEvent),
+}
+
+/// Per-connection view: subscribed topics and visible guild channels.
+///
+/// Guild events are published once per guild, but members can see different
+/// channels. Channel-scoped events are therefore filtered here against the
+/// channels this user may view, and channel events are re-addressed with the
+/// user's own permissions.
+struct Session {
+    user_id: Snowflake,
+    topics: HashSet<Topic>,
+    /// Visible guild channel -> (guild, my permissions in it).
+    channels: HashMap<Snowflake, (Snowflake, Permissions)>,
+}
+
+impl Session {
+    fn can_view(&self, channel_id: Snowflake) -> bool {
+        self.channels
+            .get(&channel_id)
+            .is_some_and(|(_, p)| p.has(Permissions::VIEW_CHANNELS))
+    }
+
+    fn add_guild_channels(&mut self, guild_id: Snowflake, channels: &[Channel]) {
+        self.channels.retain(|_, (g, _)| *g != guild_id);
+        for c in channels {
+            if let Some(p) = c.my_permissions {
+                self.channels.insert(c.id, (guild_id, p));
+            }
         }
-        ServerEvent::GuildDelete { id } => {
-            topics.remove(&Topic::Guild(*id));
+    }
+
+    fn drop_guild(&mut self, guild_id: Snowflake) {
+        self.topics.remove(&Topic::Guild(guild_id));
+        self.channels.retain(|_, (g, _)| *g != guild_id);
+    }
+
+    /// Recomputes visible channels of a guild after permission changes.
+    async fn reload_guild(&mut self, state: &AppState, guild_id: Snowflake) {
+        let result = async {
+            let access = guild_access(&state.db, guild_id, self.user_id).await?;
+            visible_channels(state, guild_id, self.user_id, access).await
         }
-        ServerEvent::MemberRemove { guild_id, user_id } if *user_id == me => {
-            topics.remove(&Topic::Guild(*guild_id));
+        .await;
+        match result {
+            Ok(channels) => self.add_guild_channels(guild_id, &channels),
+            // No longer a member (or a transient error): hide everything.
+            Err(_) => self.channels.retain(|_, (g, _)| *g != guild_id),
         }
-        _ => {}
+    }
+
+    async fn route(&mut self, state: &AppState, envelope: &Envelope) -> Route {
+        if !self.topics.contains(&envelope.topic) {
+            return Route::Skip;
+        }
+        let me = self.user_id;
+        let guild_topic = matches!(envelope.topic, Topic::Guild(_));
+        match &envelope.event {
+            ServerEvent::GuildCreate(detail) => {
+                self.topics.insert(Topic::Guild(detail.guild.id));
+                self.add_guild_channels(detail.guild.id, &detail.channels);
+                Route::Forward
+            }
+            ServerEvent::GuildDelete { id } => {
+                self.drop_guild(*id);
+                Route::Forward
+            }
+            ServerEvent::MemberRemove { guild_id, user_id } if *user_id == me => {
+                self.drop_guild(*guild_id);
+                Route::Forward
+            }
+
+            // Channel-scoped events in guilds: only for visible channels.
+            ServerEvent::MessageCreate(m) | ServerEvent::MessageUpdate(m) if guild_topic => {
+                if self.can_view(m.channel_id) {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
+            ServerEvent::MessageDelete { channel_id, .. } if guild_topic => {
+                if self.can_view(*channel_id) {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
+            ServerEvent::ChannelCreate(c) | ServerEvent::ChannelUpdate(c) if guild_topic => {
+                let Some(guild_id) = c.guild_id else {
+                    return Route::Skip;
+                };
+                let was_visible = self.can_view(c.id);
+                self.reload_guild(state, guild_id).await;
+                match self.channels.get(&c.id) {
+                    Some((_, perms)) => {
+                        let mut mine = c.clone();
+                        mine.my_permissions = Some(*perms);
+                        Route::Replace(if was_visible {
+                            ServerEvent::ChannelUpdate(mine)
+                        } else {
+                            ServerEvent::ChannelCreate(mine)
+                        })
+                    }
+                    None if was_visible => Route::Replace(ServerEvent::ChannelDelete {
+                        id: c.id,
+                        guild_id: Some(guild_id),
+                    }),
+                    None => Route::Skip,
+                }
+            }
+            ServerEvent::ChannelDelete { id, .. } if guild_topic => {
+                if self.channels.remove(id).is_some() {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
+
+            // Role changes may change what this user can see.
+            ServerEvent::RoleUpdate(role) => {
+                self.reload_guild(state, role.guild_id).await;
+                Route::Forward
+            }
+            ServerEvent::RoleDelete { guild_id, .. } => {
+                self.reload_guild(state, *guild_id).await;
+                Route::Forward
+            }
+            ServerEvent::MemberUpdate { guild_id, member } if member.user.id == me => {
+                self.reload_guild(state, *guild_id).await;
+                Route::Forward
+            }
+            _ => Route::Forward,
+        }
     }
 }
 
 async fn build_ready(
     state: &AppState,
     user_id: Snowflake,
-) -> anyhow::Result<(ServerEvent, HashSet<Topic>)> {
+) -> anyhow::Result<(ServerEvent, Session)> {
     let user = load_user(state, user_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
@@ -186,16 +315,20 @@ async fn build_ready(
             .fetch_all(&state.db)
             .await?;
 
-    let mut topics = HashSet::from([Topic::User(user_id)]);
+    let mut session = Session {
+        user_id,
+        topics: HashSet::from([Topic::User(user_id)]),
+        channels: HashMap::new(),
+    };
     let mut guilds = Vec::with_capacity(guild_ids.len());
     for id in guild_ids {
         let id = sf(id);
-        topics.insert(Topic::Guild(id));
-        guilds.push(
-            load_guild_detail(state, id, user_id)
-                .await
-                .map_err(|e| anyhow::anyhow!(e.message))?,
-        );
+        let detail = load_guild_detail(state, id, user_id)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        session.topics.insert(Topic::Guild(id));
+        session.add_guild_channels(id, &detail.channels);
+        guilds.push(detail);
     }
     let dm_channels = list_dms(state, user_id)
         .await
@@ -208,6 +341,6 @@ async fn build_ready(
             dm_channels,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
-        topics,
+        session,
     ))
 }

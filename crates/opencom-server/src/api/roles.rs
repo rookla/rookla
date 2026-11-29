@@ -169,10 +169,16 @@ pub async fn delete(
     }
     let role = fetch_role(&state, guild_id, role_id).await?;
     check_below(&access, &role)?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM channel_overwrites WHERE target_id = $1 AND target_kind = 0")
+        .bind(db_id(role_id))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(db_id(role_id))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::RoleDelete {

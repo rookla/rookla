@@ -5,6 +5,7 @@ mod channels;
 mod guilds;
 mod invites;
 mod messages;
+pub mod perms;
 mod roles;
 pub mod users;
 
@@ -12,10 +13,13 @@ use std::sync::Arc;
 
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
-use opencom_proto::api::{Channel, ChannelKind, Guild, GuildDetail, Member, Role};
+use opencom_proto::api::{
+    Channel, ChannelKind, Guild, GuildDetail, Member, PermissionOverwrite, Role,
+};
 use opencom_proto::{Permissions, Snowflake};
 use sqlx::PgExecutor;
 
+use self::perms::{channel_overwrites, guild_overwrites, MemberContext, OverwriteRow};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
@@ -56,6 +60,10 @@ pub fn router() -> Router<Arc<AppState>> {
             patch(channels::update).delete(channels::delete),
         )
         .route(
+            "/channels/{channel_id}/overwrites/{target_id}",
+            put(channels::set_overwrite).delete(channels::delete_overwrite),
+        )
+        .route(
             "/channels/{channel_id}/messages",
             get(messages::history).post(messages::send),
         )
@@ -72,7 +80,7 @@ pub fn router() -> Router<Arc<AppState>> {
 // ------------------------------------------------------------ guild access
 
 /// What a user may do in a guild they are a member of.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuildAccess {
     pub owner_id: Snowflake,
     pub permissions: Permissions,
@@ -190,9 +198,12 @@ pub async fn channel_access(
     let access = match channel.guild_id {
         Some(guild_id) => {
             let guild_id = sf(guild_id);
-            let access = guild_access(&state.db, guild_id, user_id)
+            let mut access = guild_access(&state.db, guild_id, user_id)
                 .await
                 .map_err(|_| ApiError::not_found("channel"))?;
+            let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
+            let overwrites = channel_overwrites(&state.db, channel.id).await?;
+            access.permissions = ctx.channel_permissions(&overwrites);
             if !access.permissions.has(Permissions::VIEW_CHANNELS) {
                 return Err(ApiError::not_found("channel"));
             }
@@ -230,6 +241,8 @@ pub async fn load_user(
     Ok(state.user_from_row(row))
 }
 
+/// Loads a channel with DM recipients or guild overwrites. `my_permissions`
+/// is left empty; callers that know the viewer fill it in.
 pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channel> {
     let recipients = if row.kind == KIND_DM {
         let users: Vec<UserRow> = sqlx::query_as(
@@ -244,7 +257,21 @@ pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channe
     } else {
         Vec::new()
     };
-    Ok(Channel {
+    let overwrites = if row.kind == KIND_DM {
+        Vec::new()
+    } else {
+        channel_overwrites(&state.db, row.id).await?
+    };
+    Ok(channel_from_row(row, recipients, &overwrites, None))
+}
+
+pub fn channel_from_row(
+    row: ChannelRow,
+    recipients: Vec<opencom_proto::api::User>,
+    overwrites: &[OverwriteRow],
+    my_permissions: Option<Permissions>,
+) -> Channel {
+    Channel {
         id: sf(row.id),
         kind: if row.kind == KIND_DM {
             ChannelKind::Dm
@@ -256,7 +283,36 @@ pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channe
         topic: row.topic,
         position: row.position,
         recipients,
-    })
+        overwrites: overwrites.iter().map(PermissionOverwrite::from).collect(),
+        my_permissions,
+    }
+}
+
+/// All channels of a guild the user can see, with their permissions in each.
+pub async fn visible_channels(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+    access: GuildAccess,
+) -> ApiResult<Vec<Channel>> {
+    let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
+    let mut overwrites = guild_overwrites(&state.db, guild_id).await?;
+    let rows: Vec<ChannelRow> = sqlx::query_as(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE guild_id = $1 ORDER BY position, id"
+    ))
+    .bind(db_id(guild_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let ows = overwrites.remove(&row.id).unwrap_or_default();
+            let perms = ctx.channel_permissions(&ows);
+            perms
+                .has(Permissions::VIEW_CHANNELS)
+                .then(|| channel_from_row(row, Vec::new(), &ows, Some(perms)))
+        })
+        .collect())
 }
 
 #[derive(sqlx::FromRow)]
@@ -318,24 +374,10 @@ pub async fn load_guild_detail(
     .bind(db_id(guild_id))
     .fetch_all(&state.db)
     .await?;
-    let channels: Vec<ChannelRow> = if access.permissions.has(Permissions::VIEW_CHANNELS) {
-        sqlx::query_as(&format!(
-            "SELECT {CHANNEL_COLUMNS} FROM channels WHERE guild_id = $1 ORDER BY position, id"
-        ))
-        .bind(db_id(guild_id))
-        .fetch_all(&state.db)
-        .await?
-    } else {
-        Vec::new()
-    };
-
-    let mut out = Vec::with_capacity(channels.len());
-    for row in channels {
-        out.push(load_channel(state, row).await?);
-    }
+    let channels = visible_channels(state, guild_id, user_id, access).await?;
     Ok(GuildDetail {
         guild: guild.into(),
-        channels: out,
+        channels,
         roles: roles.into_iter().map(Role::from).collect(),
         my_permissions: access.permissions,
     })
