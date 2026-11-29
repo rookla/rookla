@@ -366,11 +366,11 @@ pub fn backup_open(
     String::from_utf8(plaintext).map_err(|_| js(Error::Backup))
 }
 
-/// The MLS group id (base64url) of a DM channel.
-#[wasm_bindgen(js_name = dmGroupId)]
-pub fn dm_group_id(hosting_server: &str, channel_id: &str) -> Result<String, JsError> {
+/// The MLS group id (base64url) of a DM (`dm`) or guild channel.
+#[wasm_bindgen(js_name = groupId)]
+pub fn group_id(hosting_server: &str, channel_id: &str, dm: bool) -> Result<String, JsError> {
     let id: opencom_proto::Snowflake = channel_id
         .parse()
         .map_err(|_| JsError::new("invalid_input: channel id"))?;
-    Ok(b64(&opencom_proto::e2ee::dm_group_id(hosting_server, id)))
+    Ok(b64(&opencom_proto::e2ee::group_id(hosting_server, id, dm)))
 }

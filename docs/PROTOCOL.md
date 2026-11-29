@@ -279,7 +279,7 @@ Requests time out after 30 s (503 `timeout`). Responses carry
 `X-Frame-Options: DENY`, a restrictive `Content-Security-Policy` and
 `Cache-Control: no-store`.
 
-## End-to-end encryption – *implemented (DMs)*
+## End-to-end encryption – *implemented*
 
 DMs are end-to-end encrypted with **MLS** (RFC 9420, ciphersuite
 `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) via OpenMLS. Clients run the
@@ -292,6 +292,29 @@ default `true`); `POST /channels/{id}/encryption` switches an existing DM on
 
 All binary MLS data travels as unpadded base64url. Types live in
 `crates/opencom-proto/src/e2ee.rs`.
+
+### Encrypted guild channels
+
+Guild **text** channels can be switched on with the same
+`POST /channels/{id}/encryption` by users with `MANAGE_CHANNELS` (one-way,
+audit-logged as `channel_update` with `encrypted=true`). It is refused with
+`channel_too_large` if the users who can view the channel have more than
+**200 devices**. The group id is `"opencom-ch\0<server>\0<channel id>"`.
+
+- The participants of the group are the users who can **view** the
+  channel, as computed by the hosting server from roles and overwrites;
+  `GET /channels/{id}/mls/members` lists them. Membership in guild channels
+  therefore trusts the hosting server's permission data (it is the
+  authority for permissions anyway); it does not let the server read
+  messages passively.
+- When permissions change (member removed, role or overwrite changed),
+  online members' clients reconcile the group: they remove devices of
+  users who lost access and add devices of users who gained it (up to 200).
+  Users who lose access get 404 on all channel endpoints at once; their
+  devices keep the current epoch's keys until a member commits the removal.
+- New members only read messages sent after they joined.
+- Commits and messages are published on the guild topic; the gateway
+  delivers them only to connections that can view the channel.
 
 ### Devices and certificates
 
@@ -321,6 +344,7 @@ The group id of a DM is `"opencom-dm\0<hosting server>\0<channel id>"`.
 | Method | Path | Notes |
 |--------|------|-------|
 | GET  | `/channels/{id}/mls` | `{group_id, epoch, group_info}`; `epoch` null until created |
+| GET  | `/channels/{id}/mls/members` | handles allowed in the group |
 | POST | `/channels/{id}/mls/devices` | `{users: []}` → participants' devices (remote ones via S2S) |
 | POST | `/channels/{id}/mls/claim` | `{users, exclude_device}` → one key package per device |
 | POST | `/channels/{id}/mls/commit` | `{commit, group_info, welcome?, welcome_recipients[], device_id}` |

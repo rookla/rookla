@@ -6,7 +6,7 @@ import { enableEncryption } from "../api/e2ee";
 import { hasPermission, Permission } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
-import { openEncryptedChannel, restoreHistory, sendEncrypted, useE2ee } from "../store/e2ee";
+import { findChannel, openEncryptedChannel, restoreHistory, sendEncrypted, useE2ee } from "../store/e2ee";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -16,6 +16,12 @@ import { ReportModal } from "./moderation/ReportModal";
 import { dmTitle } from "./Sidebar";
 
 const PAGE_SIZE = 50;
+
+/** A DM or guild channel by store key. */
+function findChannelByKey(key: string): ChannelEntry | undefined {
+  const i = key.lastIndexOf("|");
+  return findChannel(key.slice(0, i), key.slice(i + 1));
+}
 /** Messages from the same author within this window are grouped. */
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
@@ -204,6 +210,7 @@ export function ChatView() {
   const isDm = channel?.kind === "dm";
   const canSend = isDm || (perms !== null && hasPermission(perms, Permission.SEND_MESSAGES));
   const canModerate = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_MESSAGES);
+  const canManageChannel = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_CHANNELS);
   const title = channel ? (isDm ? dmTitle(channel, me) : (channel.name ?? "")) : "";
   const encrypted = !!channel?.encrypted;
   const e2eeStatus = useE2ee((s) => s.status);
@@ -238,7 +245,7 @@ export function ChatView() {
   // Encrypted DMs: join the MLS group and catch up once E2EE is running.
   const channelKey = channel?.key;
   useEffect(() => {
-    const c = channelKey ? useChat.getState().dms[channelKey] : undefined;
+    const c = channelKey ? findChannelByKey(channelKey) : undefined;
     if (c?.encrypted && e2eeStatus === "ready") void openEncryptedChannel(c);
   }, [channelKey, encrypted, e2eeStatus]);
 
@@ -290,12 +297,13 @@ export function ChatView() {
     if (!channel) return;
     const ok = await confirmDialog({
       title: t("e2ee.enableTitle"),
-      message: t("e2ee.enableConfirm"),
+      message: t(isDm ? "e2ee.enableConfirm" : "e2ee.enableConfirmChannel"),
       confirmLabel: t("e2ee.enable"),
     });
     if (!ok) return;
     try {
-      useChat.getState().upsertDm(await enableEncryption(api, channel.id), channel.server);
+      const updated = await enableEncryption(api, channel.id);
+      useChat.getState().apply({ t: "CHANNEL_UPDATE", d: updated }, channel.server);
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
     }
@@ -341,7 +349,7 @@ export function ChatView() {
         </span>
         <h2>{title}</h2>
         {channel.topic && <span className="topic">{channel.topic}</span>}
-        {isDm && encrypted && (
+        {encrypted && (
           <button
             type="button"
             className="e2ee-badge"
@@ -351,7 +359,7 @@ export function ChatView() {
             🔒 {t("e2ee.encrypted")}
           </button>
         )}
-        {isDm && !encrypted && (
+        {!encrypted && (isDm || canManageChannel) && channel.kind === (isDm ? "dm" : "text") && (
           <button type="button" className="e2ee-badge off" title={t("e2ee.notEncryptedHint")} onClick={() => void encrypt()}>
             🔓 {t("e2ee.notEncrypted")}
           </button>

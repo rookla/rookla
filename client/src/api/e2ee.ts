@@ -45,6 +45,10 @@ export const enableEncryption = (api: ApiClient, channelId: Id) =>
 export const groupState = (api: ApiClient, channelId: Id) =>
   api.request<GroupState>("GET", `/channels/${channelId}/mls`);
 
+/** Users allowed in a channel's group (DM participants or channel viewers). */
+export const channelMembers = (api: ApiClient, channelId: Id) =>
+  api.request<string[]>("GET", `/channels/${channelId}/mls/members`);
+
 export const channelDevices = (api: ApiClient, channelId: Id) =>
   api
     .request<{ devices: PublicDevice[] }>("POST", `/channels/${channelId}/mls/devices`, { users: [] })

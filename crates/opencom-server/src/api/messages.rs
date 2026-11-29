@@ -194,6 +194,7 @@ pub async fn send(
             me,
             &encrypted.data,
             encrypted.device_id,
+            row.kind == super::KIND_DM,
         )
         .await?;
         let row = fetch_message(&state, channel_id, id).await?;

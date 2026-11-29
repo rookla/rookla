@@ -22,10 +22,15 @@ pub const DEVICE_CERT_CONTEXT: &[u8] = b"opencom-device-cert-v1\0";
 /// Domain separation prefix of MLS group ids of DM channels.
 pub const DM_GROUP_PREFIX: &str = "opencom-dm";
 
+/// Domain separation prefix of MLS group ids of guild channels.
+pub const CHANNEL_GROUP_PREFIX: &str = "opencom-ch";
+
 /// Limits enforced by servers.
 pub mod limits {
     /// Devices per user.
     pub const DEVICES_MAX: usize = 20;
+    /// Devices in the group of an encrypted guild channel.
+    pub const CHANNEL_DEVICES_MAX: usize = 200;
     pub const DEVICE_NAME_MAX: usize = 64;
     /// Unclaimed key packages stored per device.
     pub const KEY_PACKAGES_MAX: usize = 100;
@@ -50,6 +55,20 @@ pub mod limits {
 /// channel so a server cannot swap one DM's group for another.
 pub fn dm_group_id(hosting_server: &str, channel_id: Snowflake) -> Vec<u8> {
     format!("{DM_GROUP_PREFIX}\0{hosting_server}\0{channel_id}").into_bytes()
+}
+
+/// MLS group id of an encrypted guild channel.
+pub fn channel_group_id(hosting_server: &str, channel_id: Snowflake) -> Vec<u8> {
+    format!("{CHANNEL_GROUP_PREFIX}\0{hosting_server}\0{channel_id}").into_bytes()
+}
+
+/// MLS group id of a DM (`dm`) or guild channel.
+pub fn group_id(hosting_server: &str, channel_id: Snowflake, dm: bool) -> Vec<u8> {
+    if dm {
+        dm_group_id(hosting_server, channel_id)
+    } else {
+        channel_group_id(hosting_server, channel_id)
+    }
 }
 
 /// What a home server attests about one device. Serialized as JSON into
@@ -277,6 +296,8 @@ mod tests {
         let a = dm_group_id("a.example", Snowflake(7));
         assert_eq!(a, b"opencom-dm\0a.example\x007".to_vec());
         assert_ne!(a, dm_group_id("b.example", Snowflake(7)));
+        assert_ne!(a, channel_group_id("a.example", Snowflake(7)));
+        assert_eq!(group_id("a.example", Snowflake(7), true), a);
     }
 
     #[test]

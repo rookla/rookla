@@ -27,7 +27,7 @@ use ed25519_dalek::Signer;
 use opencom_e2ee::inspect;
 use opencom_proto::api::Channel;
 use opencom_proto::e2ee::{
-    dm_group_id, limits, BackupEntry, BackupInfo, BackupQuery, ClaimedKeyPackage, CommitRequest,
+    group_id, limits, BackupEntry, BackupInfo, BackupQuery, ClaimedKeyPackage, CommitRequest,
     CommitResponse, CreateBackupRequest, Device, DeviceCertificate, DeviceCertificatePayload,
     DeviceRef, EncryptedContent, EncryptedKind, GroupState, KeysClaimResponse, KeysQueryResponse,
     KeysRequest, PendingWelcome, PublicDevice, RegisterDeviceRequest, UploadBackupRequest,
@@ -37,7 +37,10 @@ use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Snowflake, UserId};
 use time::OffsetDateTime;
 
-use super::{channel_access, load_channel, ChannelAccess, ChannelRow, KIND_DM};
+use super::perms::{channel_overwrites, MemberContext};
+use super::{
+    channel_access, guild_access, load_channel, ChannelAccess, ChannelRow, KIND_DM, KIND_TEXT,
+};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
@@ -74,6 +77,7 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/channels/{channel_id}/encryption", post(enable_encryption))
         .route("/channels/{channel_id}/mls", get(group_state))
+        .route("/channels/{channel_id}/mls/members", get(channel_members))
         .route("/channels/{channel_id}/mls/devices", post(channel_devices))
         .route("/channels/{channel_id}/mls/claim", post(channel_claim))
         .route("/channels/{channel_id}/mls/commit", post(commit))
@@ -469,21 +473,76 @@ async fn claim_keys(
     Ok(out)
 }
 
-/// An encrypted DM and its participants (local id and handle).
-struct EncryptedDm {
+/// An encrypted channel and who may be in its MLS group: the participants
+/// of a DM, or everyone who can view a guild channel (local id and handle).
+struct EncryptedChannel {
     row: ChannelRow,
+    /// Set for guild channels.
+    guild_id: Option<Snowflake>,
     participants: Vec<Snowflake>,
     handles: Vec<UserId>,
     members: Vec<(Snowflake, UserId)>,
 }
 
-impl EncryptedDm {
+impl EncryptedChannel {
     fn local_id(&self, handle: &UserId) -> Option<Snowflake> {
         self.members
             .iter()
             .find(|(_, h)| h == handle)
             .map(|(id, _)| *id)
     }
+
+    fn is_dm(&self) -> bool {
+        self.guild_id.is_none()
+    }
+
+    fn max_devices(&self) -> usize {
+        if self.is_dm() {
+            2 * limits::DEVICES_MAX
+        } else {
+            limits::CHANNEL_DEVICES_MAX
+        }
+    }
+
+    /// Delivers an event to everyone who can see the channel.
+    fn publish(&self, state: &AppState, event: ServerEvent) {
+        match self.guild_id {
+            // The gateway filters guild events by channel visibility.
+            Some(guild_id) => state.bus.publish(Topic::Guild(guild_id), event),
+            None => {
+                for user in &self.participants {
+                    state.bus.publish(Topic::User(*user), event.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Members of a guild who can view one of its channels.
+pub async fn channel_viewers(
+    state: &AppState,
+    guild_id: Snowflake,
+    channel_id: i64,
+) -> ApiResult<Vec<Snowflake>> {
+    let members: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM members WHERE guild_id = $1")
+        .bind(db_id(guild_id))
+        .fetch_all(&state.db)
+        .await?;
+    let overwrites = channel_overwrites(&state.db, channel_id).await?;
+    let mut out = Vec::new();
+    for user in members.into_iter().map(sf) {
+        let Ok(access) = guild_access(&state.db, guild_id, user).await else {
+            continue;
+        };
+        let ctx = MemberContext::load(&state.db, guild_id, user, access).await?;
+        if ctx
+            .channel_permissions(&overwrites)
+            .has(opencom_proto::Permissions::VIEW_CHANNELS)
+        {
+            out.push(user);
+        }
+    }
+    Ok(out)
 }
 
 async fn participant_handles(
@@ -503,36 +562,50 @@ async fn participant_handles(
         .collect())
 }
 
-/// Loads an encrypted DM the user participates in.
-async fn encrypted_dm(
+/// Loads an encrypted channel the user can see.
+async fn encrypted_channel(
     state: &AppState,
     channel_id: Snowflake,
     me: Snowflake,
-) -> ApiResult<EncryptedDm> {
+) -> ApiResult<EncryptedChannel> {
     let (row, access) = channel_access(state, channel_id, me).await?;
-    let ChannelAccess::Dm { participants } = access else {
-        return Err(bad(
-            "not_encrypted",
-            "this channel is not end-to-end encrypted",
-        ));
-    };
     if !row.encrypted {
         return Err(bad(
             "not_encrypted",
             "this channel is not end-to-end encrypted",
         ));
     }
+    let (guild_id, participants) = match access {
+        ChannelAccess::Dm { participants } => (None, participants),
+        ChannelAccess::Guild { guild_id, .. } => (
+            Some(guild_id),
+            channel_viewers(state, guild_id, row.id).await?,
+        ),
+    };
     let members = participant_handles(state, &participants).await?;
-    Ok(EncryptedDm {
+    Ok(EncryptedChannel {
         row,
+        guild_id,
         participants,
         handles: members.iter().map(|(_, h)| h.clone()).collect(),
         members,
     })
 }
 
+/// `GET /channels/{id}/mls/members`: users allowed in the channel's group.
+/// For guild channels this follows the permissions, so clients learn whom
+/// to add and whose devices to remove.
+async fn channel_members(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+) -> ApiResult<Json<Vec<UserId>>> {
+    let channel = encrypted_channel(&state, channel_id, me).await?;
+    Ok(Json(channel.handles))
+}
+
 /// Restricts a request's users to the channel's participants (all if empty).
-fn requested_users(dm: &EncryptedDm, req: &KeysRequest) -> ApiResult<Vec<UserId>> {
+fn requested_users(dm: &EncryptedChannel, req: &KeysRequest) -> ApiResult<Vec<UserId>> {
     if req.users.is_empty() {
         return Ok(dm.handles.clone());
     }
@@ -552,7 +625,7 @@ async fn channel_devices(
     Json(req): Json<KeysRequest>,
 ) -> ApiResult<Json<KeysQueryResponse>> {
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
-    let dm = encrypted_dm(&state, channel_id, me).await?;
+    let dm = encrypted_channel(&state, channel_id, me).await?;
     let users = requested_users(&dm, &req)?;
     Ok(Json(KeysQueryResponse {
         devices: query_devices(&state, &users).await?,
@@ -568,7 +641,7 @@ async fn channel_claim(
     Json(req): Json<KeysRequest>,
 ) -> ApiResult<Json<KeysClaimResponse>> {
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
-    let dm = encrypted_dm(&state, channel_id, me).await?;
+    let dm = encrypted_channel(&state, channel_id, me).await?;
     let users = requested_users(&dm, &req)?;
     Ok(Json(KeysClaimResponse {
         key_packages: claim_keys(&state, &users, req.exclude_device.as_ref()).await?,
@@ -633,29 +706,47 @@ async fn s2s_claim(
 
 // -------------------------------------------------------- delivery service
 
-fn group_id_b64(state: &AppState, channel_id: Snowflake) -> String {
-    URL_SAFE_NO_PAD.encode(dm_group_id(&state.config.server_name, channel_id))
+fn group_id_b64(state: &AppState, channel_id: Snowflake, dm: bool) -> String {
+    URL_SAFE_NO_PAD.encode(group_id(&state.config.server_name, channel_id, dm))
 }
 
-/// `POST /channels/{id}/encryption`: switches a DM to end-to-end
-/// encryption. One-way: it can never be switched off again.
+/// `POST /channels/{id}/encryption`: switches a DM or guild text channel to
+/// end-to-end encryption. One-way: it can never be switched off again.
+/// Guild channels need MANAGE_CHANNELS and at most
+/// `CHANNEL_DEVICES_MAX` devices among the users who can see them.
 async fn enable_encryption(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(channel_id): Path<Snowflake>,
 ) -> ApiResult<Json<Channel>> {
+    state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
     let (row, access) = channel_access(&state, channel_id, me).await?;
-    let ChannelAccess::Dm { participants } = access else {
-        return Err(bad(
-            "invalid_channel",
-            "only direct messages can be encrypted",
-        ));
+    let guild_id = match &access {
+        ChannelAccess::Dm { .. } if row.kind == KIND_DM => None,
+        ChannelAccess::Guild { guild_id, access } if row.kind == KIND_TEXT => {
+            access.require(opencom_proto::Permissions::MANAGE_CHANNELS)?;
+            Some(*guild_id)
+        }
+        _ => {
+            return Err(bad(
+                "invalid_channel",
+                "only direct messages and text channels can be encrypted",
+            ))
+        }
     };
-    if row.kind != KIND_DM {
-        return Err(bad(
-            "invalid_channel",
-            "only direct messages can be encrypted",
-        ));
+    if let (Some(guild_id), false) = (guild_id, row.encrypted) {
+        let viewers = channel_viewers(&state, guild_id, row.id).await?;
+        let handles: Vec<UserId> = participant_handles(&state, &viewers)
+            .await?
+            .into_iter()
+            .map(|(_, h)| h)
+            .collect();
+        if query_devices(&state, &handles).await?.len() > limits::CHANNEL_DEVICES_MAX {
+            return Err(bad(
+                "channel_too_large",
+                "the channel has too many members' devices for encryption",
+            ));
+        }
     }
     let changed =
         sqlx::query("UPDATE channels SET encrypted = true WHERE id = $1 AND NOT encrypted")
@@ -665,14 +756,37 @@ async fn enable_encryption(
             .rows_affected()
             > 0;
     let row = super::users::fetch_channel(&state, row.id).await?;
-    let channel = load_channel(&state, row).await?;
+    let mut channel = load_channel(&state, row).await?;
     if changed {
-        for user in participants {
-            state.bus.publish(
-                Topic::User(user),
-                ServerEvent::ChannelUpdate(channel.clone()),
-            );
+        match (guild_id, &access) {
+            (Some(guild_id), _) => {
+                state.bus.publish(
+                    Topic::Guild(guild_id),
+                    ServerEvent::ChannelUpdate(channel.clone()),
+                );
+                crate::audit::record(
+                    &state,
+                    guild_id,
+                    me,
+                    crate::audit::action::CHANNEL_UPDATE,
+                    Some(channel_id),
+                    &[("encrypted", "true")],
+                )
+                .await;
+            }
+            (None, ChannelAccess::Dm { participants }) => {
+                for user in participants {
+                    state.bus.publish(
+                        Topic::User(*user),
+                        ServerEvent::ChannelUpdate(channel.clone()),
+                    );
+                }
+            }
+            _ => {}
         }
+    }
+    if let ChannelAccess::Guild { access, .. } = &access {
+        channel.my_permissions = Some(access.permissions);
     }
     Ok(Json(channel))
 }
@@ -682,14 +796,14 @@ async fn group_state(
     AuthUser(me): AuthUser,
     Path(channel_id): Path<Snowflake>,
 ) -> ApiResult<Json<GroupState>> {
-    let dm = encrypted_dm(&state, channel_id, me).await?;
+    let dm = encrypted_channel(&state, channel_id, me).await?;
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT epoch, group_info FROM mls_groups WHERE channel_id = $1")
             .bind(dm.row.id)
             .fetch_optional(&state.db)
             .await?;
     Ok(Json(GroupState {
-        group_id: group_id_b64(&state, channel_id),
+        group_id: group_id_b64(&state, channel_id, dm.is_dm()),
         epoch: row.as_ref().map(|(e, _)| *e as u64),
         group_info: row.map(|(_, g)| g),
     }))
@@ -736,12 +850,12 @@ async fn commit(
     Json(req): Json<CommitRequest>,
 ) -> ApiResult<(StatusCode, Json<CommitResponse>)> {
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
-    let dm = encrypted_dm(&state, channel_id, me).await?;
+    let dm = encrypted_channel(&state, channel_id, me).await?;
     check_sender_device(&state, me, req.device_id).await?;
     check_size(&req.commit, limits::MLS_MESSAGE_BYTES_MAX, "commit")?;
     check_size(&req.group_info, limits::MLS_MESSAGE_BYTES_MAX, "group_info")?;
 
-    let group_id = dm_group_id(&state.config.server_name, channel_id);
+    let group_id = group_id(&state.config.server_name, channel_id, dm.is_dm());
     let framing = inspect::message(&req.commit)
         .filter(|f| f.kind == inspect::Kind::Commit)
         .ok_or_else(|| bad("invalid_commit", "not an MLS commit"))?;
@@ -765,8 +879,7 @@ async fn commit(
             if !inspect::is_welcome(welcome) {
                 return Err(bad("invalid_welcome", "not an MLS welcome"));
             }
-            if req.welcome_recipients.is_empty()
-                || req.welcome_recipients.len() > 2 * limits::DEVICES_MAX
+            if req.welcome_recipients.is_empty() || req.welcome_recipients.len() > dm.max_devices()
             {
                 return Err(bad("invalid_welcome", "invalid welcome recipients"));
             }
@@ -864,12 +977,7 @@ async fn commit(
     tx.commit().await?;
 
     let message = super::messages::load_message(&state, channel_id, message_id).await?;
-    for user in &dm.participants {
-        state.bus.publish(
-            Topic::User(*user),
-            ServerEvent::MessageCreate(message.clone()),
-        );
-    }
+    dm.publish(&state, ServerEvent::MessageCreate(message.clone()));
     for (user, welcome) in welcomes {
         state
             .bus
@@ -892,6 +1000,7 @@ pub async fn store_application_message(
     me: Snowflake,
     data: &str,
     device_id: Snowflake,
+    dm: bool,
 ) -> ApiResult<Snowflake> {
     check_size(data, limits::MLS_MESSAGE_BYTES_MAX, "data")?;
     check_sender_device(state, me, device_id).await?;
@@ -903,7 +1012,7 @@ pub async fn store_application_message(
                 "not an encrypted MLS application message",
             )
         })?;
-    if framing.group_id != dm_group_id(&state.config.server_name, channel_id) {
+    if framing.group_id != group_id(&state.config.server_name, channel_id, dm) {
         return Err(bad("invalid_message", "message for another group"));
     }
     let mut tx = state.db.begin().await?;

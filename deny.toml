@@ -11,6 +11,11 @@ ignore = [
   # ciphersuite (curve25519-dalek), so the affected code never handles our
   # secrets. Drop this once OpenMLS moves to elliptic-curve 0.14.
   { id = "RUSTSEC-2026-0387", reason = "affected curves are unused (see comment)" },
+  # curve25519-dalek 4.1.x is only affected when built with a nightly
+  # compiler and run on an AVX-512 CPU (runtime backend selection). We
+  # build with stable Rust only (rust-toolchain via CI, release builds).
+  # Drop this once ed25519-dalek allows curve25519-dalek 5.0.1+.
+  { id = "RUSTSEC-2026-0620", reason = "only affects nightly builds (see comment)" },
 ]
 
 [licenses]

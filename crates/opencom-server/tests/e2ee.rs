@@ -13,8 +13,8 @@ use futures_util::{SinkExt, StreamExt};
 use opencom_e2ee::{Device as Mls, Processed, Trust};
 use opencom_proto::api::{Channel, Message, TokenResponse};
 use opencom_proto::e2ee::{
-    dm_group_id, BackupEntry, BackupInfo, ClaimedKeyPackage, CommitResponse, Device, EncryptedKind,
-    GroupState, KeysClaimResponse, KeysQueryResponse, PendingWelcome,
+    channel_group_id, dm_group_id, BackupEntry, BackupInfo, ClaimedKeyPackage, CommitResponse,
+    Device, EncryptedKind, GroupState, KeysClaimResponse, KeysQueryResponse, PendingWelcome,
 };
 use opencom_proto::moderation::Report;
 use opencom_proto::{Snowflake, UserId, WellKnown};
@@ -764,4 +764,301 @@ async fn federated_encrypted_dm(db: PgPool) {
         decrypt(&mut bob1, &group, &reply, &trust),
         Processed::Application { .. }
     ));
+}
+
+async fn join_guild(srv: &TestServer, owner: &Session, gid: &str, user: &Session) {
+    let invite: Value = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &owner.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/invites/{}", invite["code"].as_str().unwrap()),
+            Some(&user.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+async fn set_view(
+    srv: &TestServer,
+    owner: &Session,
+    channel: &Channel,
+    target: &str,
+    kind: &str,
+    allow: bool,
+) {
+    let view = opencom_proto::Permissions::VIEW_CHANNELS.to_string();
+    let body = if allow {
+        json!({"kind": kind, "allow": view})
+    } else {
+        json!({"kind": kind, "deny": view})
+    };
+    let _: Channel = srv
+        .ok(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{target}", channel.id),
+            &owner.token,
+            Some(body),
+            StatusCode::OK,
+        )
+        .await;
+}
+
+async fn members(srv: &TestServer, token: &str, channel: &Channel) -> Vec<String> {
+    let list: Vec<String> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/mls/members", channel.id),
+            token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    list
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn encrypted_guild_channel_follows_permissions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let keys = server_keys(&[&srv]).await;
+    let guild: Value = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name": "G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild["id"].as_str().unwrap().to_owned();
+    join_guild(&srv, &alice, &gid, &bob).await;
+    join_guild(&srv, &alice, &gid, &carol).await;
+    // A private channel: only Alice (owner) and Bob can see it.
+    let channel: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &alice.token,
+            Some(json!({"name": "secret"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    set_view(&srv, &alice, &channel, &gid, "role", false).await;
+    set_view(&srv, &alice, &channel, &bob.id, "member", true).await;
+
+    let mut alice1 = device(&srv, &alice, "a").await;
+    let mut bob1 = device(&srv, &bob, "b").await;
+    let mut carol1 = device(&srv, &carol, "c").await;
+
+    // Only managers can switch it on; voice channels can't be encrypted.
+    let path = format!("/channels/{}/encryption", channel.id);
+    let (s, _) = srv.call(Method::POST, &path, Some(&bob.token), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let voice: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &alice.token,
+            Some(json!({"name": "talk", "kind": "voice"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/encryption", voice.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let mut bob_ws = connect(&srv, &bob.token).await;
+    let enabled: Channel = srv
+        .ok(Method::POST, &path, &alice.token, None, StatusCode::OK)
+        .await;
+    assert!(enabled.encrypted);
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(
+        (ev["t"].as_str(), ev["d"]["encrypted"].as_bool()),
+        (Some("CHANNEL_UPDATE"), Some(true))
+    );
+    let mut expected = vec![alice.handle.clone(), bob.handle.clone()];
+    expected.sort();
+    let mut got = members(&srv, &alice.token, &channel).await;
+    got.sort();
+    assert_eq!(got, expected);
+
+    // The group: Alice adds Bob. Carol is no participant.
+    let group = channel_group_id(&srv.server_name, channel.id);
+    let trust_ab = trust(&[&alice.handle, &bob.handle], &keys);
+    let claim: KeysClaimResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", channel.id),
+            &alice.token,
+            Some(json!({"users": [], "exclude_device": alice1.me})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(claim.key_packages.len(), 1);
+    let create = alice1
+        .mls
+        .create_group(&group, &claim.key_packages, &trust_ab)
+        .unwrap();
+    // A welcome for someone who can't see the channel is refused.
+    let mut forged = create.clone();
+    forged.welcome_recipients = vec![carol1.me.clone()];
+    let (s, _) = submit(&srv, &alice.token, channel.id, &alice1, &forged).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, body) = submit(&srv, &alice.token, channel.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+    let welcomes: Vec<PendingWelcome> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/mls/welcomes",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    bob1.mls
+        .join_welcome(&group, &welcomes[0].welcome, &trust_ab)
+        .unwrap();
+
+    // Messages reach channel viewers over the guild topic.
+    let sent = send(
+        &srv,
+        &alice.token,
+        channel.id,
+        &mut alice1,
+        &group,
+        "hi team",
+    )
+    .await;
+    loop {
+        let ev = next_event(&mut bob_ws).await;
+        if ev["t"] == "MESSAGE_CREATE" && ev["d"]["id"] == sent.id.to_string() {
+            break;
+        }
+    }
+    assert!(matches!(
+        decrypt(&mut bob1, &group, &sent, &trust_ab),
+        Processed::Application { .. }
+    ));
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/channels/{}/mls", channel.id),
+            Some(&carol.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Carol gets access and joins on her own.
+    set_view(&srv, &alice, &channel, &carol.id, "member", true).await;
+    assert_eq!(members(&srv, &carol.token, &channel).await.len(), 3);
+    let trust_all = trust(&[&alice.handle, &bob.handle, &carol.handle], &keys);
+    let state: GroupState = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/mls", channel.id),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let join = carol1
+        .mls
+        .join_external(&group, state.group_info.as_ref().unwrap(), &trust_all)
+        .unwrap();
+    let (s, body) = submit(&srv, &carol.token, channel.id, &carol1, &join).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    carol1.mls.merge_pending(&group).unwrap();
+    let log: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/messages?after={}", channel.id, sent.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    for c in [&mut alice1, &mut bob1] {
+        assert!(matches!(
+            decrypt(c, &group, &log[0], &trust_all),
+            Processed::Commit { .. }
+        ));
+    }
+
+    // Bob loses access: he is no longer a participant, and Alice removes
+    // his devices.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}/overwrites/{}", channel.id, bob.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/channels/{}/mls", channel.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(members(&srv, &alice.token, &channel).await.len(), 2);
+    let remove = alice1
+        .mls
+        .remove_members(&group, std::slice::from_ref(&bob1.me))
+        .unwrap();
+    let (s, body) = submit(&srv, &alice.token, channel.id, &alice1, &remove).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+    let trust_ac = trust(&[&alice.handle, &carol.handle], &keys);
+    let log: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/messages?after={}", channel.id, log[0].id),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    match decrypt(&mut carol1, &group, &log[0], &trust_ac) {
+        Processed::Commit { removed, .. } => assert_eq!(removed, vec![bob1.me.clone()]),
+        other => panic!("unexpected {other:?}"),
+    }
+    let after = send(
+        &srv,
+        &alice.token,
+        channel.id,
+        &mut alice1,
+        &group,
+        "bob is gone",
+    )
+    .await;
+    assert!(matches!(
+        decrypt(&mut carol1, &group, &after, &trust_ac),
+        Processed::Application { .. }
+    ));
+    // Bob's old device state can't read it.
+    let enc = after.encrypted.as_ref().unwrap();
+    assert!(bob1.mls.process(&group, &enc.data, &trust_ab).is_err());
 }

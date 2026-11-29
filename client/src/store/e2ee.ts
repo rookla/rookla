@@ -21,7 +21,33 @@ import { SecureStore } from "../e2ee/storage";
 import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
 
 /** What E2EE needs to know about a channel. */
-export type ChannelEntryLike = Pick<ChannelEntry, "key" | "server" | "id"> & { recipients?: User[] };
+export type ChannelEntryLike = Pick<ChannelEntry, "key" | "server" | "id"> & {
+  kind?: ChannelEntry["kind"];
+  recipients?: User[];
+};
+
+/** Devices in the group of an encrypted guild channel (server limit). */
+const CHANNEL_DEVICES_MAX = 200;
+
+const isDm = (channel: ChannelEntryLike) => channel.kind === undefined || channel.kind === "dm";
+
+/** Finds a DM or guild channel in the chat store. */
+export function findChannel(server: string, channelId: Id): ChannelEntry | undefined {
+  const s = useChat.getState();
+  const key = keyOf(server, channelId);
+  if (s.dms[key]) return s.dms[key];
+  for (const g of Object.values(s.guilds)) {
+    if (g.server !== server) continue;
+    const c = g.channels.find((x) => x.key === key);
+    if (c) return c;
+  }
+  return undefined;
+}
+
+function findChannelByKey(key: Key): ChannelEntry | undefined {
+  const i = key.lastIndexOf("|");
+  return findChannel(key.slice(0, i), key.slice(i + 1));
+}
 
 type Wasm = typeof import("../e2ee/pkg/opencom_e2ee.js");
 type WasmDevice = import("../e2ee/pkg/opencom_e2ee.js").E2eeDevice;
@@ -96,7 +122,7 @@ const KEY_PACKAGE_REFILL = 10;
 const PAGE = 100;
 
 export function groupIdOf(wasm: Wasm, channel: ChannelEntryLike): string {
-  return wasm.dmGroupId(channel.server, channel.id);
+  return wasm.groupId(channel.server, channel.id, isDm(channel));
 }
 
 function serverOfHandle(handle: string): string {
@@ -223,9 +249,28 @@ function serverKeys(server: string): Promise<unknown> {
   return p;
 }
 
+/** Participants of guild channels (who can see them), briefly cached. */
+const memberCache = new Map<Key, { at: number; list: Promise<string[]> }>();
+const MEMBERS_TTL_MS = 30_000;
+
+function invalidateMembers(key: Key) {
+  memberCache.delete(key);
+  reconciled.delete(key);
+}
+
+async function participantsOf(channel: ChannelEntryLike): Promise<string[]> {
+  if (isDm(channel)) return (channel.recipients ?? []).map((u) => u.handle);
+  const cached = memberCache.get(channel.key);
+  if (cached && Date.now() - cached.at < MEMBERS_TTL_MS) return cached.list;
+  const list = rest.channelMembers(clientFor(channel.server), channel.id);
+  list.catch(() => memberCache.delete(channel.key));
+  memberCache.set(channel.key, { at: Date.now(), list });
+  return list;
+}
+
 /** Who may be in a channel's group, as JSON for the WebAssembly module. */
 async function trustFor(channel: ChannelEntryLike): Promise<string> {
-  const participants = (channel.recipients ?? []).map((u) => u.handle);
+  const participants = await participantsOf(channel);
   const servers = [...new Set(participants.map(serverOfHandle))];
   const keys: Record<string, unknown> = {};
   for (const server of servers) keys[server] = await serverKeys(server);
@@ -384,6 +429,8 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   queues.clear();
   live.clear();
   loadedCaches.clear();
+  memberCache.clear();
+  reconciled.clear();
   keyCache.clear();
   useE2ee.setState(initial);
   if (!c) return;
@@ -543,14 +590,23 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const api = clientFor(channel.server);
   const devices = await rest.channelDevices(api, channel.id);
   const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
+  const participants = new Set(await participantsOf(channel));
   const users = new Set(devices.map((d) => d.user));
-  // Only drop devices of users whose device list we actually got.
-  const stale = members.filter((m) => !same(m, c.me) && users.has(m.user) && !devices.some((d) => same(d, m)));
+  // Drop devices of users who lost access to the channel, and deleted
+  // devices (only of users whose device list we actually got).
+  const stale = members.filter(
+    (m) =>
+      !same(m, c.me) &&
+      (!participants.has(m.user) || (users.has(m.user) && !devices.some((d) => same(d, m)))),
+  );
   if (stale.length) {
     const out = JSON.parse(c.device.removeMembers(gid, JSON.stringify(stale))) as CommitJson;
     if (!(await submit(channel, gid, out))) return;
   }
-  const missing = devices.filter((d) => !members.some((m) => same(m, d)) && !same(d, c.me));
+  const room = isDm(channel) ? Infinity : CHANNEL_DEVICES_MAX - (members.length - stale.length);
+  const missing = devices
+    .filter((d) => participants.has(d.user) && !members.some((m) => same(m, d)) && !same(d, c.me))
+    .slice(0, Math.max(0, room));
   if (!missing.length) return;
   const claimed = (
     await rest.claimKeyPackages(api, channel.id, c.me, [...new Set(missing.map((d) => d.user))])
@@ -669,10 +725,12 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     if (!ctx) return;
     void processWelcomes(server);
     // Catch up with whatever happened while disconnected.
-    const dms = useChat.getState().dms;
     for (const key of loadedCaches) {
-      const channel = dms[key];
-      if (channel?.server === server && channel.encrypted) void openEncryptedChannel(channel);
+      const channel = findChannelByKey(key);
+      if (channel?.server === server && channel.encrypted) {
+        invalidateMembers(key);
+        void openEncryptedChannel(channel);
+      }
     }
     return;
   }
@@ -681,9 +739,33 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     if (event.d.device_id === ctx.me.device_id) void processWelcomes(server);
     return;
   }
+  // Permissions changed: who may read encrypted guild channels may have
+  // changed too. Re-check membership (with jitter, so not every member's
+  // client commits at the same moment).
+  const guildId =
+    event.t === "MEMBER_REMOVE" || event.t === "MEMBER_UPDATE" || event.t === "MEMBER_ADD"
+      ? event.d.guild_id
+      : event.t === "ROLE_UPDATE" || event.t === "ROLE_DELETE"
+        ? event.d.guild_id
+        : event.t === "CHANNEL_UPDATE" && event.d.guild_id
+          ? event.d.guild_id
+          : null;
+  if (guildId) {
+    const guild = useChat.getState().guilds[keyOf(server, guildId)];
+    for (const channel of guild?.channels ?? []) {
+      if (!channel.encrypted || !live.has(channel.key)) continue;
+      invalidateMembers(channel.key);
+      setTimeout(() => {
+        void enqueue(channel.key, () => reconcile(channel)).catch((err) =>
+          console.warn("[e2ee] reconcile failed", err),
+        );
+      }, Math.random() * 3000);
+    }
+    return;
+  }
   if (event.t === "MESSAGE_CREATE" && event.d.encrypted) {
     const message = event.d;
-    const channel = useChat.getState().dms[keyOf(server, message.channel_id)];
+    const channel = findChannel(server, message.channel_id);
     if (!channel?.encrypted) return;
     void enqueue(channel.key, async () => {
       if (!ctx || !live.has(channel.key)) return;
@@ -713,7 +795,7 @@ async function processWelcomes(server: string): Promise<void> {
   const welcomes = await rest.listWelcomes(api).catch(() => []);
   for (const w of welcomes) {
     if (w.device_id !== c.me.device_id) continue;
-    const channel = useChat.getState().dms[keyOf(server, w.channel_id)];
+    const channel = findChannel(server, w.channel_id);
     if (!channel?.encrypted) continue;
     // ensureGroup consumes the welcome in order with other channel work.
     void openEncryptedChannel(channel);

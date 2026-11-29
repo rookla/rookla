@@ -162,7 +162,8 @@
     "e2ee_unavailable": "Encryption is not ready yet.",
     "no_group": "Encryption for this conversation is not set up yet.",
     "backup_version": "The key backup was replaced. Reload the page.",
-    "not_connected": "Not connected to the server of this conversation."
+    "not_connected": "Not connected to the server of this conversation.",
+    "channel_too_large": "This channel has too many members' devices (more than 200) to be encrypted."
   },
   "settings": {
     "tabs": {
@@ -470,6 +471,7 @@
     "senderMismatch": "The sender of this message could not be verified.",
     "reportHint": "This message is end-to-end encrypted. The text above is sent with your report so moderators can read it.",
     "beforeJoin": "Sent before this device joined the conversation.",
-    "thisDeviceLabel": "This device"
+    "thisDeviceLabel": "This device",
+    "enableConfirmChannel": "From now on, messages in this channel are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted. Members who join later can only read messages sent after they joined, and the channel is limited to 200 devices."
   }
 }

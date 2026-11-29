@@ -162,7 +162,8 @@
     "e2ee_unavailable": "Die Verschlüsselung ist noch nicht bereit.",
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
-    "not_connected": "Keine Verbindung zum Server dieses Gesprächs."
+    "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
+    "channel_too_large": "Dieser Kanal hat zu viele Geräte von Mitgliedern (mehr als 200), um verschlüsselt zu werden."
   },
   "settings": {
     "tabs": {
@@ -470,6 +471,7 @@
     "senderMismatch": "Der Absender dieser Nachricht konnte nicht bestätigt werden.",
     "reportHint": "Diese Nachricht ist Ende-zu-Ende-verschlüsselt. Der Text oben wird mit deiner Meldung gesendet, damit die Moderation ihn lesen kann.",
     "beforeJoin": "Gesendet, bevor dieses Gerät dem Gespräch beigetreten ist.",
-    "thisDeviceLabel": "Dieses Gerät"
+    "thisDeviceLabel": "Dieses Gerät",
+    "enableConfirmChannel": "Ab jetzt sind Nachrichten in diesem Kanal Ende-zu-Ende-verschlüsselt. Das lässt sich nicht rückgängig machen. Frühere Nachrichten bleiben unverschlüsselt. Wer später dazukommt, kann nur Nachrichten ab dem eigenen Beitritt lesen, und der Kanal ist auf 200 Geräte begrenzt."
   }
 }
