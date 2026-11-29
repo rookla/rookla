@@ -72,7 +72,7 @@ Server configuration uses environment variables:
 | `OPENCOM_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `OPENCOM_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `OPENCOM_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION` |
+| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY` |
 | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
 | `OPENCOM_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `OPENCOM_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |

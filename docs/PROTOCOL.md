@@ -232,6 +232,7 @@ evenly over `seconds`). Exceeding one returns **429** with
 | federation session (`/federation/session`) | client IP | 60/60 |
 | federation token (`/federation/token`) | user | 60/60 |
 | server-to-server (`/s2s/*`) | client IP before, origin server after signature check | 60/60 |
+| gateway connection attempts | client IP | 30/60 |
 | gateway connections | user | 10 concurrent (close 4008) |
 
 The client IP is the TCP peer address. `X-Forwarded-For` is only honored

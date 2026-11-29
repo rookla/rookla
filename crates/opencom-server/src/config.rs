@@ -50,7 +50,7 @@ impl Config {
     /// | `OPENCOM_ADMINS`      | empty (comma separated usernames) |
     /// | `OPENCOM_TRUSTED_PROXY` | none (IP of a reverse proxy) |
     /// | `OPENCOM_RATE_LIMITS` | `on` or `off`            |
-    /// | `OPENCOM_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION |
+    /// | `OPENCOM_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION, GATEWAY |
     /// | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10` per user |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("OPENCOM_SERVER_NAME", "localhost:8080");
@@ -145,6 +145,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.dms = rule("DMS", limits.dms)?;
     limits.reports = rule("REPORTS", limits.reports)?;
     limits.federation = rule("FEDERATION", limits.federation)?;
+    limits.gateway = rule("GATEWAY", limits.gateway)?;
     if let Ok(v) = std::env::var("OPENCOM_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()

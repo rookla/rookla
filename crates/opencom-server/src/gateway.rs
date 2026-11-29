@@ -50,7 +50,15 @@ pub mod codes {
     pub const RESYNC: u16 = 4010;
 }
 
-pub async fn upgrade(State(state): State<Arc<AppState>>, ws: WebSocketUpgrade) -> Response {
+pub async fn upgrade(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // Unauthenticated sockets hold resources until identify: limit per IP.
+    if let Err(err) = state.rate_limit(&format!("gateway:{ip}"), state.config.limits.gateway) {
+        return axum::response::IntoResponse::into_response(err);
+    }
     ws.max_message_size(MAX_CLIENT_MESSAGE)
         .on_upgrade(move |socket| async move {
             if let Err(err) = run(state, socket).await {

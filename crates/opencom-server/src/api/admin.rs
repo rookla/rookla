@@ -117,6 +117,12 @@ pub async fn users(
 ) -> ApiResult<Json<Vec<AdminUser>>> {
     require_admin(&state, me).await?;
     let q = query.q.unwrap_or_default().trim().to_lowercase();
+    if q.chars().count() > opencom_proto::user_id::MAX_LOCALPART_LEN {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "search term is too long",
+        ));
+    }
     // Escape LIKE wildcards in the user input.
     let pattern = format!(
         "{}%",
