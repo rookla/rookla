@@ -861,6 +861,82 @@ button.full {
   }
 }
 
+/* -------------------------------------------------------- moderation */
+
+.member-list li {
+  position: relative;
+}
+
+.member-action {
+  margin-left: auto;
+  visibility: hidden;
+}
+
+.member-list li:hover .member-action,
+.member-action:focus-visible {
+  visibility: visible;
+}
+
+.quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stack label.check-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.report-list,
+.audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-meta {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.badge.warn {
+  background: rgba(178, 106, 0, 0.15);
+  color: var(--warn);
+}
+
+.audit-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.ok {
+  color: var(--ok);
+  margin: 0;
+}
+
 /* ------------------------------------------------------------- modal */
 
 .modal-backdrop {

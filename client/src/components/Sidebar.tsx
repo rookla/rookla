@@ -10,6 +10,9 @@ import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CreateChannelModal, InviteModal, NewDmModal } from "./modals/GuildModals";
 import { ChannelSettings } from "./settings/ChannelSettings";
 import { GuildSettings } from "./settings/GuildSettings";
+import { AccountModal } from "./account/AccountModal";
+import { AdminModal } from "./admin/AdminModal";
+import { useAccount } from "../store/hooks";
 
 /** The other participant(s) of a DM, as seen by `me` (compared by handle,
  * because user ids differ between servers). */
@@ -33,7 +36,9 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const canInvite = hasPermission(guild.my_permissions, Permission.CREATE_INVITE);
   const canSettings =
     hasPermission(guild.my_permissions, Permission.MANAGE_GUILD) ||
-    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES) ||
+    hasPermission(guild.my_permissions, Permission.MANAGE_MESSAGES) ||
+    hasPermission(guild.my_permissions, Permission.BAN_MEMBERS);
   const canEditChannel = (c: Channel) =>
     hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) ||
     hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
@@ -217,6 +222,8 @@ export function Sidebar() {
   const me = useChat((s) => s.me);
   const status = useSession((s) => s.status);
   const signOut = useSession((s) => s.signOut);
+  const account = useAccount();
+  const [panel, setPanel] = useState<"account" | "admin" | null>(null);
 
   return (
     <aside className="sidebar">
@@ -240,6 +247,18 @@ export function Sidebar() {
             {t("sidebar.logout")}
           </button>
         </div>
+        <div className="user-actions">
+          <button type="button" className="secondary" onClick={() => setPanel("account")}>
+            {t("account.open")}
+          </button>
+          {account?.is_admin && (
+            <button type="button" className="secondary" onClick={() => setPanel("admin")}>
+              {t("admin.open")}
+            </button>
+          )}
+        </div>
+        {panel === "account" && <AccountModal onClose={() => setPanel(null)} />}
+        {panel === "admin" && <AdminModal onClose={() => setPanel(null)} />}
       </footer>
     </aside>
   );

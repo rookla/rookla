@@ -125,6 +125,15 @@
     "invalid_recipient": "Du kannst dir nicht selbst schreiben.",
     "owner_cannot_leave": "Als Besitzer kannst du die Community nicht verlassen; lösche sie stattdessen.",
     "unknown_error": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+    "rate_limited": "Das war zu oft hintereinander. Bitte versuche es in {{seconds}} s erneut.",
+    "banned": "Du bist in dieser Community gesperrt.",
+    "account_suspended": "Dieses Konto wurde von den Server-Betreibern gesperrt.",
+    "already_reported": "Du hast diese Nachricht bereits gemeldet.",
+    "already_resolved": "Diese Meldung wurde bereits bearbeitet.",
+    "invalid_target": "Diese Aktion ist für diesen Benutzer nicht möglich.",
+    "invalid_request": "Die Anfrage war ungültig.",
+    "timeout": "Der Server hat zu lange gebraucht.",
+    "payload_too_large": "Das ist zu groß.",
     "federation_denied": "Dieser Server ist mit dem anderen Server nicht föderiert.",
     "federation_unreachable": "Der andere Server ist nicht erreichbar.",
     "federation_rejected": "Der andere Server hat die Anfrage abgelehnt.",
@@ -137,7 +146,10 @@
       "overview": "Übersicht",
       "roles": "Rollen",
       "members": "Mitglieder",
-      "permissions": "Berechtigungen"
+      "permissions": "Berechtigungen",
+      "reports": "Meldungen",
+      "bans": "Sperren",
+      "audit": "Protokoll"
     },
     "guild": {
       "title": "Einstellungen — {{name}}"
@@ -204,15 +216,125 @@
     },
     "KICK_MEMBERS": {
       "name": "Mitglieder entfernen",
-      "description": "Mitglieder hinauswerfen (folgt bald)."
+      "description": "Mitglieder unterhalb der eigenen höchsten Rolle hinauswerfen."
     },
     "BAN_MEMBERS": {
       "name": "Mitglieder sperren",
-      "description": "Mitglieder dauerhaft sperren (folgt bald)."
+      "description": "Mitglieder unterhalb der eigenen höchsten Rolle sperren, Sperrliste sehen."
     },
     "ADMINISTRATOR": {
       "name": "Administrator",
       "description": "Alle Berechtigungen, unabhängig von Kanal-Überschreibungen. Mit Vorsicht vergeben."
     }
+  },
+  "moderation": {
+    "title": "{{name}} moderieren",
+    "kick": "Entfernen",
+    "ban": "Sperren",
+    "unban": "Sperre aufheben",
+    "kickHint": "Entfernt das Mitglied. Mit einer Einladung kann es wieder beitreten.",
+    "banHint": "Entfernt das Mitglied und verhindert, dass es wieder beitritt.",
+    "reason": "Grund (optional, im Protokoll sichtbar)",
+    "purge": "Neuere Nachrichten löschen",
+    "purgeOption": {
+      "0": "Nicht löschen",
+      "3600": "Letzte Stunde",
+      "86400": "Letzte 24 Stunden",
+      "604800": "Letzte 7 Tage"
+    },
+    "noBans": "Niemand ist gesperrt."
+  },
+  "reports": {
+    "action": "Melden",
+    "title": "Nachricht melden",
+    "category": "Was ist das Problem?",
+    "categories": {
+      "spam": "Spam",
+      "harassment": "Belästigung oder Mobbing",
+      "hate": "Hassrede",
+      "violence": "Gewalt oder Drohungen",
+      "sexual": "Sexuelle Inhalte",
+      "illegal": "Möglicherweise rechtswidrige Inhalte",
+      "other": "Etwas anderes"
+    },
+    "reason": "Details (optional)",
+    "escalate": "Auch an die Server-Betreiber senden",
+    "hint": "Die Moderatoren dieser Community sehen deine Meldung. Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten gehen immer an die Server-Betreiber. Den Status siehst du in deinen Kontoeinstellungen.",
+    "submit": "Meldung senden",
+    "thanks": "Danke. Die Meldung wurde gesendet.",
+    "empty": "Keine Meldungen.",
+    "filter": "Nach Status filtern",
+    "status": {
+      "open": "Offen",
+      "resolved": "Erledigt",
+      "dismissed": "Abgelehnt"
+    },
+    "escalated": "Eskaliert",
+    "by": "Gemeldet von {{name}}",
+    "resolution": "Entscheidung",
+    "resolutionPlaceholder": "Notiz zur Entscheidung (optional, für die meldende Person sichtbar)",
+    "deleteMessage": "Nachricht löschen",
+    "resolve": "Maßnahme ergreifen",
+    "dismiss": "Ablehnen",
+    "escalateAction": "An Betreiber eskalieren"
+  },
+  "audit": {
+    "empty": "Noch keine Einträge.",
+    "more": "Ältere Einträge laden",
+    "unknownActor": "Jemand",
+    "actions": {
+      "guild_update": "hat die Community geändert",
+      "channel_create": "hat einen Kanal erstellt:",
+      "channel_update": "hat einen Kanal geändert:",
+      "channel_delete": "hat einen Kanal gelöscht",
+      "overwrite_set": "hat Kanalrechte geändert für",
+      "overwrite_delete": "hat Kanalrechte entfernt für",
+      "role_create": "hat eine Rolle erstellt:",
+      "role_update": "hat eine Rolle geändert:",
+      "role_delete": "hat eine Rolle gelöscht:",
+      "member_role_add": "hat eine Rolle vergeben an",
+      "member_role_remove": "hat eine Rolle entzogen:",
+      "invite_create": "hat eine Einladung erstellt",
+      "member_kick": "hat entfernt:",
+      "member_ban": "hat gesperrt:",
+      "member_unban": "hat die Sperre aufgehoben für",
+      "message_delete": "hat eine Nachricht gelöscht",
+      "report_resolve": "hat eine Meldung bearbeitet"
+    }
+  },
+  "account": {
+    "open": "Konto",
+    "title": "Konto",
+    "tabs": {
+      "profile": "Profil",
+      "password": "Passwort",
+      "reports": "Meine Meldungen"
+    },
+    "displayName": "Anzeigename",
+    "saved": "Gespeichert.",
+    "currentPassword": "Aktuelles Passwort",
+    "newPassword": "Neues Passwort",
+    "confirmPassword": "Neues Passwort wiederholen",
+    "mismatch": "Die neuen Passwörter stimmen nicht überein.",
+    "passwordHint": "Wenn du das Passwort änderst, wirst du auf allen anderen Geräten abgemeldet.",
+    "passwordChanged": "Passwort geändert. Andere Geräte wurden abgemeldet.",
+    "changePassword": "Passwort ändern"
+  },
+  "admin": {
+    "open": "Server-Admin",
+    "title": "Server-Verwaltung",
+    "tabs": {
+      "reports": "Eskalierte Meldungen",
+      "users": "Benutzer"
+    },
+    "reportsHint": "Von Mitgliedern oder Moderatoren eskalierte Meldungen, Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten.",
+    "search": "Suchen",
+    "searchPlaceholder": "Benutzername beginnt mit…",
+    "noUsers": "Keine Benutzer gefunden.",
+    "operator": "Betreiber",
+    "suspended": "Gesperrt",
+    "suspend": "Konto sperren",
+    "unsuspend": "Kontosperre aufheben",
+    "suspendHint": "Gesperrte Konten werden überall abgemeldet und können sich nicht mehr anmelden."
   }
 }

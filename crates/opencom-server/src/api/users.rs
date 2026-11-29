@@ -64,6 +64,7 @@ pub async fn create_dm(
     AuthUser(me): AuthUser,
     Json(req): Json<CreateDmRequest>,
 ) -> ApiResult<Json<Channel>> {
+    state.rate_limit(&format!("dm:{me}"), state.config.limits.dms)?;
     // DMs with users of other servers are hosted here; their server is
     // notified first (and confirms the user exists).
     let (other, preset_channel) = if req.recipient.server_name() != state.config.server_name {

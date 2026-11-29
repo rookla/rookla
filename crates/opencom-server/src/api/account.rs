@@ -1,0 +1,119 @@
+//! The user's own account: profile, password, operator status.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use opencom_proto::api::{limits, User};
+use opencom_proto::moderation::{Account, ChangePasswordRequest, UpdateMeRequest};
+
+use super::auth::validate_password;
+use super::{load_user, USER_COLUMNS};
+use crate::auth::{password, AuthSession, AuthUser};
+use crate::error::{validate_text, ApiError, ApiResult};
+use crate::state::{db_id, sf, AppState, UserRow};
+
+/// Remote users' profile and password live at their home server.
+async fn require_local(state: &AppState, user: opencom_proto::Snowflake) -> ApiResult<()> {
+    let home: Option<Option<String>> =
+        sqlx::query_scalar("SELECT home_server FROM users WHERE id = $1")
+            .bind(db_id(user))
+            .fetch_optional(&state.db)
+            .await?;
+    match home {
+        Some(None) => Ok(()),
+        Some(Some(_)) => Err(ApiError::bad_request(
+            "remote_user",
+            "manage this account at its home server",
+        )),
+        None => Err(ApiError::not_found("user")),
+    }
+}
+
+/// `GET /users/@me/account`
+pub async fn account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Account>> {
+    let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
+        .bind(db_id(me))
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+    let is_admin = state.is_admin_username(&row.username, row.home_server.as_deref());
+    Ok(Json(Account {
+        user: state.user_from_row(row),
+        is_admin,
+    }))
+}
+
+/// `PATCH /users/@me`
+pub async fn update_me(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<UpdateMeRequest>,
+) -> ApiResult<Json<User>> {
+    require_local(&state, me).await?;
+    if let Some(name) = req.display_name.as_deref() {
+        let name = validate_text(name, limits::DISPLAY_NAME_MAX, "display_name")?;
+        sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
+            .bind(db_id(me))
+            .bind(name)
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(Json(load_user(&state, me).await?))
+}
+
+/// `POST /users/@me/password`: changes the password and signs out every
+/// other session.
+pub async fn change_password(
+    State(state): State<Arc<AppState>>,
+    session: AuthSession,
+    Json(req): Json<ChangePasswordRequest>,
+) -> ApiResult<StatusCode> {
+    let me = session.user;
+    require_local(&state, me).await?;
+    // Guards the current-password check against brute force.
+    state.rate_limit(&format!("password:{me}"), state.config.limits.auth)?;
+    validate_password(&req.new_password)?;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND home_server IS NULL")
+            .bind(db_id(me))
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    if stored.is_none() || !password::verify(req.current_password, stored).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_credentials",
+            "the current password is wrong",
+        ));
+    }
+    let hash = password::hash(req.new_password).await?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(db_id(me))
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    let mut revoked: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM refresh_tokens WHERE user_id = $1 AND family_id IS DISTINCT FROM $2
+         RETURNING family_id",
+    )
+    .bind(db_id(me))
+    .bind(session.session.map(db_id))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    revoked.sort_unstable();
+    revoked.dedup();
+
+    state
+        .guard
+        .revoke_sessions(me, revoked.into_iter().map(sf), session.session);
+    tracing::info!(user_id = %me, "password changed, other sessions revoked");
+    Ok(StatusCode::NO_CONTENT)
+}

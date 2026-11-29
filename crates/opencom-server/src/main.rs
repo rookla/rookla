@@ -26,7 +26,9 @@ async fn main() -> Result<()> {
         .with_context(|| format!("binding {bind_addr}"))?;
     tracing::info!(addr = %bind_addr, "listening");
 
-    axum::serve(listener, opencom_server::routes::router(state))
+    let app = opencom_server::routes::router(state)
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

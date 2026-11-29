@@ -125,6 +125,7 @@ pub async fn send(
     Path(channel_id): Path<Snowflake>,
     Json(req): Json<SendMessageRequest>,
 ) -> ApiResult<(StatusCode, Json<Message>)> {
+    state.rate_limit(&format!("msg:{me}"), state.config.limits.messages)?;
     let (_, access) = channel_access(&state, channel_id, me).await?;
     access.require(Permissions::SEND_MESSAGES)?;
     let content = validate_content(&req.content)?;
@@ -199,5 +200,17 @@ pub async fn delete(
             channel_id,
         },
     );
+    if let (true, ChannelAccess::Guild { guild_id, .. }) = (sf(existing.author_id) != me, &access) {
+        let author = existing.author_id.to_string();
+        crate::audit::record(
+            &state,
+            *guild_id,
+            me,
+            crate::audit::action::MESSAGE_DELETE,
+            Some(message_id),
+            &[("channel", &channel_id.to_string()), ("author", &author)],
+        )
+        .await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

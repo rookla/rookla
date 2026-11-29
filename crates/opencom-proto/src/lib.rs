@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod federation;
 pub mod gateway;
 pub mod id;
+pub mod moderation;
 pub mod permissions;
 pub mod user_id;
 

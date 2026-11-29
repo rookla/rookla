@@ -13,6 +13,7 @@ use opencom_proto::api::TokenResponse;
 use opencom_server::config::Config;
 use opencom_server::federation::FederationConfig;
 use opencom_server::keys::ServerKey;
+use opencom_server::ratelimit::{RateLimits, Rule};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -34,10 +35,16 @@ pub async fn spawn(db: PgPool) -> TestServer {
 ///
 /// Server names are `127.0.0.1:<port>` and federation runs over plain HTTP
 /// to loopback (insecure dev mode), so two test servers can federate.
+/// The user `admin` is a server operator; the auth rate limit is generous
+/// so tests can register many users from 127.0.0.1.
 pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_name = format!("127.0.0.1:{}", addr.port());
+    let limits = RateLimits {
+        auth: Rule::new(1000, 60),
+        ..RateLimits::default()
+    };
     let mut config = Config {
         server_name: server_name.clone(),
         bind_addr: addr,
@@ -46,6 +53,9 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
         database_url: String::new(),
         worker_id: 1,
         registration_open: true,
+        admins: vec!["admin".to_owned()],
+        trusted_proxy: None,
+        limits,
         federation: FederationConfig {
             insecure_http: true,
             ..FederationConfig::default()
@@ -55,7 +65,8 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
     let signing_key = ServerKey::generate().unwrap();
     let key = ServerKey::from_signing_key(signing_key.clone());
     let state = opencom_server::build_state(config, key, db).unwrap();
-    let app = opencom_server::routes::router(state);
+    let app =
+        opencom_server::routes::router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     TestServer {
         addr,

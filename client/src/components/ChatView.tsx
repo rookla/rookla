@@ -7,6 +7,7 @@ import { useChat, type ChannelEntry } from "../store/chat";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
+import { ReportModal } from "./moderation/ReportModal";
 import { dmTitle } from "./Sidebar";
 
 const PAGE_SIZE = 50;
@@ -45,6 +46,7 @@ function MessageItem({
   const api = useApi();
   const me = useChat((s) => s.me);
   const [editing, setEditing] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const [draft, setDraft] = useState(message.content);
   const own = me?.handle === message.author.handle;
   const time = new Date(message.created_at);
@@ -125,18 +127,26 @@ function MessageItem({
           </div>
         )}
       </div>
-      {!editing && (own || canModerate) && (
+      {!editing && (
         <div className="message-actions">
           {own && (
             <button type="button" className="icon-button" onClick={() => setEditing(true)} title={t("common.edit")} aria-label={t("common.edit")}>
               ✎
             </button>
           )}
-          <button type="button" className="icon-button" onClick={() => void remove()} title={t("common.delete")} aria-label={t("common.delete")}>
-            🗑
-          </button>
+          {(own || canModerate) && (
+            <button type="button" className="icon-button" onClick={() => void remove()} title={t("common.delete")} aria-label={t("common.delete")}>
+              🗑
+            </button>
+          )}
+          {!own && (
+            <button type="button" className="icon-button" onClick={() => setReporting(true)} title={t("reports.action")} aria-label={t("reports.action")}>
+              ⚑
+            </button>
+          )}
         </div>
       )}
+      {reporting && <ReportModal message={message} onClose={() => setReporting(false)} />}
     </li>
   );
 }

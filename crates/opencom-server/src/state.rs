@@ -6,9 +6,12 @@ use sqlx::PgPool;
 
 use crate::auth::tokens::TokenService;
 use crate::config::Config;
+use crate::error::{ApiError, ApiResult};
 use crate::events::EventBus;
+use crate::guard::Guard;
 use crate::ids::IdGenerator;
 use crate::keys::ServerKey;
+use crate::ratelimit::{RateLimiter, Rule};
 
 pub struct AppState {
     pub config: Config,
@@ -17,6 +20,8 @@ pub struct AppState {
     pub ids: IdGenerator,
     pub tokens: TokenService,
     pub bus: EventBus,
+    pub guard: Guard,
+    pub limiter: Box<dyn RateLimiter>,
     /// Outbound federation: discovery cache and S2S client.
     pub federation: crate::federation::Federation,
 }
@@ -31,6 +36,21 @@ pub struct UserRow {
 }
 
 impl AppState {
+    /// Takes a token from the bucket `key` or fails with 429.
+    pub fn rate_limit(&self, key: &str, rule: Rule) -> ApiResult<()> {
+        if !self.config.limits.enabled {
+            return Ok(());
+        }
+        self.limiter
+            .check(key, rule)
+            .map_err(ApiError::rate_limited)
+    }
+
+    /// Whether a local username belongs to a server operator.
+    pub fn is_admin_username(&self, username: &str, home_server: Option<&str>) -> bool {
+        home_server.is_none() && self.config.admins.iter().any(|a| a == username)
+    }
+
     pub fn user_from_row(&self, row: UserRow) -> User {
         let server = row
             .home_server

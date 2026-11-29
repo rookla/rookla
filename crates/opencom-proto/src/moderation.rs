@@ -1,0 +1,231 @@
+//! Moderation, reporting and account payloads (milestone M3).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::api::User;
+use crate::Snowflake;
+
+/// Limits enforced by servers.
+pub mod limits {
+    pub const REASON_MAX: usize = 512;
+    pub const RESOLUTION_MAX: usize = 1024;
+    /// Messages of a banned user can be purged up to this far back.
+    pub const BAN_DELETE_MESSAGES_MAX_SECS: u32 = 7 * 24 * 60 * 60;
+    pub const AUDIT_LIMIT_MAX: u32 = 100;
+}
+
+// ------------------------------------------------------------- account
+
+/// The logged-in user plus account-level facts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub user: User,
+    /// True for server operators (`OPENCOM_ADMINS`).
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateMeRequest {
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+// ---------------------------------------------------------------- bans
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BanRequest {
+    pub reason: Option<String>,
+    /// Also delete the user's messages in this guild from the last N
+    /// seconds (max. 7 days).
+    pub delete_message_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ban {
+    pub user: User,
+    pub reason: Option<String>,
+    pub actor_id: Option<Snowflake>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Optional query of `DELETE /guilds/{id}/members/{user}` (kick).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KickQuery {
+    pub reason: Option<String>,
+}
+
+// ----------------------------------------------------------- audit log
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: Snowflake,
+    pub guild_id: Snowflake,
+    /// Missing if the acting account was deleted.
+    pub actor: Option<User>,
+    /// Stable action name, e.g. `member_ban`, `channel_create`.
+    pub action: String,
+    pub target_id: Option<Snowflake>,
+    pub details: BTreeMap<String, String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuditLogQuery {
+    pub before: Option<Snowflake>,
+    pub limit: Option<u32>,
+}
+
+// ------------------------------------------------------------- reports
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportCategory {
+    Spam,
+    Harassment,
+    Hate,
+    Violence,
+    Sexual,
+    /// Possibly illegal content: always escalated to the server operators.
+    Illegal,
+    Other,
+}
+
+impl ReportCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spam => "spam",
+            Self::Harassment => "harassment",
+            Self::Hate => "hate",
+            Self::Violence => "violence",
+            Self::Sexual => "sexual",
+            Self::Illegal => "illegal",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "spam" => Self::Spam,
+            "harassment" => Self::Harassment,
+            "hate" => Self::Hate,
+            "violence" => Self::Violence,
+            "sexual" => Self::Sexual,
+            "illegal" => Self::Illegal,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    Open,
+    /// Action was taken.
+    Resolved,
+    /// No violation found.
+    Dismissed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateReportRequest {
+    pub category: ReportCategory,
+    #[serde(default)]
+    pub reason: String,
+    /// Also send the report to the server operators.
+    #[serde(default)]
+    pub escalate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    pub channel_id: Snowflake,
+    pub message_id: Snowflake,
+    pub reporter: User,
+    pub reported_user: User,
+    pub category: ReportCategory,
+    pub reason: String,
+    /// Snapshot of the message at report time.
+    pub message_content: String,
+    pub status: ReportStatus,
+    pub escalated: bool,
+    pub resolution: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveReportRequest {
+    /// `resolved` or `dismissed`.
+    pub status: ReportStatus,
+    pub resolution: Option<String>,
+    /// Delete the reported message as part of the resolution.
+    #[serde(default)]
+    pub delete_message: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportQuery {
+    /// Defaults to open reports.
+    pub status: Option<ReportStatus>,
+    pub before: Option<Snowflake>,
+}
+
+// --------------------------------------------------------------- admin
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub user: User,
+    pub is_admin: bool,
+    pub suspended: bool,
+    pub suspension_reason: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminUserQuery {
+    /// Username prefix to search for.
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuspendRequest {
+    pub reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_roundtrip() {
+        for c in [
+            ReportCategory::Spam,
+            ReportCategory::Harassment,
+            ReportCategory::Hate,
+            ReportCategory::Violence,
+            ReportCategory::Sexual,
+            ReportCategory::Illegal,
+            ReportCategory::Other,
+        ] {
+            assert_eq!(ReportCategory::parse(c.as_str()), Some(c));
+            let json = serde_json::to_string(&c).unwrap();
+            assert_eq!(json, format!("\"{}\"", c.as_str()));
+        }
+    }
+}

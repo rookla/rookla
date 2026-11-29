@@ -1,11 +1,15 @@
 //! Client API (`/api/v0`) and shared access-control helpers.
 
+pub mod account;
+pub mod admin;
 pub(crate) mod auth;
 mod channels;
 mod guilds;
 mod invites;
 mod messages;
+pub mod moderation;
 pub mod perms;
+pub mod reports;
 mod roles;
 pub mod users;
 
@@ -29,7 +33,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/auth/login", post(auth::login))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
-        .route("/users/@me", get(users::me))
+        .route("/users/@me", get(users::me).patch(account::update_me))
+        .route("/users/@me/account", get(account::account))
+        .route("/users/@me/password", post(account::change_password))
+        .route("/users/@me/reports", get(reports::mine))
         .route("/users/@me/guilds", get(users::my_guilds))
         .route(
             "/users/@me/channels",
@@ -44,6 +51,40 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/guilds/{guild_id}/members", get(guilds::members))
         .route("/guilds/{guild_id}/members/@me", delete(guilds::leave))
+        .route(
+            "/guilds/{guild_id}/members/{user_id}",
+            delete(moderation::kick),
+        )
+        .route("/guilds/{guild_id}/bans", get(moderation::bans))
+        .route(
+            "/guilds/{guild_id}/bans/{user_id}",
+            put(moderation::ban).delete(moderation::unban),
+        )
+        .route("/guilds/{guild_id}/audit-log", get(moderation::audit_log))
+        .route("/guilds/{guild_id}/reports", get(reports::list_guild))
+        .route(
+            "/guilds/{guild_id}/reports/{report_id}/resolve",
+            post(reports::resolve_guild),
+        )
+        .route(
+            "/guilds/{guild_id}/reports/{report_id}/escalate",
+            post(reports::escalate_guild),
+        )
+        .route(
+            "/channels/{channel_id}/messages/{message_id}/report",
+            post(reports::create),
+        )
+        .route("/admin/reports", get(admin::reports))
+        .route(
+            "/admin/reports/{report_id}/resolve",
+            post(admin::resolve_report),
+        )
+        .route("/admin/users", get(admin::users))
+        .route(
+            "/admin/users/{user_id}/suspension",
+            put(admin::suspend).delete(admin::unsuspend),
+        )
+        .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))
         .route(
             "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
             put(roles::assign).delete(roles::unassign),

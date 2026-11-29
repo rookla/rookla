@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
+import { getAccount, type Account } from "../api/moderation";
 import type { Member } from "../api/types";
 import { serverOf, useChat, type Key } from "./chat";
-import { useSession } from "./session";
+import { useApi, useSession } from "./session";
 
 /**
  * Members of a guild (by store key), loaded on first use from the guild's
@@ -26,6 +27,25 @@ export function useGuildMembers(guildKey: Key): Member[] | undefined {
   }, [api, guildId, guildKey]);
 
   return members;
+}
+
+/** Account facts at the server of the current selection (e.g. operator status). */
+export function useAccount(): Account | null {
+  const api = useApi();
+  const [account, setAccount] = useState<{ api: unknown; value: Account } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getAccount(api)
+      .then((value) => !cancelled && setAccount({ api, value }))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  // Ignore a result that belongs to a previously selected server.
+  return account && account.api === api ? account.value : null;
 }
 
 /** My user record at the server hosting `key` (ids differ per server). */

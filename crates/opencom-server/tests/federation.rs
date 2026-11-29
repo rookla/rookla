@@ -599,3 +599,119 @@ async fn s2s_signatures_are_verified(db: PgPool) {
     );
     assert_eq!(send(hdrs, spoof).await, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn moderation_applies_to_remote_users(db: PgPool) {
+    let (a, b) = pair(db).await;
+    let owner = b.register("admin").await; // operator on B
+    let alice = a.register("alice").await;
+    let remote = remote_session(&a, &alice, &b).await;
+
+    // Profile and password are managed at the home server.
+    let (s, body) = b
+        .call(
+            Method::POST,
+            "/users/@me/password",
+            Some(&remote.token),
+            Some(json!({"current_password":"x","new_password":"long-enough-1"})),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("remote_user"))
+    );
+    let (s, _) = b
+        .call(
+            Method::PATCH,
+            "/users/@me",
+            Some(&remote.token),
+            Some(json!({"display_name":"x"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // A ban on B keeps the remote user out of B's guild.
+    let guild: Value = b
+        .ok(
+            Method::POST,
+            "/guilds",
+            &owner.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild["id"].as_str().unwrap();
+    let invite: Value = b
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &owner.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let code = invite["code"].as_str().unwrap();
+    let _: Value = b
+        .ok(
+            Method::POST,
+            &format!("/invites/{code}"),
+            &remote.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let (s, _) = b
+        .call(
+            Method::PUT,
+            &format!("/guilds/{gid}/bans/{}", remote.id),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, body) = b
+        .call(
+            Method::POST,
+            &format!("/invites/{code}"),
+            Some(&remote.token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("banned"))
+    );
+
+    // Suspending the remote user on B revokes the session and blocks new ones.
+    let (s, _) = b
+        .call(
+            Method::PUT,
+            &format!("/admin/users/{}/suspension", remote.id),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = b
+        .call(Method::GET, "/users/@me", Some(&remote.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let token = federation_token(&a, &alice, &b).await;
+    let (s, body) = b
+        .call(
+            Method::POST,
+            "/federation/session",
+            None,
+            Some(json!({ "token": token })),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("account_suspended"))
+    );
+    // Alice's home account on A is unaffected.
+    let (s, _) = a
+        .call(Method::GET, "/users/@me", Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

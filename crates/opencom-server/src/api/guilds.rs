@@ -27,6 +27,7 @@ pub async fn create(
     AuthUser(me): AuthUser,
     Json(req): Json<CreateGuildRequest>,
 ) -> ApiResult<(StatusCode, Json<GuildDetail>)> {
+    state.rate_limit(&format!("guild:{me}"), state.config.limits.guilds)?;
     let name = validate_text(&req.name, limits::GUILD_NAME_MAX, "name")?;
     let guild_id = state.ids.next();
     let channel_id = state.ids.next();
@@ -103,6 +104,15 @@ pub async fn update(
         Topic::Guild(guild_id),
         ServerEvent::GuildUpdate(guild.clone()),
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::GUILD_UPDATE,
+        None,
+        &[("name", &guild.name)],
+    )
+    .await;
     Ok(Json(guild))
 }
 

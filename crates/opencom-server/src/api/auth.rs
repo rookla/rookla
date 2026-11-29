@@ -12,10 +12,10 @@ use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 
 use super::USER_COLUMNS;
-use crate::auth::password;
 use crate::auth::tokens::{
     hash_refresh_token, new_refresh_token, ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL,
 };
+use crate::auth::{password, ClientIp};
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
@@ -35,7 +35,15 @@ fn invalid_refresh_token() -> ApiError {
     )
 }
 
-fn validate_password(password: &str) -> ApiResult<()> {
+pub(crate) fn account_suspended() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "account_suspended",
+        "this account has been suspended by the server operators",
+    )
+}
+
+pub(crate) fn validate_password(password: &str) -> ApiResult<()> {
     let len = password.chars().count();
     if !(limits::PASSWORD_MIN..=limits::PASSWORD_MAX).contains(&len) {
         return Err(ApiError::bad_request(
@@ -52,8 +60,10 @@ fn validate_password(password: &str) -> ApiResult<()> {
 
 pub async fn register(
     State(state): State<Arc<AppState>>,
+    ClientIp(ip): ClientIp,
     Json(req): Json<RegisterRequest>,
 ) -> ApiResult<(StatusCode, Json<TokenResponse>)> {
+    state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
     if !state.config.registration_open {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -100,18 +110,21 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<Arc<AppState>>,
+    ClientIp(ip): ClientIp,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
-    let row: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT id, password_hash FROM users WHERE username = $1 AND home_server IS NULL",
+    state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
+    let row: Option<(i64, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, suspended_at IS NOT NULL
+         FROM users WHERE username = $1 AND home_server IS NULL",
     )
     .bind(req.username.trim())
     .fetch_optional(&state.db)
     .await?;
 
-    let (user_id, stored) = match row {
-        Some((id, hash)) => (Some(sf(id)), hash),
-        None => (None, None),
+    let (user_id, stored, suspended) = match row {
+        Some((id, hash, suspended)) => (Some(sf(id)), hash, suspended),
+        None => (None, None, false),
     };
     // Always run the hash check, even for unknown users (timing safety).
     let ok = password::verify(req.password, stored).await?;
@@ -119,6 +132,10 @@ pub async fn login(
         (true, Some(id)) => id,
         _ => return Err(invalid_credentials()),
     };
+    // Only revealed after a correct password.
+    if suspended {
+        return Err(account_suspended());
+    }
 
     let mut tx = state.db.begin().await?;
     let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
@@ -136,8 +153,10 @@ struct RefreshRow {
 
 pub async fn refresh(
     State(state): State<Arc<AppState>>,
+    ClientIp(ip): ClientIp,
     Json(req): Json<RefreshRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
+    state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
     let hash = hash_refresh_token(&req.refresh_token);
     let mut tx = state.db.begin().await?;
     let row: Option<RefreshRow> = sqlx::query_as(
@@ -166,10 +185,14 @@ pub async fn refresh(
             .await?;
         tx.commit().await?;
         tracing::warn!(user_id, "refresh token reuse detected, family revoked");
+        state.guard.revoke_session(sf(user_id), sf(family_id));
         return Err(invalid_refresh_token());
     }
     if expires_at < OffsetDateTime::now_utc() {
         return Err(invalid_refresh_token());
+    }
+    if state.guard.is_suspended(sf(user_id)) {
+        return Err(account_suspended());
     }
 
     sqlx::query("UPDATE refresh_tokens SET used_at = now() WHERE token_hash = $1")
@@ -185,13 +208,18 @@ pub async fn logout(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RefreshRequest>,
 ) -> ApiResult<StatusCode> {
-    sqlx::query(
+    let revoked: Vec<(i64, i64)> = sqlx::query_as(
         "DELETE FROM refresh_tokens WHERE family_id =
-            (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)",
+            (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)
+         RETURNING user_id, family_id",
     )
     .bind(hash_refresh_token(&req.refresh_token))
-    .execute(&state.db)
+    .fetch_all(&state.db)
     .await?;
+    // Reject the session's access tokens and close its gateway connections.
+    if let Some((user_id, family_id)) = revoked.first() {
+        state.guard.revoke_session(sf(*user_id), sf(*family_id));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -219,7 +247,7 @@ pub(crate) async fn issue_tokens(
         .fetch_one(&mut **tx)
         .await?;
     Ok(TokenResponse {
-        access_token: state.tokens.issue_access(user_id)?,
+        access_token: state.tokens.issue_session_access(user_id, family_id)?,
         refresh_token,
         expires_in: ACCESS_TOKEN_TTL.as_secs(),
         user: state.user_from_row(row),

@@ -90,6 +90,15 @@ pub async fn create(
         Topic::Guild(guild_id),
         ServerEvent::RoleCreate(role.clone()),
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::ROLE_CREATE,
+        Some(role.id),
+        &[("name", &role.name)],
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(role)))
 }
 
@@ -150,6 +159,16 @@ pub async fn update(
         Topic::Guild(guild_id),
         ServerEvent::RoleUpdate(role.clone()),
     );
+    let perms = role.permissions.to_string();
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::ROLE_UPDATE,
+        Some(role.id),
+        &[("name", &role.name), ("permissions", &perms)],
+    )
+    .await;
     Ok(Json(role))
 }
 
@@ -186,6 +205,15 @@ pub async fn delete(
             guild_id,
         },
     );
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::ROLE_DELETE,
+        Some(role_id),
+        &[("name", &role.name)],
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -244,5 +272,19 @@ async fn change_assignment(
         Topic::Guild(guild_id),
         ServerEvent::MemberUpdate { guild_id, member },
     );
+    let action = if add {
+        crate::audit::action::MEMBER_ROLE_ADD
+    } else {
+        crate::audit::action::MEMBER_ROLE_REMOVE
+    };
+    crate::audit::record(
+        state,
+        guild_id,
+        me,
+        action,
+        Some(user_id),
+        &[("role", &role_id.to_string())],
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

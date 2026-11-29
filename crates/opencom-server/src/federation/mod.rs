@@ -124,6 +124,7 @@ async fn issue_token(
     AuthUser(me): AuthUser,
     Json(req): Json<FederationTokenRequest>,
 ) -> ApiResult<Json<FederationTokenResponse>> {
+    state.rate_limit(&format!("fedtoken:{me}"), state.config.limits.federation)?;
     let row = local_user_row(&state, me).await?;
     let audience = req.audience.trim().to_ascii_lowercase();
     validate_server_name(&audience)
@@ -148,8 +149,11 @@ async fn issue_token(
 /// federation token for this server's normal access and refresh tokens.
 async fn open_session(
     State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
     Json(req): Json<FederationSessionRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
+    // Verification may fetch the issuer's discovery document: limit first.
+    state.rate_limit(&format!("fedsession:{ip}"), state.config.limits.federation)?;
     let verified = tokens::verify(&state, &req.token).await?;
     let nonce = format!("tok:{}:{}", verified.issuer, verified.jti);
     if !consume_nonce(&state.db, &nonce, verified.expires_at).await? {
@@ -160,6 +164,10 @@ async fn open_session(
         ));
     }
     let user_id = upsert_remote_user(&state, &verified.handle, &verified.display_name).await?;
+    // Operators can suspend remote users on this server too.
+    if state.guard.is_suspended(user_id) {
+        return Err(crate::api::auth::account_suspended());
+    }
     let mut tx = state.db.begin().await?;
     let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
     tx.commit().await?;
@@ -171,12 +179,17 @@ async fn open_session(
 /// users. Records the link and tells the user's clients.
 async fn receive_dm_notification(
     State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<DmNotificationResponse>> {
+    // Per IP before verification (which can trigger discovery fetches), per
+    // verified origin server afterwards.
+    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
     let origin = s2s::verify(&state, &method, uri.path(), &headers, &body).await?;
+    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
     let note: DmNotification = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("invalid_body", "invalid notification"))?;
     if note.from.server_name() != origin {
