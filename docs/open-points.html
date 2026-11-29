@@ -182,6 +182,8 @@ const ITEMS = [
     note: "Enforcement listens to the in-process event bus; with several server processes each must react (or one leader) once the NATS bus lands." },
   { area: "Later milestones", status: "open", priority: "normal", title: "End-to-end encryption for DMs and private channels (M5, MLS)", note: "" },
   { area: "Later milestones", status: "open", priority: "low", title: "Mobile apps (M6)", note: "" },
+  { area: "Later milestones", status: "open", priority: "normal", title: "One-click self-hosting (M7)",
+    note: "Goal: a small group double-clicks an installer on Windows and has a running instance. Server app (Tauri) with setup wizard and tray icon; embedded database (bundled Postgres or SQLite backend); LiveKit started as a sidecar with generated keys; reachability via UPnP port forwarding, LAN-only mode or an optional tunnel/relay; automatic TLS; built-in backup and updates. Open questions: TLS and domain for home users, CGNAT, whether to offer a relay service." },
 
   // ---------------------------------------------------------------- Done (kept for reference)
   { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",

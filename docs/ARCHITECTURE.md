@@ -97,3 +97,4 @@ this.
 | **M4** | Voice and video (LiveKit) |
 | **M5** | End-to-end encryption for DMs and private channels (MLS) |
 | **M6** | Mobile clients, account migration |
+| **M7** | One-click self-hosting: server app for Windows (and macOS/Linux) with setup wizard, bundled database and voice, automatic reachability |
