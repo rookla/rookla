@@ -5,8 +5,9 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
+    "dev": "npm run wasm && vite",
+    "wasm": "wasm-pack build ../crates/opencom-e2ee --target web --release --out-dir ../../client/src/e2ee/pkg --out-name opencom_e2ee --no-pack",
+    "build": "npm run wasm && tsc -b && vite build",
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "vitest run",

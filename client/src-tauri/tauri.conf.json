@@ -27,7 +27,7 @@
         "img-src": "'self' data:",
         "media-src": "'self' blob: mediastream:",
         "style-src": "'self'",
-        "script-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'self'"

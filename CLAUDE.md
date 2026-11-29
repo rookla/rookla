@@ -19,6 +19,7 @@ cargo test -p opencom-server --test api auth_lifecycle   # one test
 cargo run -p opencom-server                  # server on 127.0.0.1:8080, runs migrations on start
 
 cd client
+npm run wasm                                 # build the E2EE WebAssembly (needs wasm-pack; dev/build run it too)
 npm run lint && npm run typecheck && npm test && npm run build
 npx vitest run src/store/chat.test.ts        # one client test file
 npm run dev                                  # Vite on 5173 (if taken: npx vite --port 5180 --strictPort)
@@ -42,6 +43,8 @@ Server config is env-only (`crates/opencom-server/src/config.rs`; table in READM
 **Real-time.** Handlers publish `ServerEvent`s to `events.rs` `EventBus` on a `Topic` (`Guild` or `User`); events are serialized once. `gateway.rs` keeps a per-connection `Session` that filters events by topic *and* by channel visibility, re-sending channel events with the receiver's own `my_permissions` and emitting `CHANNEL_CREATE/DELETE` when visibility changes. Publish order matters: e.g. `GUILD_CREATE` to the user before `MEMBER_ADD` to the guild, so the new subscription sees it. Event bus, guard and rate limiter (`ratelimit.rs`, behind a `RateLimiter` trait) are per-process today; clustering needs NATS/Redis.
 
 **Server conventions.** Errors use `error.rs` `ApiError` → `{code, message}` (also for axum rejections via `routes.rs`); `code` is stable and translated by the client (`errors.*` locale keys). Snowflakes are `i64` in Postgres (`state::db_id` / `state::sf`) and decimal strings in JSON. Queries are runtime `sqlx::query_as` with `FromRow` structs. Moderation actions call `audit::record`. Migrations are append-only, timestamp-named files in `/migrations`, embedded at compile time.
+
+**E2EE (M5).** DMs are MLS-encrypted. `opencom-e2ee` wraps OpenMLS (device state, certificates, membership validation, backup sealing) and compiles to WASM into `client/src/e2ee/pkg` (gitignored). Server side is `api/e2ee.rs`: home server certifies devices and stores key packages, hosting server orders commits by epoch (409 `stale_epoch`), stores ciphertext as `messages.mls_*`, delivers welcomes, fetches remote keys via `/s2s/keys/*`. Client side is `store/e2ee.ts`: one device per browser profile (Web Lock across tabs), per-channel queue, state persisted to encrypted IndexedDB *before* ciphertext leaves.
 
 **Client.** `store/session.ts` manages one `ApiClient` + `Gateway` per server (home + federated sessions; refresh tokens in localStorage with a cross-tab Web Lock because they're single-use). `store/chat.ts` (zustand) keys everything as `server|id` (`keyOf`/`serverOf`); API calls use the raw `.id`, store lookups the `.key`. `useApi()` returns the client for the selected guild/DM's server; "is this me" must use `useMyIdAt(key)` because user ids differ per server. All UI text goes through i18next with `en.json` and `de.json` (a test enforces identical keys); the German UI calls guilds "Community". Modals use `components/common.tsx` `Modal`; confirmations use `components/dialogs.tsx` (never `window.confirm/alert`).
 

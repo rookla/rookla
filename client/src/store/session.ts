@@ -12,6 +12,7 @@ import { fetchWellKnown, normalizeServerUrl } from "../api/discovery";
 import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, useChat } from "./chat";
+import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
 
 interface SessionState {
   /** Client of the home server (the account the user logged in with). */
@@ -48,6 +49,10 @@ export const useSession = create<SessionState>((set, get) => {
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
     const chat = useChat.getState();
     chat.apply(event, server);
+    if (event.t === "READY" && server === chat.homeServer) {
+      void startE2ee(api, event.d.user.handle);
+    }
+    handleE2eeEvent(server, event);
 
     // My effective permissions may have changed: reload the guild.
     const myId = chat.meByServer[server]?.id;
@@ -198,6 +203,8 @@ export const useSession = create<SessionState>((set, get) => {
     },
 
     signOut: async () => {
+      // Removes this device: a logged-out browser must not keep reading.
+      await stopE2ee(true);
       const { api, clients, gateways } = get();
       for (const gateway of Object.values(gateways)) gateway.stop();
       await Promise.all(
@@ -252,3 +259,8 @@ export function useApi(): ApiClient {
 export function homeKey(id: string): string {
   return keyOf(useChat.getState().homeServer ?? "", id);
 }
+
+setClientLookup(() => {
+  const { clients, api } = useSession.getState();
+  return api ? { [api.serverName]: api, ...clients } : clients;
+});

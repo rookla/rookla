@@ -263,6 +263,7 @@ evenly over `seconds`). Exceeding one returns **429** with
 | federation token (`/federation/token`) | user | 60/60 |
 | server-to-server (`/s2s/*`) | client IP before, origin server after signature check | 60/60 |
 | voice join token | user | 20/60 |
+| E2EE (devices, key packages, commits, backup) | user | 120/60 |
 | gateway connection attempts | client IP | 30/60 |
 | gateway connections | user | 10 concurrent (close 4008) |
 
@@ -277,6 +278,112 @@ Requests time out after 30 s (503 `timeout`). Responses carry
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `X-Frame-Options: DENY`, a restrictive `Content-Security-Policy` and
 `Cache-Control: no-store`.
+
+## End-to-end encryption – *implemented (DMs)*
+
+DMs are end-to-end encrypted with **MLS** (RFC 9420, ciphersuite
+`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) via OpenMLS. Clients run the
+`opencom-e2ee` crate compiled to WebAssembly. Servers never see plaintext;
+they only see who talks to whom, when, and message sizes (padded to 64
+bytes). New DMs are encrypted by default (`CreateDmRequest.encrypted`,
+default `true`); `POST /channels/{id}/encryption` switches an existing DM on
+(one-way, emits `CHANNEL_UPDATE`). Encrypted channels have
+`Channel.encrypted = true` and accept only MLS messages.
+
+All binary MLS data travels as unpadded base64url. Types live in
+`crates/opencom-proto/src/e2ee.rs`.
+
+### Devices and certificates
+
+Each browser profile or app is a **device** with its own Ed25519 MLS
+signature key. The user's **home server** certifies it:
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET    | `/users/@me/devices` | own devices with unclaimed key package count |
+| POST   | `/users/@me/devices` | `{name, signature_key}` → device with certificate (max 20) |
+| DELETE | `/users/@me/devices/{id}` | on sign-out; other members then remove it from groups |
+| POST   | `/users/@me/devices/{id}/key-packages` | `{key_packages[], last_resort?}`, max 50 per call, 100 stored |
+
+A **device certificate** is `{payload, key_id, signature}`: `payload` is
+JSON `{v:1, user, device_id, signature_key, issued_at}` and `signature` is
+Ed25519 by the home server's key `key_id` (from its discovery document)
+over `"opencom-device-cert-v1\0" || payload`. The certificate JSON is the
+device's MLS basic credential identity, so every member verifies every
+other member against the published key of *that user's* home server: a
+hosting server cannot inject devices for users of other servers. Uploaded
+key packages must carry exactly the device's certificate and key.
+
+### Delivery service (hosting server)
+
+The group id of a DM is `"opencom-dm\0<hosting server>\0<channel id>"`.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET  | `/channels/{id}/mls` | `{group_id, epoch, group_info}`; `epoch` null until created |
+| POST | `/channels/{id}/mls/devices` | `{users: []}` → participants' devices (remote ones via S2S) |
+| POST | `/channels/{id}/mls/claim` | `{users, exclude_device}` → one key package per device |
+| POST | `/channels/{id}/mls/commit` | `{commit, group_info, welcome?, welcome_recipients[], device_id}` |
+| POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
+| GET  | `/channels/{id}/messages?after=<id>` | log oldest first, for catching up |
+| GET/DELETE | `/users/@me/mls/welcomes[/{id}]` | welcomes waiting for my devices |
+
+- **Commits are totally ordered**: the server accepts a commit only if its
+  epoch equals the group's current epoch (or the group does not exist and
+  the epoch is 0), stores the group info for the next epoch and answers
+  409 `stale_epoch` otherwise. The loser discards its pending commit,
+  processes the log and retries.
+- Application messages must be `PrivateMessage`s of the channel's group
+  within the last 3 epochs. Message ids are generated while the group row is
+  locked, so the log order matches the epoch order.
+- Commits are stored as messages (`encrypted.kind = "commit"`), can't be
+  deleted and are hidden by clients. Encrypted messages can't be edited on
+  the server: an edit is a new encrypted message `{type:"edit", target}`.
+- Welcomes are stored per recipient device and announced with the gateway
+  event `MLS_WELCOME`.
+
+### Joining and membership
+
+- The first device to open the DM claims key packages of all other devices
+  and creates the group (commit at epoch 0 with a welcome).
+- A device that is not in the group (new device, lost state) joins on its
+  own with an **external commit** built from the stored group info; an
+  older leaf with the same credential is replaced.
+- Members **reconcile** membership with the participants' device lists:
+  they add devices that are missing and remove deleted ones. Every change is
+  validated by every member (certificate signature, signature key match,
+  user is a participant).
+- Plaintext payload: `{"v":1,"type":"text","body"}` or
+  `{"v":1,"type":"edit","target","body"}`. Clients display the
+  MLS-authenticated sender and flag messages whose sender differs from the
+  author the server claims.
+
+### Key backup (home server)
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET/PUT/DELETE | `/users/@me/backup` | `PUT {key_check}` starts a new backup (old entries are deleted) |
+| PUT | `/users/@me/backup/entries` | `{version, entries: [{server, channel_id, message_id, data}]}` (max 100) |
+| GET | `/users/@me/backup/entries?server=&channel_id=&before=&limit=` | newest first |
+
+The backup key is 32 random bytes shown once as a **recovery key**
+(Crockford base32, groups of four). Each entry is the decrypted payload plus
+its verified sender, sealed with XChaCha20-Poly1305; the associated data
+binds it to server, channel and message id. `key_check` is the first 16
+bytes of `SHA-256("opencom-backup-check-v1\0" || key)`.
+
+### Federation
+
+Remote users' devices and key packages stay on their home server. The
+hosting server fetches them with signed `POST /s2s/keys/query` and
+`POST /s2s/keys/claim` (`{users, exclude_device}`, only users of the
+receiving server, max 10). Remote participants talk to the hosting server
+with their federated session as for plaintext DMs.
+
+### Reports
+
+Reports of encrypted messages must include the decrypted `content`; the
+report is marked `content_unverified` because the server cannot check it.
 
 ## Gateway – *implemented*
 
@@ -294,7 +401,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
-`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`.
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`.
 Channel-scoped events are only delivered for channels the receiver can
 view. If a permission change hides a channel, the client receives
 `CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.

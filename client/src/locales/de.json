@@ -151,7 +151,18 @@
     "voice_mic_denied": "Kein Zugriff auf das Mikrofon. Prüfe die Berechtigungen von Browser oder System.",
     "voice_camera_denied": "Kein Zugriff auf die Kamera. Prüfe die Berechtigungen von Browser oder System.",
     "voice_screen_failed": "Bildschirmfreigabe fehlgeschlagen.",
-    "voice_removed": "Du wurdest aus dem Sprachkanal getrennt."
+    "voice_removed": "Du wurdest aus dem Sprachkanal getrennt.",
+    "encryption_required": "Dieses Gespräch ist Ende-zu-Ende-verschlüsselt.",
+    "not_encrypted": "Dieses Gespräch ist nicht Ende-zu-Ende-verschlüsselt.",
+    "stale_epoch": "Das Gespräch hat sich inzwischen geändert. Bitte versuche es noch einmal.",
+    "content_required": "Für die Meldung wird der entschlüsselte Nachrichtentext benötigt.",
+    "too_many_devices": "Du hast zu viele Geräte. Entferne eines unter Konto → Verschlüsselung.",
+    "device_exists": "Dieses Gerät ist bereits registriert.",
+    "invalid_key_package": "Ungültiger Verschlüsselungsschlüssel.",
+    "e2ee_unavailable": "Die Verschlüsselung ist noch nicht bereit.",
+    "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
+    "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
+    "not_connected": "Keine Verbindung zum Server dieses Gesprächs."
   },
   "settings": {
     "tabs": {
@@ -308,7 +319,9 @@
     "deleteMessage": "Nachricht löschen",
     "resolve": "Maßnahme ergreifen",
     "dismiss": "Ablehnen",
-    "escalateAction": "An Betreiber eskalieren"
+    "escalateAction": "An Betreiber eskalieren",
+    "unverified": "Inhalt ungeprüft",
+    "unverifiedHint": "Die Nachricht war Ende-zu-Ende-verschlüsselt; der Text stammt von der meldenden Person und konnte nicht geprüft werden."
   },
   "audit": {
     "empty": "Noch keine Einträge.",
@@ -343,7 +356,8 @@
     "tabs": {
       "profile": "Profil",
       "password": "Passwort",
-      "reports": "Meine Meldungen"
+      "reports": "Meine Meldungen",
+      "encryption": "Verschlüsselung"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -405,5 +419,57 @@
       "reconnecting": "Verbinde neu…",
       "idle": "Nicht verbunden"
     }
+  },
+  "e2ee": {
+    "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",
+    "devicesTitle": "Deine Geräte",
+    "thisDevice": "dieses Gerät",
+    "fingerprint": "Fingerabdruck",
+    "added": "Hinzugefügt am {{date}}",
+    "devicesHint": "Jeder Browser und jede App, mit der du dich anmeldest, ist ein Gerät. Abmelden entfernt es. Entferne Geräte, die du nicht mehr benutzt.",
+    "removeDevice": "Entfernen",
+    "removeDeviceConfirm": "„{{name}}“ entfernen? Das Gerät kann dann keine neuen verschlüsselten Nachrichten mehr lesen.",
+    "backupTitle": "Schlüssel-Backup",
+    "backupIntro": "Ohne Backup kann ein neues Gerät oder ein geleerter Browser nur Nachrichten lesen, die nach der Anmeldung gesendet wurden. Das Backup ist mit einem Wiederherstellungsschlüssel verschlüsselt, den nur du hast.",
+    "setupBackup": "Schlüssel-Backup einrichten",
+    "backupLocked": "Es gibt ein Schlüssel-Backup, aber dieses Gerät kennt den Wiederherstellungsschlüssel noch nicht. Gib ihn ein, um hier deine älteren Nachrichten zu lesen.",
+    "backupActive": "Das Schlüssel-Backup ist auf diesem Gerät aktiv.",
+    "showRecoveryKey": "Wiederherstellungsschlüssel anzeigen",
+    "resetBackup": "Neuen Wiederherstellungsschlüssel erstellen",
+    "resetBackupConfirm": "Das ersetzt das Backup. Nachrichten im alten Backup werden gelöscht und der alte Wiederherstellungsschlüssel funktioniert nicht mehr. Fortfahren?",
+    "disableBackup": "Backup löschen",
+    "disableBackupConfirm": "Das Schlüssel-Backup vom Server löschen? Neue Geräte können ältere Nachrichten dann nicht mehr lesen.",
+    "recoveryKeyTitle": "Dein Wiederherstellungsschlüssel",
+    "recoveryKeyIntro": "Bewahre diesen Schlüssel sicher auf, z. B. in einem Passwort-Manager. Du brauchst ihn, um deinen Nachrichtenverlauf auf neuen Geräten zu lesen. Niemand kann ihn für dich wiederherstellen.",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "recoveryKeySaved": "Ich habe den Wiederherstellungsschlüssel sicher aufbewahrt",
+    "recoveryKey": "Wiederherstellungsschlüssel",
+    "unlock": "Entsperren",
+    "wrongRecoveryKey": "Das ist nicht der richtige Wiederherstellungsschlüssel.",
+    "enterRecoveryKey": "Wiederherstellungsschlüssel eingeben",
+    "enterRecoveryKeyHint": "Gib den Wiederherstellungsschlüssel ein, den du beim Einrichten des Schlüssel-Backups gespeichert hast.",
+    "backupLockedBanner": "Ältere Nachrichten liegen in deinem Schlüssel-Backup. Gib deinen Wiederherstellungsschlüssel ein, um sie auf diesem Gerät zu lesen.",
+    "lockedTab": "Die Verschlüsselung ist in einem anderen Tab aktiv. Schließe ihn, um verschlüsselte Nachrichten hier zu nutzen.",
+    "startFailed": "Die Verschlüsselung konnte nicht gestartet werden: {{error}}",
+    "unavailable": "Die Verschlüsselung ist gerade nicht verfügbar.",
+    "settingUp": "Verschlüsselung wird eingerichtet …",
+    "channelFailed": "Dieses Gespräch konnte nicht für die Verschlüsselung eingerichtet werden. Öffne es erneut, um es noch einmal zu versuchen.",
+    "encrypted": "Verschlüsselt",
+    "encryptedHint": "Ende-zu-Ende-verschlüsselt. Klicke, um die Geräte zu sehen, die dieses Gespräch lesen können.",
+    "notEncrypted": "Nicht verschlüsselt",
+    "notEncryptedHint": "Klicke, um die Ende-zu-Ende-Verschlüsselung für dieses Gespräch einzuschalten.",
+    "enableTitle": "Verschlüsselung einschalten",
+    "enableConfirm": "Ab jetzt sind Nachrichten in diesem Gespräch Ende-zu-Ende-verschlüsselt. Das lässt sich nicht rückgängig machen. Frühere Nachrichten bleiben unverschlüsselt.",
+    "enable": "Einschalten",
+    "channelTitle": "Verschlüsselung",
+    "channelIntro": "Diese Geräte können das Gespräch lesen. Um sicherzugehen, dass niemand mitliest, vergleicht die Fingerabdrücke miteinander, z. B. persönlich oder in einem Anruf.",
+    "verifyHint": "Jedes Gerät hat einen eigenen Fingerabdruck; deinen findest du unter Konto → Verschlüsselung.",
+    "decrypting": "Wird entschlüsselt …",
+    "undecryptable": "Diese Nachricht kann auf diesem Gerät nicht entschlüsselt werden.",
+    "senderMismatch": "Der Absender dieser Nachricht konnte nicht bestätigt werden.",
+    "reportHint": "Diese Nachricht ist Ende-zu-Ende-verschlüsselt. Der Text oben wird mit deiner Meldung gesendet, damit die Moderation ihn lesen kann.",
+    "beforeJoin": "Gesendet, bevor dieses Gerät dem Gespräch beigetreten ist.",
+    "thisDeviceLabel": "Dieses Gerät"
   }
 }

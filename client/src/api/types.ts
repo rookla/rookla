@@ -52,6 +52,8 @@ export interface Channel {
   overwrites?: PermissionOverwrite[];
   /** My permissions in this guild channel (set by the server). */
   my_permissions?: string;
+  /** End-to-end encrypted (MLS): messages carry only ciphertext. */
+  encrypted?: boolean;
 }
 
 export type OverwriteKind = "role" | "member";
@@ -85,6 +87,81 @@ export interface Message {
   created_at: string;
   edited_at: string | null;
   nonce?: string;
+  /** Set in encrypted channels; `content` is empty then. */
+  encrypted?: EncryptedContent;
+}
+
+// ------------------------------------------------- end-to-end encryption
+// Mirrors `crates/opencom-proto/src/e2ee.rs`. Binary data is base64url.
+
+export type EncryptedKind = "application" | "commit";
+
+export interface EncryptedContent {
+  kind: EncryptedKind;
+  data: string;
+  device_id: Id;
+  epoch: number;
+}
+
+export interface DeviceCertificate {
+  payload: string;
+  key_id: string;
+  signature: string;
+}
+
+export interface DeviceRef {
+  user: string;
+  device_id: Id;
+}
+
+export interface Device {
+  id: Id;
+  name: string;
+  certificate: DeviceCertificate;
+  created_at: string;
+  key_packages: number;
+}
+
+export interface PublicDevice {
+  user: string;
+  device_id: Id;
+  certificate: DeviceCertificate;
+}
+
+export interface ClaimedKeyPackage extends PublicDevice {
+  key_package: string;
+}
+
+export interface GroupState {
+  group_id: string;
+  epoch: number | null;
+  group_info: string | null;
+}
+
+export interface CommitResponse {
+  message_id: Id;
+  epoch: number;
+}
+
+export interface PendingWelcome {
+  id: Id;
+  channel_id: Id;
+  device_id: Id;
+  welcome: string;
+  commit_message_id: Id;
+}
+
+export interface BackupInfo {
+  version: Id;
+  key_check: string;
+  created_at: string;
+}
+
+export interface BackupEntry {
+  server: string;
+  channel_id: Id;
+  message_id: Id;
+  data: string;
 }
 
 export interface Invite {
@@ -137,6 +214,7 @@ export type ServerEvent =
   | { t: "MESSAGE_UPDATE"; d: Message }
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
+  | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } };
 

@@ -1,0 +1,825 @@
+// End-to-end encryption for DMs (MLS via the opencom-e2ee WebAssembly
+// module). See docs/PROTOCOL.md, "End-to-end encryption".
+//
+// One MLS "device" per browser profile and account. All MLS work on a
+// channel runs in a per-channel queue, so commits and messages are always
+// processed in server order. The device state is written to (encrypted)
+// IndexedDB *before* anything derived from it leaves the browser: a crash
+// must never cause the same MLS key to be used twice.
+//
+// Only one tab may use the device at a time (Web Lock); other tabs show
+// encrypted DMs as locked.
+
+import { create } from "zustand";
+
+import { ApiError, type ApiClient } from "../api/client";
+import { fetchWellKnown } from "../api/discovery";
+import * as rest from "../api/e2ee";
+import type { BackupInfo, DeviceRef, Id, Message, ServerEvent, User } from "../api/types";
+import { decodePayload, encodePayload, type Decrypted, type Payload } from "../e2ee/payload";
+import { SecureStore } from "../e2ee/storage";
+import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
+
+/** What E2EE needs to know about a channel. */
+export type ChannelEntryLike = Pick<ChannelEntry, "key" | "server" | "id"> & { recipients?: User[] };
+
+type Wasm = typeof import("../e2ee/pkg/opencom_e2ee.js");
+type WasmDevice = import("../e2ee/pkg/opencom_e2ee.js").E2eeDevice;
+
+let loadWasm: () => Promise<Wasm> = async () => {
+  const mod = await import("../e2ee/pkg/opencom_e2ee.js");
+  await mod.default();
+  return mod;
+};
+
+/** Tests replace the WebAssembly module loader. */
+export function setWasmLoader(loader: () => Promise<Wasm>) {
+  loadWasm = loader;
+}
+
+export type E2eeStatus = "off" | "starting" | "ready" | "locked" | "error";
+export type ChannelStatus = "setup" | "ready" | "error";
+
+export interface DeviceInfo {
+  id: Id;
+  name: string;
+  fingerprint: string;
+}
+
+interface E2eeState {
+  status: E2eeStatus;
+  error: string | null;
+  device: DeviceInfo | null;
+  /** Decrypted messages by `server|messageId`. */
+  decrypted: Record<Key, Decrypted>;
+  /** Setup state of encrypted channels by channel key. */
+  channels: Record<Key, { status: ChannelStatus; error?: string; joinedAt?: Id }>;
+  backup: { info: BackupInfo | null; hasKey: boolean };
+}
+
+const initial: E2eeState = {
+  status: "off",
+  error: null,
+  device: null,
+  decrypted: {},
+  channels: {},
+  backup: { info: null, hasKey: false },
+};
+
+export const useE2ee = create<E2eeState>(() => initial);
+
+// --------------------------------------------------------------- context
+
+interface Context {
+  account: string;
+  home: ApiClient;
+  wasm: Wasm;
+  store: SecureStore;
+  device: WasmDevice;
+  me: DeviceRef;
+  recoveryKey: string | null;
+  release: () => void;
+}
+
+let ctx: Context | null = null;
+let starting: Promise<void> | null = null;
+
+/** Error codes thrown by the WebAssembly module look like `code: message`. */
+export function wasmCode(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const m = /^([a-z_]+):/.exec(text);
+  return m?.[1] ?? "mls";
+}
+
+const KEY_PACKAGE_TARGET = 30;
+const KEY_PACKAGE_REFILL = 10;
+const PAGE = 100;
+
+export function groupIdOf(wasm: Wasm, channel: ChannelEntryLike): string {
+  return wasm.dmGroupId(channel.server, channel.id);
+}
+
+function serverOfHandle(handle: string): string {
+  return handle.slice(handle.indexOf(":") + 1);
+}
+
+/** A short human-comparable fingerprint of a signature key. */
+export async function fingerprint(signatureKey: string): Promise<string> {
+  const b64 = signatureKey.replace(/-/g, "+").replace(/_/g, "/");
+  const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = [...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.match(/.{4}/g)!.join(" ").toUpperCase();
+}
+
+function deviceName(): string {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const app = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? "OpenCom Desktop" : null;
+  const browser = /Edg\//.test(ua)
+    ? "Edge"
+    : /Firefox\//.test(ua)
+      ? "Firefox"
+      : /Chrome\//.test(ua)
+        ? "Chrome"
+        : /Safari\//.test(ua)
+          ? "Safari"
+          : "Browser";
+  const os = /Windows/.test(ua)
+    ? "Windows"
+    : /Mac OS/.test(ua)
+      ? "macOS"
+      : /Android/.test(ua)
+        ? "Android"
+        : /iPhone|iPad/.test(ua)
+          ? "iOS"
+          : /Linux/.test(ua)
+            ? "Linux"
+            : "";
+  return [app ?? browser, os].filter(Boolean).join(" · ");
+}
+
+// ------------------------------------------------------------ persistence
+
+let writing: Promise<void> = Promise.resolve();
+
+/** Persists the device state; awaited before anything leaves the device. */
+function persist(): Promise<void> {
+  const c = ctx;
+  if (!c) return Promise.resolve();
+  const bytes = c.device.exportState();
+  writing = writing.then(() => c.store.putBytes("device", bytes)).catch(() => {});
+  return writing;
+}
+
+const cursorName = (key: Key) => `cursor:${key}`;
+const msgName = (channelKey: Key, id: Id) => `msg:${channelKey}|${id}`;
+
+async function getCursor(key: Key): Promise<Id | null> {
+  return ctx ? ctx.store.get<Id>(cursorName(key)) : null;
+}
+
+async function setCursor(key: Key, id: Id): Promise<void> {
+  await ctx?.store.put(cursorName(key), id);
+}
+
+const later = (a: Id, b: Id) => BigInt(a) > BigInt(b);
+
+function setDecrypted(channelKey: Key, server: string, id: Id, value: Decrypted) {
+  useE2ee.setState((s) => ({ decrypted: { ...s.decrypted, [keyOf(server, id)]: value } }));
+  void ctx?.store.put(msgName(channelKey, id), value);
+}
+
+function setChannel(key: Key, status: ChannelStatus, error?: string) {
+  useE2ee.setState((s) => ({ channels: { ...s.channels, [key]: { ...s.channels[key], status, error } } }));
+}
+
+/** Remembers where this device joined a channel's group. */
+async function setJoined(key: Key, id: Id) {
+  useE2ee.setState((s) => ({
+    channels: { ...s.channels, [key]: { status: "setup", ...s.channels[key], joinedAt: id } },
+  }));
+  await ctx?.store.put(`joined:${key}`, id);
+}
+
+const loadedCaches = new Set<Key>();
+
+async function loadCache(channel: ChannelEntryLike) {
+  if (!ctx || loadedCaches.has(channel.key)) return;
+  loadedCaches.add(channel.key);
+  const joined = await ctx.store.get<Id>(`joined:${channel.key}`);
+  if (joined) {
+    useE2ee.setState((s) => ({
+      channels: { ...s.channels, [channel.key]: { status: "setup", ...s.channels[channel.key], joinedAt: joined } },
+    }));
+  }
+  const rows = await ctx.store.list<Decrypted>(`msg:${channel.key}|`);
+  if (!rows.length) return;
+  useE2ee.setState((s) => {
+    const decrypted = { ...s.decrypted };
+    for (const [name, value] of rows) {
+      const id = name.slice(name.lastIndexOf("|") + 1);
+      decrypted[keyOf(channel.server, id)] ??= value;
+    }
+    return { decrypted };
+  });
+}
+
+// ----------------------------------------------------------- server keys
+
+const keyCache = new Map<string, Promise<unknown>>();
+/** Scheme of the home server; other servers are reached the same way. */
+let scheme = "https:";
+
+function serverKeys(server: string): Promise<unknown> {
+  let p = keyCache.get(server);
+  if (!p) {
+    p = fetchWellKnown(`${scheme}//${server}`).then((doc) => {
+      if (doc.server_name.toLowerCase() !== server.toLowerCase()) throw new Error("server name mismatch");
+      return doc.signing_keys;
+    });
+    p.catch(() => keyCache.delete(server));
+    keyCache.set(server, p);
+  }
+  return p;
+}
+
+/** Who may be in a channel's group, as JSON for the WebAssembly module. */
+async function trustFor(channel: ChannelEntryLike): Promise<string> {
+  const participants = (channel.recipients ?? []).map((u) => u.handle);
+  const servers = [...new Set(participants.map(serverOfHandle))];
+  const keys: Record<string, unknown> = {};
+  for (const server of servers) keys[server] = await serverKeys(server);
+  return JSON.stringify({ participants, server_keys: keys });
+}
+
+// ----------------------------------------------------------------- queues
+
+const queues = new Map<Key, Promise<unknown>>();
+
+/** Runs `fn` after all earlier work on the same channel. */
+function enqueue<T>(key: Key, fn: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  queues.set(key, next);
+  return next;
+}
+
+/** Channels whose state is current: live events are applied directly. */
+const live = new Set<Key>();
+
+function clientFor(server: string): ApiClient {
+  // Imported lazily to avoid a module cycle with the session store.
+  const client = sessionClients()[server];
+  if (!client) throw new ApiError(0, "not_connected", `not connected to ${server}`);
+  return client;
+}
+
+let sessionClients: () => Record<string, ApiClient> = () => ({});
+
+/** The session store registers how to find the client of a server. */
+export function setClientLookup(fn: () => Record<string, ApiClient>) {
+  sessionClients = fn;
+}
+
+// ------------------------------------------------------------- lifecycle
+
+/** Starts E2EE for the logged-in account (idempotent). */
+export function startE2ee(home: ApiClient, account: string): Promise<void> {
+  if (ctx?.account === account) return Promise.resolve();
+  starting ??= start(home, account).finally(() => {
+    starting = null;
+  });
+  return starting;
+}
+
+/**
+ * Holds an exclusive Web Lock for the account until the returned function
+ * is called. If another tab holds it, waits (status "locked").
+ */
+async function acquireLock(account: string): Promise<() => void> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) return () => {};
+  const name = `opencom.e2ee:${account}`;
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const acquired = await new Promise<boolean>((resolve) => {
+    void locks.request(name, { ifAvailable: true }, async (lock) => {
+      resolve(lock !== null);
+      if (lock) await held;
+    });
+  });
+  if (!acquired) {
+    useE2ee.setState({ status: "locked" });
+    await new Promise<void>((resolve) => {
+      void locks.request(name, async () => {
+        resolve();
+        await held;
+      });
+    });
+    useE2ee.setState({ status: "starting" });
+  }
+  return release;
+}
+
+async function start(home: ApiClient, account: string) {
+  useE2ee.setState({ status: "starting", error: null });
+  scheme = new URL(home.serverUrl).protocol;
+  let release: (() => void) | null = null;
+  try {
+    release = await acquireLock(account);
+    const wasm = await loadWasm();
+    const store = await SecureStore.open(account);
+    const stored = await store.getBytes("device");
+    let device: WasmDevice | null = null;
+    let devices = await rest.listDevices(home);
+    if (stored) {
+      try {
+        device = wasm.E2eeDevice.importState(stored);
+        const me = device.me();
+        const id = me ? (JSON.parse(me) as DeviceRef).device_id : null;
+        // Removed on another device (or never certified): start over.
+        if (!id || !devices.some((d) => d.id === id)) {
+          device.free();
+          device = null;
+        }
+      } catch {
+        device = null;
+      }
+      if (!device) await store.wipe();
+    }
+    if (!device) {
+      device = wasm.E2eeDevice.generate();
+      const registered = await rest.registerDevice(home, deviceName(), device.signatureKey());
+      const keys = await serverKeys(home.serverName);
+      device.setCertificate(
+        JSON.stringify(registered.certificate),
+        JSON.stringify({ [serverOfHandle(account)]: keys }),
+      );
+      devices = [...devices, registered];
+    }
+    const me = JSON.parse(device.me()!) as DeviceRef;
+    await store.putBytes("device", device.exportState());
+    const mine = devices.find((d) => d.id === me.device_id)!;
+
+    // Keep enough key packages on the server for others to add us.
+    if (mine.key_packages < KEY_PACKAGE_REFILL) {
+      const fresh = JSON.parse(device.keyPackages(KEY_PACKAGE_TARGET - mine.key_packages, false)) as string[];
+      const lastResort = mine.key_packages === 0 ? (JSON.parse(device.keyPackages(1, true)) as string[])[0] : undefined;
+      // Their private parts must be stored before the packages are public.
+      await store.putBytes("device", device.exportState());
+      await rest.uploadKeyPackages(home, me.device_id, fresh, lastResort);
+    }
+
+    const info = await rest.getBackup(home).catch((err) => {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    });
+    let recovery = await store.get<string>("recovery");
+    if (recovery && !(info && wasm.recoveryKeyCheck(recovery) === info.key_check)) {
+      await store.delete("recovery");
+      recovery = null;
+    }
+
+    const print = await fingerprint(device.signatureKey());
+    ctx = { account, home, wasm, store, device, me, recoveryKey: recovery, release };
+    useE2ee.setState({
+      status: "ready",
+      device: { id: me.device_id, name: mine.name, fingerprint: print },
+      backup: { info, hasKey: recovery !== null },
+    });
+    for (const server of Object.keys(sessionClients())) void processWelcomes(server);
+  } catch (err) {
+    console.error("[e2ee] start failed", err);
+    release?.();
+    ctx = null;
+    useE2ee.setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** Removes this device (on sign-out) and wipes its local state. */
+export async function stopE2ee(removeDevice: boolean): Promise<void> {
+  await starting?.catch(() => {});
+  const c = ctx;
+  ctx = null;
+  queues.clear();
+  live.clear();
+  loadedCaches.clear();
+  keyCache.clear();
+  useE2ee.setState(initial);
+  if (!c) return;
+  if (removeDevice) {
+    await rest.deleteDevice(c.home, c.me.device_id).catch(() => {});
+    await writing;
+    await c.store.wipe().catch(() => {});
+  }
+  c.device.free();
+  c.release();
+}
+
+// ---------------------------------------------------------- group setup
+
+interface CommitJson extends rest.CommitBody {
+  epoch: number;
+}
+
+function isConflict(err: unknown) {
+  return err instanceof ApiError && err.status === 409;
+}
+
+/** Submits a pending commit; merges it if accepted, drops it if not. */
+async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson): Promise<Id | null> {
+  const c = ctx!;
+  await persist();
+  try {
+    const res = await rest.submitCommit(clientFor(channel.server), channel.id, out, c.me.device_id);
+    c.device.mergePending(gid);
+    await persist();
+    return res.message_id;
+  } catch (err) {
+    c.device.discardPending(gid);
+    await persist();
+    if (isConflict(err)) return null;
+    throw err;
+  }
+}
+
+/** Makes sure this device is in the channel's MLS group. */
+async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
+  const c = ctx!;
+  const gid = groupIdOf(c.wasm, channel);
+  if (c.device.hasGroup(gid) && (await getCursor(channel.key))) return;
+  const api = clientFor(channel.server);
+  const trust = await trustFor(channel);
+
+  // Someone may already have added us.
+  const welcomes = await rest.listWelcomes(api);
+  for (const w of welcomes) {
+    if (w.channel_id !== channel.id || w.device_id !== c.me.device_id) continue;
+    try {
+      c.device.joinWelcome(gid, w.welcome, trust);
+      await persist();
+      await setCursor(channel.key, w.commit_message_id);
+      await setJoined(channel.key, w.commit_message_id);
+      await rest.deleteWelcome(api, w.id).catch(() => {});
+      return;
+    } catch (err) {
+      console.warn("[e2ee] unusable welcome", wasmCode(err));
+      await rest.deleteWelcome(api, w.id).catch(() => {});
+    }
+  }
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const state = await rest.groupState(api, channel.id);
+    let out: CommitJson;
+    if (state.epoch === null) {
+      const claimed = await rest.claimKeyPackages(api, channel.id, c.me);
+      out = JSON.parse(c.device.createGroup(gid, JSON.stringify(claimed), trust)) as CommitJson;
+    } else {
+      out = JSON.parse(c.device.joinExternal(gid, state.group_info!, trust)) as CommitJson;
+    }
+    const id = await submit(channel, gid, out);
+    if (id) {
+      await setCursor(channel.key, id);
+      await setJoined(channel.key, id);
+      return;
+    }
+  }
+  throw new Error("could not join the encrypted conversation");
+}
+
+class BrokenGroup extends Error {}
+
+/** Processes one message of the channel's log. */
+async function processOne(channel: ChannelEntryLike, message: Message, trust: string) {
+  const c = ctx!;
+  const enc = message.encrypted;
+  if (!enc) return;
+  if (enc.kind === "application" && useE2ee.getState().decrypted[keyOf(channel.server, message.id)]) return;
+  const gid = groupIdOf(c.wasm, channel);
+  let result: {
+    kind: "application" | "commit" | "stale" | "own";
+    sender?: DeviceRef;
+    plaintext?: string;
+    self_removed?: boolean;
+  };
+  try {
+    result = JSON.parse(c.device.process(gid, enc.data, trust));
+  } catch (err) {
+    if (enc.kind === "commit") {
+      // We can't follow the group any more: rejoin from the latest state.
+      console.warn("[e2ee] commit failed, rejoining", wasmCode(err));
+      c.device.deleteGroup(gid);
+      await persist();
+      await c.store.delete(cursorName(channel.key));
+      throw new BrokenGroup();
+    }
+    setDecrypted(channel.key, channel.server, message.id, { error: wasmCode(err) });
+    return;
+  }
+  if (result.kind === "application") {
+    const payload = decodePayload(result.plaintext ?? "");
+    const value: Decrypted = payload ? { sender: result.sender, payload } : { error: "invalid_payload" };
+    setDecrypted(channel.key, channel.server, message.id, value);
+    if (payload) backupLater(channel, message.id, value);
+  } else if (result.kind === "own") {
+    // Sent by this device, but the local copy is gone.
+    setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" });
+  } else if (result.kind === "commit" && result.self_removed) {
+    await c.store.delete(cursorName(channel.key));
+    throw new BrokenGroup();
+  }
+}
+
+/** Catches up with everything after the channel's cursor. */
+async function sync(channel: ChannelEntryLike): Promise<void> {
+  const api = clientFor(channel.server);
+  const trust = await trustFor(channel);
+  let cursor = await getCursor(channel.key);
+  while (cursor) {
+    const page = await rest.messagesAfter(api, channel.id, cursor, PAGE);
+    for (const m of page) {
+      await processOne(channel, m, trust);
+      cursor = m.id;
+    }
+    await persist();
+    await setCursor(channel.key, cursor);
+    if (page.length < PAGE) break;
+  }
+  live.add(channel.key);
+}
+
+const reconciled = new Map<Key, number>();
+const RECONCILE_MS = 60_000;
+
+const same = (a: DeviceRef, b: DeviceRef) => a.user === b.user && a.device_id === b.device_id;
+
+/** Adds participants' new devices and removes deleted ones. */
+async function reconcile(channel: ChannelEntryLike): Promise<void> {
+  const c = ctx!;
+  const now = Date.now();
+  if (now - (reconciled.get(channel.key) ?? 0) < RECONCILE_MS) return;
+  reconciled.set(channel.key, now);
+  const gid = groupIdOf(c.wasm, channel);
+  const api = clientFor(channel.server);
+  const devices = await rest.channelDevices(api, channel.id);
+  const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
+  const users = new Set(devices.map((d) => d.user));
+  // Only drop devices of users whose device list we actually got.
+  const stale = members.filter((m) => !same(m, c.me) && users.has(m.user) && !devices.some((d) => same(d, m)));
+  if (stale.length) {
+    const out = JSON.parse(c.device.removeMembers(gid, JSON.stringify(stale))) as CommitJson;
+    if (!(await submit(channel, gid, out))) return;
+  }
+  const missing = devices.filter((d) => !members.some((m) => same(m, d)) && !same(d, c.me));
+  if (!missing.length) return;
+  const claimed = (
+    await rest.claimKeyPackages(api, channel.id, c.me, [...new Set(missing.map((d) => d.user))])
+  ).filter((k) => missing.some((d) => same(d, k)));
+  if (!claimed.length) return;
+  try {
+    const out = JSON.parse(c.device.addMembers(gid, JSON.stringify(claimed), await trustFor(channel))) as CommitJson;
+    await submit(channel, gid, out);
+  } catch (err) {
+    if (wasmCode(err) !== "nothing") throw err;
+  }
+}
+
+/** Joins, catches up and repairs the group; repeats once if it broke. */
+async function prepare(channel: ChannelEntryLike) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await ensureGroup(channel);
+      await sync(channel);
+      return;
+    } catch (err) {
+      if (err instanceof BrokenGroup && attempt === 0) continue;
+      throw err;
+    }
+  }
+}
+
+// --------------------------------------------------------------- public
+
+/** Prepares an encrypted DM when it is opened. */
+export function openEncryptedChannel(channel: ChannelEntryLike): Promise<void> {
+  if (!ctx) return Promise.resolve();
+  return enqueue(channel.key, async () => {
+    if (!ctx) return;
+    if (useE2ee.getState().channels[channel.key]?.status !== "ready") setChannel(channel.key, "setup");
+    try {
+      await loadCache(channel);
+      await prepare(channel);
+      setChannel(channel.key, "ready");
+      await reconcile(channel).catch((err) => console.warn("[e2ee] reconcile failed", err));
+    } catch (err) {
+      console.error("[e2ee] channel setup failed", err);
+      setChannel(channel.key, "error", err instanceof ApiError ? err.code : wasmCode(err));
+    }
+  });
+}
+
+/** Loads backed-up history of a channel (needs the recovery key). */
+const restored = new Set<Key>();
+
+export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): void {
+  const c = ctx;
+  if (!c?.recoveryKey || restored.has(channel.key)) return;
+  const decrypted = useE2ee.getState().decrypted;
+  const missing = messages.some(
+    (m) => m.encrypted?.kind === "application" && !decrypted[keyOf(channel.server, m.id)]?.payload,
+  );
+  if (!missing) return;
+  restored.add(channel.key);
+  void (async () => {
+    let before: Id | undefined;
+    for (let page = 0; page < 10; page++) {
+      const entries = await rest.backupEntries(c.home, channel.server, channel.id, before);
+      for (const e of entries) {
+        const key = keyOf(channel.server, e.message_id);
+        if (useE2ee.getState().decrypted[key]?.payload) continue;
+        try {
+          const value = JSON.parse(
+            c.wasm.backupOpen(c.recoveryKey!, channel.server, channel.id, e.message_id, e.data),
+          ) as Decrypted;
+          const payload = value.payload ? decodePayload(JSON.stringify(value.payload)) : null;
+          if (payload && value.sender) setDecrypted(channel.key, channel.server, e.message_id, { sender: value.sender, payload });
+        } catch {
+          // Entry from another key or tampered with: ignore.
+        }
+      }
+      if (entries.length < 500) break;
+      before = entries[entries.length - 1]?.message_id;
+    }
+  })().catch((err) => console.warn("[e2ee] backup restore failed", err));
+}
+
+/** Encrypts and sends a text message or an edit. */
+export function sendEncrypted(channel: ChannelEntryLike, payload: Payload): Promise<Message> {
+  return enqueue(channel.key, async () => {
+    const c = ctx;
+    if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
+    if (!live.has(channel.key)) await prepare(channel);
+    const gid = groupIdOf(c.wasm, channel);
+    const api = clientFor(channel.server);
+    for (let attempt = 0; ; attempt++) {
+      const out = JSON.parse(c.device.encrypt(gid, encodePayload(payload))) as { data: string };
+      // The ratchet moved: persist before the ciphertext leaves.
+      await persist();
+      try {
+        const message = await rest.sendEncrypted(api, channel.id, out.data, c.me.device_id, crypto.randomUUID());
+        const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload };
+        setDecrypted(channel.key, channel.server, message.id, value);
+        backupLater(channel, message.id, value);
+        return message;
+      } catch (err) {
+        if (attempt === 0 && isConflict(err)) {
+          await sync(channel);
+          continue;
+        }
+        throw err;
+      }
+    }
+  });
+}
+
+/** Applies gateway events that concern encryption. */
+export function handleE2eeEvent(server: string, event: ServerEvent): void {
+  if (event.t === "READY") {
+    for (const key of [...live]) if (key.startsWith(`${server}|`)) live.delete(key);
+    if (!ctx) return;
+    void processWelcomes(server);
+    // Catch up with whatever happened while disconnected.
+    const dms = useChat.getState().dms;
+    for (const key of loadedCaches) {
+      const channel = dms[key];
+      if (channel?.server === server && channel.encrypted) void openEncryptedChannel(channel);
+    }
+    return;
+  }
+  if (!ctx) return;
+  if (event.t === "MLS_WELCOME") {
+    if (event.d.device_id === ctx.me.device_id) void processWelcomes(server);
+    return;
+  }
+  if (event.t === "MESSAGE_CREATE" && event.d.encrypted) {
+    const message = event.d;
+    const channel = useChat.getState().dms[keyOf(server, message.channel_id)];
+    if (!channel?.encrypted) return;
+    void enqueue(channel.key, async () => {
+      if (!ctx || !live.has(channel.key)) return;
+      try {
+        await processOne(channel, message, await trustFor(channel));
+        await persist();
+        const cursor = await getCursor(channel.key);
+        if (!cursor || later(message.id, cursor)) await setCursor(channel.key, message.id);
+      } catch (err) {
+        live.delete(channel.key);
+        if (err instanceof BrokenGroup) void openEncryptedChannel(channel);
+      }
+    });
+  }
+}
+
+/** Joins groups from welcomes addressed to this device. */
+async function processWelcomes(server: string): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  let api: ApiClient;
+  try {
+    api = clientFor(server);
+  } catch {
+    return;
+  }
+  const welcomes = await rest.listWelcomes(api).catch(() => []);
+  for (const w of welcomes) {
+    if (w.device_id !== c.me.device_id) continue;
+    const channel = useChat.getState().dms[keyOf(server, w.channel_id)];
+    if (!channel?.encrypted) continue;
+    // ensureGroup consumes the welcome in order with other channel work.
+    void openEncryptedChannel(channel);
+  }
+}
+
+// ----------------------------------------------------------------- backup
+
+const pendingBackup: { channel: ChannelEntryLike; id: Id; value: Decrypted }[] = [];
+let backupTimer: ReturnType<typeof setTimeout> | null = null;
+
+function backupLater(channel: ChannelEntryLike, id: Id, value: Decrypted) {
+  if (!ctx?.recoveryKey) return;
+  pendingBackup.push({ channel, id, value });
+  backupTimer ??= setTimeout(() => void flushBackup(), 2000);
+}
+
+async function flushBackup() {
+  backupTimer = null;
+  const c = ctx;
+  const info = useE2ee.getState().backup.info;
+  const batch = pendingBackup.splice(0, 100);
+  if (!c?.recoveryKey || !info || !batch.length) return;
+  const entries = batch.map(({ channel, id, value }) => ({
+    server: channel.server,
+    channel_id: channel.id,
+    message_id: id,
+    data: c.device.backupSeal(c.recoveryKey!, channel.server, channel.id, id, JSON.stringify(value)),
+  }));
+  await rest.uploadBackup(c.home, info.version, entries).catch((err) => console.warn("[e2ee] backup upload failed", err));
+  if (pendingBackup.length) backupTimer = setTimeout(() => void flushBackup(), 500);
+}
+
+/** Uploads every locally known decrypted message to the backup. */
+async function backfill() {
+  const c = ctx;
+  if (!c?.recoveryKey) return;
+  const rows = await c.store.list<Decrypted>("msg:");
+  for (const [name, value] of rows) {
+    if (!value.payload || !value.sender) continue;
+    // name = msg:<server>|<channel>|<message>
+    const rest_ = name.slice(4);
+    const id = rest_.slice(rest_.lastIndexOf("|") + 1);
+    const channelKey = rest_.slice(0, rest_.lastIndexOf("|"));
+    const server = channelKey.slice(0, channelKey.lastIndexOf("|"));
+    const channelId = channelKey.slice(channelKey.lastIndexOf("|") + 1);
+    pendingBackup.push({ channel: { key: channelKey, server, id: channelId }, id, value });
+  }
+  while (pendingBackup.length) await flushBackup();
+}
+
+/** Creates a new backup and returns its recovery key (shown once). */
+export async function setupBackup(): Promise<string> {
+  const c = ctx;
+  if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
+  const recovery = c.device.generateRecoveryKey();
+  const info = await rest.createBackup(c.home, c.wasm.recoveryKeyCheck(recovery));
+  await c.store.put("recovery", recovery);
+  c.recoveryKey = recovery;
+  useE2ee.setState({ backup: { info, hasKey: true } });
+  void backfill();
+  return recovery;
+}
+
+/** Unlocks the existing backup on this device. Returns false if wrong. */
+export async function enterRecoveryKey(input: string): Promise<boolean> {
+  const c = ctx;
+  const info = useE2ee.getState().backup.info;
+  if (!c || !info) return false;
+  let recovery: string;
+  try {
+    recovery = c.wasm.normalizeRecoveryKey(input);
+  } catch {
+    return false;
+  }
+  if (c.wasm.recoveryKeyCheck(recovery) !== info.key_check) return false;
+  await c.store.put("recovery", recovery);
+  c.recoveryKey = recovery;
+  restored.clear();
+  useE2ee.setState({ backup: { info, hasKey: true } });
+  void backfill();
+  return true;
+}
+
+export function currentRecoveryKey(): string | null {
+  return ctx?.recoveryKey ?? null;
+}
+
+export async function disableBackup(): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  await rest.deleteBackup(c.home);
+  await c.store.delete("recovery");
+  c.recoveryKey = null;
+  useE2ee.setState({ backup: { info: null, hasKey: false } });
+}
+
+/** Devices in a channel's group with their fingerprints. */
+export async function channelDeviceList(
+  channel: ChannelEntryLike,
+): Promise<{ user: string; device_id: Id; fingerprint: string }[]> {
+  const devices = await rest.channelDevices(clientFor(channel.server), channel.id);
+  return Promise.all(
+    devices.map(async (d) => {
+      const payload = JSON.parse(d.certificate.payload) as { signature_key: string };
+      return { user: d.user, device_id: d.device_id, fingerprint: await fingerprint(payload.signature_key) };
+    }),
+  );
+}

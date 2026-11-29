@@ -6,10 +6,11 @@ import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
 import { Modal } from "../common";
+import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "profile" | "password" | "reports";
+type Tab = "profile" | "password" | "encryption" | "reports";
 
 /** Client of the home server, where the account lives. */
 function useHomeApi(): ApiClient {
@@ -127,7 +128,7 @@ function MyReports() {
 export function AccountModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "reports"];
+  const tabs: Tab[] = ["profile", "password", "encryption", "reports"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -147,6 +148,7 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
       <div className="stack">
         {tab === "profile" && <Profile />}
         {tab === "password" && <Password />}
+        {tab === "encryption" && <EncryptionSettings />}
         {tab === "reports" && <MyReports />}
       </div>
     </Modal>

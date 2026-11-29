@@ -1325,3 +1325,81 @@ button.full {
   align-items: center;
   gap: 6px;
 }
+
+/* ------------------------------------------------------------- e2ee */
+
+.e2ee-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ok);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.e2ee-badge:hover {
+  border-color: var(--border);
+  background: var(--hover);
+}
+
+.e2ee-badge.off {
+  color: var(--muted);
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.85rem;
+}
+
+.banner span {
+  flex: 1;
+}
+
+.warning {
+  color: var(--warn);
+  margin: 0;
+}
+
+.recovery-key {
+  display: block;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+  word-break: break-all;
+  user-select: all;
+}
+
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.device-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.device-list code {
+  word-break: break-all;
+}
+
+.actions.start {
+  justify-content: flex-start;
+}

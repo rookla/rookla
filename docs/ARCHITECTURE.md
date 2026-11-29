@@ -44,13 +44,15 @@ this.
 | Event bus        | In-process for one node, NATS for clusters              |
 | Client           | TypeScript, React, Vite; Tauri for desktop (planned)    |
 | Voice/video      | LiveKit SFU, one per server (or shared, rooms namespaced) |
-| E2E encryption   | MLS, RFC 9420, via OpenMLS (planned, M5)                |
+| E2E encryption   | MLS, RFC 9420, via OpenMLS (Rust, WebAssembly in the client) |
 
 ### Crates
 
 - `crates/opencom-proto` – wire types shared by everything: ids, user ids,
   discovery document, later events and API payloads.
 - `crates/opencom-server` – the server binary.
+- `crates/opencom-e2ee` – MLS for clients (OpenMLS), built natively for
+  tests and as WebAssembly (`npm run wasm`) for the web and desktop app.
 
 ## Identity and keys
 
@@ -59,7 +61,9 @@ this.
   discovery document. Key rotation publishes multiple keys during overlap.
 - User passwords: Argon2id. Sessions: short-lived access tokens plus
   rotating refresh tokens (planned, M1).
-- Per-device key pairs are introduced together with MLS (M5).
+- Every device has its own MLS signature key, certified by the user's home
+  server (device certificate). See
+  [PROTOCOL.md](PROTOCOL.md#end-to-end-encryption--implemented-dms).
 
 ## Scalability
 

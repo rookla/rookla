@@ -48,6 +48,8 @@ export interface Report {
   category: ReportCategory;
   reason: string;
   message_content: string;
+  /** Content supplied by the reporter for an encrypted message. */
+  content_unverified?: boolean;
   status: ReportStatus;
   escalated: boolean;
   resolution: string | null;
@@ -119,11 +121,14 @@ export const reportMessage = (
   category: ReportCategory,
   reason: string,
   escalate: boolean,
+  /** Decrypted content of an encrypted message. */
+  content?: string,
 ) =>
   api.request<Report>("POST", `/channels/${channelId}/messages/${messageId}/report`, {
     category,
     reason,
     escalate,
+    ...(content !== undefined ? { content } : {}),
   });
 export const guildReports = (api: ApiClient, guildId: Id, status: ReportStatus = "open") =>
   api.request<Report[]>("GET", `/guilds/${guildId}/reports${q({ status })}`);

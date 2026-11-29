@@ -575,7 +575,7 @@ async fn key_backup(db: PgPool) {
         .ok(
             Method::GET,
             &format!(
-                "/users/@me/backup/entries?server={}&channel_id=5",
+                "/users/@me/backup/entries?server={}&channel_id=5&limit=500&before=10",
                 srv.server_name
             ),
             &alice.token,

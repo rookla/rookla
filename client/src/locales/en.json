@@ -151,7 +151,18 @@
     "voice_mic_denied": "No access to the microphone. Check the permissions of your browser or system.",
     "voice_camera_denied": "No access to the camera. Check the permissions of your browser or system.",
     "voice_screen_failed": "Screen sharing failed.",
-    "voice_removed": "You were disconnected from the voice channel."
+    "voice_removed": "You were disconnected from the voice channel.",
+    "encryption_required": "This conversation is end-to-end encrypted.",
+    "not_encrypted": "This conversation is not end-to-end encrypted.",
+    "stale_epoch": "The conversation changed meanwhile. Please try again.",
+    "content_required": "The decrypted message text is required for the report.",
+    "too_many_devices": "You have too many devices. Remove one under Account → Encryption.",
+    "device_exists": "This device is already registered.",
+    "invalid_key_package": "Invalid encryption key.",
+    "e2ee_unavailable": "Encryption is not ready yet.",
+    "no_group": "Encryption for this conversation is not set up yet.",
+    "backup_version": "The key backup was replaced. Reload the page.",
+    "not_connected": "Not connected to the server of this conversation."
   },
   "settings": {
     "tabs": {
@@ -308,7 +319,9 @@
     "deleteMessage": "Delete the message",
     "resolve": "Take action",
     "dismiss": "Dismiss",
-    "escalateAction": "Escalate to operators"
+    "escalateAction": "Escalate to operators",
+    "unverified": "Unverified content",
+    "unverifiedHint": "The message was end-to-end encrypted; its text was supplied by the reporter and could not be checked."
   },
   "audit": {
     "empty": "Nothing has been logged yet.",
@@ -343,7 +356,8 @@
     "tabs": {
       "profile": "Profile",
       "password": "Password",
-      "reports": "My reports"
+      "reports": "My reports",
+      "encryption": "Encryption"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -405,5 +419,57 @@
       "reconnecting": "Reconnecting…",
       "idle": "Not connected"
     }
+  },
+  "e2ee": {
+    "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",
+    "devicesTitle": "Your devices",
+    "thisDevice": "this device",
+    "fingerprint": "Fingerprint",
+    "added": "Added {{date}}",
+    "devicesHint": "Each browser or app you sign in with is a device. Signing out removes it. Remove devices you no longer use.",
+    "removeDevice": "Remove",
+    "removeDeviceConfirm": "Remove “{{name}}”? It will no longer be able to read new encrypted messages.",
+    "backupTitle": "Key backup",
+    "backupIntro": "Without a backup, a new device or a cleared browser can only read messages sent after it signed in. The backup is encrypted with a recovery key that only you have.",
+    "setupBackup": "Set up key backup",
+    "backupLocked": "A key backup exists, but this device does not have its recovery key yet. Enter it to read your older messages here.",
+    "backupActive": "Key backup is active on this device.",
+    "showRecoveryKey": "Show recovery key",
+    "resetBackup": "Create new recovery key",
+    "resetBackupConfirm": "This replaces the backup. Messages in the old backup are deleted, and the old recovery key stops working. Continue?",
+    "disableBackup": "Delete backup",
+    "disableBackupConfirm": "Delete the key backup from the server? New devices will no longer be able to read older messages.",
+    "recoveryKeyTitle": "Your recovery key",
+    "recoveryKeyIntro": "Store this key somewhere safe, e.g. in a password manager. You need it to read your message history on new devices. Nobody can recover it for you.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "recoveryKeySaved": "I have stored the recovery key safely",
+    "recoveryKey": "Recovery key",
+    "unlock": "Unlock",
+    "wrongRecoveryKey": "That is not the right recovery key.",
+    "enterRecoveryKey": "Enter recovery key",
+    "enterRecoveryKeyHint": "Enter the recovery key you saved when you set up the key backup.",
+    "backupLockedBanner": "Older messages are in your key backup. Enter your recovery key to read them on this device.",
+    "lockedTab": "Encryption is active in another tab. Close it to use encrypted messages here.",
+    "startFailed": "Encryption could not be started: {{error}}",
+    "unavailable": "Encryption is not available right now.",
+    "settingUp": "Setting up encryption…",
+    "channelFailed": "This conversation could not be set up for encryption. Reopen it to try again.",
+    "encrypted": "Encrypted",
+    "encryptedHint": "End-to-end encrypted. Click to see the devices that can read this conversation.",
+    "notEncrypted": "Not encrypted",
+    "notEncryptedHint": "Click to turn on end-to-end encryption for this conversation.",
+    "enableTitle": "Turn on encryption",
+    "enableConfirm": "From now on, messages in this conversation are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted.",
+    "enable": "Turn on",
+    "channelTitle": "Encryption",
+    "channelIntro": "These devices can read this conversation. To make sure nobody is listening in, compare the fingerprints with the other person, e.g. in person or on a call.",
+    "verifyHint": "Every device has its own fingerprint; you find yours under Account → Encryption.",
+    "decrypting": "Decrypting…",
+    "undecryptable": "This message can't be decrypted on this device.",
+    "senderMismatch": "The sender of this message could not be verified.",
+    "reportHint": "This message is end-to-end encrypted. The text above is sent with your report so moderators can read it.",
+    "beforeJoin": "Sent before this device joined the conversation.",
+    "thisDeviceLabel": "This device"
   }
 }

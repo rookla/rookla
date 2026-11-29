@@ -2,11 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
-import { hasPermission, Permission, type Message } from "../api/types";
-import { useChat, type ChannelEntry } from "../store/chat";
+import { enableEncryption } from "../api/e2ee";
+import { hasPermission, Permission } from "../api/types";
+import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
+import { keyOf, useChat, type ChannelEntry } from "../store/chat";
+import { openEncryptedChannel, restoreHistory, sendEncrypted, useE2ee } from "../store/e2ee";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
+import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
+import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
 import { dmTitle } from "./Sidebar";
 
@@ -31,23 +36,26 @@ function useChannel(): { channel: ChannelEntry | null; perms: string | null } {
 }
 
 function MessageItem({
-  message,
-  server,
+  display,
+  channel,
   grouped,
   canModerate,
 }: {
-  message: Message;
-  /** Server hosting the channel. */
-  server: string;
+  display: DisplayMessage;
+  /** The channel the message belongs to. */
+  channel: ChannelEntry;
   grouped: boolean;
   canModerate: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const me = useChat((s) => s.me);
+  const message = display.message;
+  const server = channel.server;
+  const encrypted = !!message.encrypted;
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
-  const [draft, setDraft] = useState(message.content);
+  const [draft, setDraft] = useState(display.body ?? "");
   const own = me?.handle === message.author.handle;
   const time = new Date(message.created_at);
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
@@ -57,9 +65,15 @@ function MessageItem({
 
   async function save() {
     const content = draft.trim();
-    if (!content || content === message.content) return setEditing(false);
+    if (!content || content === display.body) return setEditing(false);
     try {
-      useChat.getState().upsertMessage(await api.editMessage(message.channel_id, message.id, content), server);
+      if (encrypted) {
+        // An edit is a new encrypted message referring to the original.
+        const sent = await sendEncrypted(channel, { v: 1, type: "edit", target: message.id, body: content });
+        useChat.getState().upsertMessage(sent, server);
+      } else {
+        useChat.getState().upsertMessage(await api.editMessage(message.channel_id, message.id, content), server);
+      }
       setEditing(false);
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
@@ -89,10 +103,21 @@ function MessageItem({
       e.preventDefault();
       void save();
     } else if (e.key === "Escape") {
-      setDraft(message.content);
+      setDraft(display.body ?? "");
       setEditing(false);
     }
   }
+
+  const problem =
+    display.problem === "pending"
+      ? t("e2ee.decrypting")
+      : display.problem === "before_join"
+        ? t("e2ee.beforeJoin")
+      : display.problem === "sender_mismatch"
+        ? t("e2ee.senderMismatch")
+        : display.problem
+          ? t("e2ee.undecryptable")
+          : null;
 
   return (
     <li className={`message ${grouped ? "grouped" : ""}`}>
@@ -120,16 +145,21 @@ function MessageItem({
             />
             <div className="muted small">{t("chat.editHint")}</div>
           </div>
+        ) : problem ? (
+          <div className={`content muted ${display.problem === "sender_mismatch" ? "error" : ""}`}>
+            <span aria-hidden="true">🔒 </span>
+            {problem}
+          </div>
         ) : (
           <div className="content">
-            {message.content}
-            {message.edited_at && <span className="muted small"> {t("chat.edited")}</span>}
+            {display.body}
+            {display.edited && <span className="muted small"> {t("chat.edited")}</span>}
           </div>
         )}
       </div>
       {!editing && (
         <div className="message-actions">
-          {own && (
+          {own && display.body !== null && (
             <button type="button" className="icon-button" onClick={() => setEditing(true)} title={t("common.edit")} aria-label={t("common.edit")}>
               ✎
             </button>
@@ -139,14 +169,21 @@ function MessageItem({
               🗑
             </button>
           )}
-          {!own && (
+          {!own && display.body !== null && (
             <button type="button" className="icon-button" onClick={() => setReporting(true)} title={t("reports.action")} aria-label={t("reports.action")}>
               ⚑
             </button>
           )}
         </div>
       )}
-      {reporting && <ReportModal message={message} onClose={() => setReporting(false)} />}
+      {reporting && (
+        <ReportModal
+          message={message}
+          content={display.body ?? ""}
+          encrypted={encrypted}
+          onClose={() => setReporting(false)}
+        />
+      )}
     </li>
   );
 }
@@ -159,6 +196,7 @@ export function ChatView() {
   const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"devices" | "recovery" | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const prevHeight = useRef(0);
@@ -167,6 +205,13 @@ export function ChatView() {
   const canSend = isDm || (perms !== null && hasPermission(perms, Permission.SEND_MESSAGES));
   const canModerate = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_MESSAGES);
   const title = channel ? (isDm ? dmTitle(channel, me) : (channel.name ?? "")) : "";
+  const encrypted = !!channel?.encrypted;
+  const e2eeStatus = useE2ee((s) => s.status);
+  const channelStatus = useE2ee((s) => (channel ? s.channels[channel.key] : undefined));
+  const decrypted = useE2ee((s) => s.decrypted);
+  const backupLocked = useE2ee((s) => !!s.backup.info && !s.backup.hasKey);
+  const hasBackupKey = useE2ee((s) => s.backup.hasKey);
+  const e2eeReady = e2eeStatus === "ready" && channelStatus?.status === "ready";
 
   const loadOlder = useCallback(async () => {
     if (!channel) return;
@@ -189,6 +234,20 @@ export function ChatView() {
   useEffect(() => {
     if (channel && !useChat.getState().messages[channel.key]) void loadOlder();
   }, [channel, loadOlder]);
+
+  // Encrypted DMs: join the MLS group and catch up once E2EE is running.
+  const channelKey = channel?.key;
+  useEffect(() => {
+    const c = channelKey ? useChat.getState().dms[channelKey] : undefined;
+    if (c?.encrypted && e2eeStatus === "ready") void openEncryptedChannel(c);
+  }, [channelKey, encrypted, e2eeStatus]);
+
+  // Older encrypted messages this device never saw come from the backup.
+  useEffect(() => {
+    if (channel?.encrypted && e2eeStatus === "ready" && history?.items.length) {
+      restoreHistory(channel, history.items);
+    }
+  }, [channel, e2eeStatus, history?.items, hasBackupKey]);
 
   // Keep the view pinned to the bottom for new messages, and keep the
   // position stable when older messages are prepended.
@@ -217,12 +276,28 @@ export function ChatView() {
     setSendError(null);
     stickToBottom.current = true;
     try {
-      useChat
-        .getState()
-        .upsertMessage(await api.sendMessage(channel.id, content, crypto.randomUUID()), channel.server);
+      const sent = channel.encrypted
+        ? await sendEncrypted(channel, { v: 1, type: "text", body: content })
+        : await api.sendMessage(channel.id, content, crypto.randomUUID());
+      useChat.getState().upsertMessage(sent, channel.server);
     } catch (err) {
       setDraft(content);
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
+    }
+  }
+
+  async function encrypt() {
+    if (!channel) return;
+    const ok = await confirmDialog({
+      title: t("e2ee.enableTitle"),
+      message: t("e2ee.enableConfirm"),
+      confirmLabel: t("e2ee.enable"),
+    });
+    if (!ok) return;
+    try {
+      useChat.getState().upsertDm(await enableEncryption(api, channel.id), channel.server);
+    } catch (err) {
+      await alertDialog(t("common.error"), errorText(t, err));
     }
   }
 
@@ -241,7 +316,23 @@ export function ChatView() {
     );
   }
 
-  const items = history?.items ?? [];
+  // Messages from before this device joined can't be decrypted by MLS;
+  // only the key backup has them.
+  const joinedAt = channelStatus?.joinedAt;
+  const items = resolveMessages(history?.items ?? [], (id) => decrypted[keyOf(channel.server, id)]).map((d) =>
+    d.problem === "pending" && joinedAt && BigInt(d.message.id) < BigInt(joinedAt) ? { ...d, problem: "before_join" } : d,
+  );
+  const composerBlocked = !encrypted
+    ? null
+    : e2eeStatus === "locked"
+      ? t("e2ee.lockedTab")
+      : e2eeStatus === "error"
+        ? t("e2ee.unavailable")
+        : channelStatus?.status === "error"
+          ? t("e2ee.channelFailed")
+          : !e2eeReady
+            ? t("e2ee.settingUp")
+            : null;
   return (
     <main className="chat">
       <header className="chat-header">
@@ -250,7 +341,32 @@ export function ChatView() {
         </span>
         <h2>{title}</h2>
         {channel.topic && <span className="topic">{channel.topic}</span>}
+        {isDm && encrypted && (
+          <button
+            type="button"
+            className="e2ee-badge"
+            title={t("e2ee.encryptedHint")}
+            onClick={() => setPanel("devices")}
+          >
+            🔒 {t("e2ee.encrypted")}
+          </button>
+        )}
+        {isDm && !encrypted && (
+          <button type="button" className="e2ee-badge off" title={t("e2ee.notEncryptedHint")} onClick={() => void encrypt()}>
+            🔓 {t("e2ee.notEncrypted")}
+          </button>
+        )}
       </header>
+      {encrypted && backupLocked && (
+        <div className="banner">
+          <span>{t("e2ee.backupLockedBanner")}</span>
+          <button type="button" className="secondary small" onClick={() => setPanel("recovery")}>
+            {t("e2ee.enterRecoveryKey")}
+          </button>
+        </div>
+      )}
+      {panel === "devices" && <ChannelEncryptionModal channel={channel} onClose={() => setPanel(null)} />}
+      {panel === "recovery" && <RecoveryKeyModal onClose={() => setPanel(null)} />}
       <div className="messages" ref={listRef} onScroll={onScroll}>
         {history && !history.hasMore && (
           <p className="channel-start">
@@ -259,19 +375,22 @@ export function ChatView() {
         )}
         {history?.loading && <p className="muted center">{t("common.loading")}</p>}
         <ul>
-          {items.map((m, i) => {
-            const prev = items[i - 1];
+          {items.map((d, i) => {
+            const m = d.message;
+            const prev = items[i - 1]?.message;
             const grouped =
               !!prev &&
               prev.author.id === m.author.id &&
               new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < GROUP_WINDOW_MS;
-            return <MessageItem key={m.id} message={m} server={channel.server} grouped={grouped} canModerate={canModerate} />;
+            return <MessageItem key={m.id} display={d} channel={channel} grouped={grouped} canModerate={canModerate} />;
           })}
         </ul>
       </div>
       <footer className="composer">
         {sendError && <p className="error small">{sendError}</p>}
-        {canSend ? (
+        {composerBlocked ? (
+          <p className="muted">{composerBlocked}</p>
+        ) : canSend ? (
           <textarea
             value={draft}
             rows={1}

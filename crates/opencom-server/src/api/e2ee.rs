@@ -35,7 +35,6 @@ use opencom_proto::e2ee::{
 };
 use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Snowflake, UserId};
-use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::{channel_access, load_channel, ChannelAccess, ChannelRow, KIND_DM};
@@ -1111,18 +1110,11 @@ async fn upload_backup_entries(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct BackupQueryParams {
-    #[serde(flatten)]
-    query: BackupQuery,
-}
-
 async fn backup_entries(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
-    Query(params): Query<BackupQueryParams>,
+    Query(q): Query<BackupQuery>,
 ) -> ApiResult<Json<Vec<BackupEntry>>> {
-    let q = params.query;
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let before = q.before.map(db_id).unwrap_or(i64::MAX);
     let rows: Vec<(i64, String)> = sqlx::query_as(

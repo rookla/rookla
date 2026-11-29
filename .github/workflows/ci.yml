@@ -33,6 +33,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo clippy -p opencom-e2ee --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo test --locked
 
   cargo-deny:
@@ -53,7 +55,16 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: client/package-lock.json
+      # The E2EE module (crates/opencom-e2ee) is compiled to WebAssembly.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
       - run: npm ci
+      - run: npm run wasm
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

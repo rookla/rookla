@@ -56,6 +56,11 @@ function ReportItem({
       <div className="report-meta">
         <span className="badge">{t(`reports.categories.${report.category}`)}</span>
         {report.escalated && <span className="badge warn">{t("reports.escalated")}</span>}
+        {report.content_unverified && (
+          <span className="badge" title={t("reports.unverifiedHint")}>
+            {t("reports.unverified")}
+          </span>
+        )}
         {!open && <span className="badge">{t(`reports.status.${report.status}`)}</span>}
         <span className="muted small">{date.format(new Date(report.created_at))}</span>
       </div>

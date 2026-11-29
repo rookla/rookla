@@ -7,7 +7,19 @@ import { useApi } from "../../store/session";
 import { Modal } from "../common";
 import { useAction } from "../useAction";
 
-export function ReportModal({ message, onClose }: { message: Message; onClose: () => void }) {
+export function ReportModal({
+  message,
+  content = message.content,
+  encrypted = false,
+  onClose,
+}: {
+  message: Message;
+  /** Text shown to the user (decrypted for encrypted messages). */
+  content?: string;
+  /** The server only has ciphertext: the decrypted text goes along. */
+  encrypted?: boolean;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const api = useApi();
   const [category, setCategory] = useState<ReportCategory>("spam");
@@ -19,7 +31,15 @@ export function ReportModal({ message, onClose }: { message: Message; onClose: (
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      await reportMessage(api, message.channel_id, message.id, category, reason.trim(), escalate);
+      await reportMessage(
+        api,
+        message.channel_id,
+        message.id,
+        category,
+        reason.trim(),
+        escalate,
+        encrypted ? content : undefined,
+      );
       setDone(true);
     });
   };
@@ -44,8 +64,9 @@ export function ReportModal({ message, onClose }: { message: Message; onClose: (
       <form className="stack" onSubmit={onSubmit}>
         <blockquote className="quote">
           <strong>{message.author.display_name}</strong>
-          <span>{message.content}</span>
+          <span>{content}</span>
         </blockquote>
+        {encrypted && <p className="muted small">{t("e2ee.reportHint")}</p>}
         <label>
           {t("reports.category")}
           <select value={category} onChange={(e) => setCategory(e.target.value as ReportCategory)}>

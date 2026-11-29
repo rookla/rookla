@@ -8,7 +8,9 @@ const CSP = [
   "connect-src 'self' http: https: ws: wss:",
   "img-src 'self' data:",
   "style-src 'self'",
-  "script-src 'self'",
+  // WebAssembly (end-to-end encryption) needs 'wasm-unsafe-eval'; it does
+  // not allow eval() of JavaScript.
+  "script-src 'self' 'wasm-unsafe-eval'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
