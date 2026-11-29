@@ -25,6 +25,16 @@ impl Permissions {
     pub const CREATE_INVITE: Self = Self(1 << 7);
     pub const KICK_MEMBERS: Self = Self(1 << 8);
     pub const BAN_MEMBERS: Self = Self(1 << 9);
+    /// Join voice channels.
+    pub const CONNECT: Self = Self(1 << 10);
+    /// Publish audio in voice channels.
+    pub const SPEAK: Self = Self(1 << 11);
+    /// Publish camera video and screen shares in voice channels.
+    pub const VIDEO: Self = Self(1 << 12);
+    /// Server-mute other members.
+    pub const MUTE_MEMBERS: Self = Self(1 << 13);
+    /// Disconnect other members from voice channels.
+    pub const MOVE_MEMBERS: Self = Self(1 << 14);
     pub const ADMINISTRATOR: Self = Self(1 << 31);
 
     /// Every defined permission.
@@ -39,6 +49,11 @@ impl Permissions {
             | Self::CREATE_INVITE.0
             | Self::KICK_MEMBERS.0
             | Self::BAN_MEMBERS.0
+            | Self::CONNECT.0
+            | Self::SPEAK.0
+            | Self::VIDEO.0
+            | Self::MUTE_MEMBERS.0
+            | Self::MOVE_MEMBERS.0
             | Self::ADMINISTRATOR.0,
     );
 
@@ -47,7 +62,10 @@ impl Permissions {
         Self::VIEW_CHANNELS.0
             | Self::SEND_MESSAGES.0
             | Self::READ_HISTORY.0
-            | Self::CREATE_INVITE.0,
+            | Self::CREATE_INVITE.0
+            | Self::CONNECT.0
+            | Self::SPEAK.0
+            | Self::VIDEO.0,
     );
 
     /// Permissions that channel overwrites can change.
@@ -56,7 +74,10 @@ impl Permissions {
             | Self::SEND_MESSAGES.0
             | Self::READ_HISTORY.0
             | Self::MANAGE_MESSAGES.0
-            | Self::MANAGE_CHANNELS.0,
+            | Self::MANAGE_CHANNELS.0
+            | Self::CONNECT.0
+            | Self::SPEAK.0
+            | Self::VIDEO.0,
     );
 
     /// Drops bits that do not correspond to a defined permission.
@@ -135,6 +156,6 @@ mod tests {
     #[test]
     fn json_is_string() {
         let json = serde_json::to_string(&Permissions::DEFAULT_EVERYONE).unwrap();
-        assert_eq!(json, "\"135\"");
+        assert_eq!(json, "\"7303\"");
     }
 }

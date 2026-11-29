@@ -59,7 +59,9 @@
     "noDms": "Noch keine Unterhaltungen.",
     "logout": "Abmelden",
     "settings": "Community-Einstellungen",
-    "remoteDm": "Liegt auf {{server}}"
+    "remoteDm": "Liegt auf {{server}}",
+    "voiceChannels": "Sprachkanäle",
+    "createVoiceChannel": "Sprachkanal erstellen"
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
@@ -98,7 +100,10 @@
       "title": "Kanal erstellen",
       "name": "Kanalname",
       "placeholder": "neuer-kanal",
-      "topic": "Thema (optional)"
+      "topic": "Thema (optional)",
+      "kind": "Art",
+      "text": "Text",
+      "voice": "Sprache"
     },
     "invite": {
       "title": "Leute zu {{name}} einladen",
@@ -139,7 +144,14 @@
     "federation_rejected": "Der andere Server hat die Anfrage abgelehnt.",
     "invalid_federation_token": "Die Anmeldung beim anderen Server ist fehlgeschlagen. Bitte versuche es erneut.",
     "invalid_audience": "Ungültiger Servername.",
-    "remote_user": "Das können hier nur Konten dieses Servers."
+    "remote_user": "Das können hier nur Konten dieses Servers.",
+    "voice_unavailable": "Sprache ist auf diesem Server nicht eingerichtet.",
+    "invalid_channel": "Das ist in diesem Kanal nicht möglich.",
+    "voice_connect_failed": "Verbindung zum Sprachserver fehlgeschlagen.",
+    "voice_mic_denied": "Kein Zugriff auf das Mikrofon. Prüfe die Berechtigungen von Browser oder System.",
+    "voice_camera_denied": "Kein Zugriff auf die Kamera. Prüfe die Berechtigungen von Browser oder System.",
+    "voice_screen_failed": "Bildschirmfreigabe fehlgeschlagen.",
+    "voice_removed": "Du wurdest aus dem Sprachkanal getrennt."
   },
   "settings": {
     "tabs": {
@@ -225,6 +237,26 @@
     "ADMINISTRATOR": {
       "name": "Administrator",
       "description": "Alle Berechtigungen, unabhängig von Kanal-Überschreibungen. Mit Vorsicht vergeben."
+    },
+    "CONNECT": {
+      "name": "Verbinden",
+      "description": "Sprachkanälen beitreten."
+    },
+    "SPEAK": {
+      "name": "Sprechen",
+      "description": "In Sprachkanälen sprechen."
+    },
+    "VIDEO": {
+      "name": "Video",
+      "description": "Kamera und Bildschirm in Sprachkanälen teilen."
+    },
+    "MUTE_MEMBERS": {
+      "name": "Mitglieder stummschalten",
+      "description": "Mitglieder unterhalb der eigenen höchsten Rolle serverseitig stummschalten."
+    },
+    "MOVE_MEMBERS": {
+      "name": "Mitglieder trennen",
+      "description": "Mitglieder unterhalb der eigenen höchsten Rolle aus Sprachkanälen entfernen."
     }
   },
   "moderation": {
@@ -299,7 +331,10 @@
       "member_ban": "hat gesperrt:",
       "member_unban": "hat die Sperre aufgehoben für",
       "message_delete": "hat eine Nachricht gelöscht",
-      "report_resolve": "hat eine Meldung bearbeitet"
+      "report_resolve": "hat eine Meldung bearbeitet",
+      "voice_mute": "hat stummgeschaltet:",
+      "voice_unmute": "hat die Stummschaltung aufgehoben für",
+      "voice_disconnect": "hat aus dem Sprachkanal getrennt:"
     }
   },
   "account": {
@@ -336,5 +371,39 @@
     "suspend": "Konto sperren",
     "unsuspend": "Kontosperre aufheben",
     "suspendHint": "Gesperrte Konten werden überall abgemeldet und können sich nicht mehr anmelden."
+  },
+  "voice": {
+    "title": "Sprache",
+    "join": "Beitreten",
+    "joinChannel": "{{name}} beitreten",
+    "leave": "Trennen",
+    "mute": "Stummschalten",
+    "unmute": "Stummschaltung aufheben",
+    "deafen": "Ton aus",
+    "undeafen": "Ton an",
+    "cameraOn": "Kamera einschalten",
+    "cameraOff": "Kamera ausschalten",
+    "screenOn": "Bildschirm teilen",
+    "screenOff": "Freigabe beenden",
+    "screenOf": "Bildschirm von {{name}}",
+    "settings": "Spracheinstellungen",
+    "microphone": "Mikrofon",
+    "speakers": "Lautsprecher",
+    "camera": "Kamera",
+    "defaultDevice": "Systemstandard",
+    "deviceN": "Gerät {{n}}",
+    "empty": "Noch niemand da.",
+    "noConnect": "Du darfst diesem Kanal nicht beitreten.",
+    "serverMuted": "Serverseitig stumm",
+    "serverMute": "Serverseitig stummschalten",
+    "serverUnmute": "Stummschaltung aufheben",
+    "disconnect": "Aus Sprachkanal trennen",
+    "moderate": "Aktionen für {{name}}",
+    "status": {
+      "connecting": "Verbinde…",
+      "connected": "Sprache verbunden",
+      "reconnecting": "Verbinde neu…",
+      "idle": "Nicht verbunden"
+    }
   }
 }

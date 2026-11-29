@@ -27,6 +27,9 @@ pub mod action {
     pub const MEMBER_UNBAN: &str = "member_unban";
     pub const MESSAGE_DELETE: &str = "message_delete";
     pub const REPORT_RESOLVE: &str = "report_resolve";
+    pub const VOICE_MUTE: &str = "voice_mute";
+    pub const VOICE_UNMUTE: &str = "voice_unmute";
+    pub const VOICE_DISCONNECT: &str = "voice_disconnect";
 }
 
 /// Appends an entry to a guild's audit log.

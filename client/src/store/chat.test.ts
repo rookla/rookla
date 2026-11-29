@@ -129,3 +129,34 @@ describe("chat store", () => {
     expect(useChat.getState().remoteDms).toEqual([link]);
   });
 });
+
+describe("voice states", () => {
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+  });
+
+  it("tracks joins and leaves per guild", () => {
+    const g = guild();
+    g.channels.push({ id: "13", kind: "voice", guild_id: "100", name: "talk", topic: null, position: -1 });
+    useChat.getState().apply(ready([g]));
+    const vs = { guild_id: "100", channel_id: "13", user, server_muted: false, joined_at: "2026-01-01T00:00:00Z" };
+    const s = () => useChat.getState();
+    const key = keyOf(HOME, "100");
+
+    s().apply({ t: "VOICE_STATE_UPDATE", d: vs });
+    s().apply({ t: "VOICE_STATE_UPDATE", d: { ...vs, server_muted: true } });
+    expect(s().guilds[key]?.voice_states).toEqual([{ ...vs, server_muted: true }]);
+
+    s().apply({ t: "VOICE_STATE_REMOVE", d: { guild_id: "100", channel_id: "13", user_id: "1" } });
+    expect(s().guilds[key]?.voice_states).toEqual([]);
+  });
+
+  it("opens a text channel first even if a voice channel sorts first", () => {
+    const g = guild();
+    g.channels.push({ id: "13", kind: "voice", guild_id: "100", name: "talk", topic: null, position: -1 });
+    useChat.getState().apply(ready([g]));
+    useChat.getState().select(keyOf(HOME, "100"));
+    expect(useChat.getState().selection.channelId).toBe(keyOf(HOME, "11"));
+  });
+});

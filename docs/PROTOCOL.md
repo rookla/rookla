@@ -92,7 +92,7 @@ existence is not revealed.
 | PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?}` | MANAGE_ROLES |
 | DELETE | `/guilds/{id}/roles/{role}` | MANAGE_ROLES |
 | PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
-| POST   | `/guilds/{id}/channels` `{name, topic?}` | MANAGE_CHANNELS |
+| POST   | `/guilds/{id}/channels` `{name, topic?, kind?}` (`text` or `voice`) | MANAGE_CHANNELS |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?}` | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
@@ -118,8 +118,12 @@ Bit flags, serialized as decimal strings:
 | 1 | SEND_MESSAGES   | 7  | CREATE_INVITE |
 | 2 | READ_HISTORY    | 8  | KICK_MEMBERS  |
 | 3 | MANAGE_MESSAGES | 9  | BAN_MEMBERS   |
-| 4 | MANAGE_CHANNELS | 31 | ADMINISTRATOR |
-| 5 | MANAGE_ROLES    |    |               |
+| 4 | MANAGE_CHANNELS | 10 | CONNECT       |
+| 5 | MANAGE_ROLES    | 11 | SPEAK         |
+|   |                 | 12 | VIDEO (camera, screen share) |
+|   |                 | 13 | MUTE_MEMBERS  |
+|   |                 | 14 | MOVE_MEMBERS  |
+|   |                 | 31 | ADMINISTRATOR |
 
 Effective permissions = union of the `@everyone` role (id = guild id) and
 all assigned roles. The owner and ADMINISTRATOR have everything. Role
@@ -129,7 +133,8 @@ highest role, and cannot grant permissions they lack.
 ### Channel overwrites
 
 A guild channel can override the channel-scoped permissions (VIEW_CHANNELS,
-SEND_MESSAGES, READ_HISTORY, MANAGE_MESSAGES, MANAGE_CHANNELS) for a role
+SEND_MESSAGES, READ_HISTORY, MANAGE_MESSAGES, MANAGE_CHANNELS, CONNECT, SPEAK,
+VIDEO) for a role
 (`kind: "role"`; the guild id targets `@everyone`) or a single member
 (`kind: "member"`). They are applied in this order:
 
@@ -141,6 +146,31 @@ Owner and ADMINISTRATOR are never restricted. A bit in both `allow` and
 `deny` counts as denied. The same no-escalation rules as for roles apply.
 Guild channels carry their `overwrites` and the receiving user's
 `my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
+
+### Voice and video – *implemented*
+
+Voice channels (`kind: "voice"`) have no messages. Media goes through the
+LiveKit SFU of the server hosting the guild; OpenCom only authorizes and
+tracks. Rooms are named `<server name>/<channel id>`, participant
+identities are the user's id on that server.
+
+| Method | Path | Permission |
+|--------|------|------------|
+| POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT |
+| DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role |
+| PATCH  | `/guilds/{id}/members/{user}/voice` `{muted}` | MUTE_MEMBERS + higher role |
+| POST   | `/voice/webhook` | LiveKit webhook signature |
+
+The join token is valid for 2 minutes and only allows the sources the user
+may publish (microphone needs SPEAK and no server mute; camera and screen
+share need VIDEO). Without LiveKit configured the join answers 503
+`voice_unavailable`. `GuildDetail.voice_states` lists who is connected to
+the visible voice channels; changes arrive as `VOICE_STATE_UPDATE` /
+`VOICE_STATE_REMOVE`. The server re-checks connected users whenever roles,
+overwrites, memberships or channels change (kick, ban, CONNECT revoked,
+channel deleted → removed; SPEAK/VIDEO/mute → publish rights updated),
+disconnects suspended users, and reconciles with LiveKit every 5 minutes.
+Server mutes are guild-wide and survive reconnects and rejoining.
 
 ### Account – *implemented*
 
@@ -232,6 +262,7 @@ evenly over `seconds`). Exceeding one returns **429** with
 | federation session (`/federation/session`) | client IP | 60/60 |
 | federation token (`/federation/token`) | user | 60/60 |
 | server-to-server (`/s2s/*`) | client IP before, origin server after signature check | 60/60 |
+| voice join token | user | 20/60 |
 | gateway connection attempts | client IP | 30/60 |
 | gateway connections | user | 10 concurrent (close 4008) |
 
@@ -262,7 +293,8 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
 Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
-`MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`.
+`MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`.
 Channel-scoped events are only delivered for channels the receiver can
 view. If a permission change hides a channel, the client receives
 `CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.

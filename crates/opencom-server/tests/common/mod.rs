@@ -60,11 +60,13 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
             insecure_http: true,
             ..FederationConfig::default()
         },
+        voice: None,
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();
     let key = ServerKey::from_signing_key(signing_key.clone());
     let state = opencom_server::build_state(config, key, db).unwrap();
+    opencom_server::voice::spawn_background(state.clone());
     let app =
         opencom_server::routes::router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

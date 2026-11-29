@@ -304,6 +304,20 @@ impl Session {
                     Route::Skip
                 }
             }
+            ServerEvent::VoiceStateUpdate(vs) => {
+                if self.can_view(vs.channel_id) {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
+            ServerEvent::VoiceStateRemove { channel_id, .. } => {
+                if self.can_view(*channel_id) {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
             ServerEvent::ChannelCreate(c) | ServerEvent::ChannelUpdate(c) if guild_topic => {
                 let Some(guild_id) = c.guild_id else {
                     return Route::Skip;

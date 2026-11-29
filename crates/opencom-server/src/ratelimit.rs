@@ -76,6 +76,8 @@ pub struct RateLimits {
     pub federation: Rule,
     /// Per client IP for opening gateway connections.
     pub gateway: Rule,
+    /// Per user for voice join tokens.
+    pub voice: Rule,
     /// Concurrent gateway connections per user.
     pub gateway_connections: u32,
 }
@@ -92,6 +94,7 @@ impl Default for RateLimits {
             reports: Rule::new(10, 600),
             federation: Rule::new(60, 60),
             gateway: Rule::new(30, 60),
+            voice: Rule::new(20, 60),
             gateway_connections: 10,
         }
     }

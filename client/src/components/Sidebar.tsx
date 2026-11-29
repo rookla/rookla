@@ -13,6 +13,7 @@ import { GuildSettings } from "./settings/GuildSettings";
 import { AccountModal } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
+import { VoiceChannelList, VoicePanel } from "./voice/Voice";
 
 /** The other participant(s) of a DM, as seen by `me` (compared by handle,
  * because user ids differ between servers). */
@@ -28,7 +29,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const homeServer = useChat((s) => s.homeServer);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
-  const [modal, setModal] = useState<"channel" | "invite" | "settings" | null>(null);
+  const [modal, setModal] = useState<"channel" | "voice" | "invite" | "settings" | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const isOwner = myId === guild.owner_id;
@@ -42,6 +43,20 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const canEditChannel = (c: Channel) =>
     hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) ||
     hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const textChannels = guild.channels.filter((c) => c.kind !== "voice");
+  const voiceChannels = guild.channels.filter((c) => c.kind === "voice");
+  const gear = (c: (typeof guild.channels)[number]) =>
+    canEditChannel(c) && (
+      <button
+        type="button"
+        className="icon-button channel-gear"
+        onClick={() => setChannelSettings(c.key)}
+        aria-label={t("settings.channel.open", { name: c.name })}
+        title={t("settings.channel.open", { name: c.name })}
+      >
+        ⚙
+      </button>
+    );
 
   async function leaveOrDelete() {
     setMenuOpen(false);
@@ -95,7 +110,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
           </div>
         )}
       </header>
-      <div className="sidebar-section">
+      <div className="sidebar-section text-section">
         <div className="section-title">
           <span>{t("sidebar.textChannels")}</span>
           {canManage && (
@@ -111,7 +126,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
           )}
         </div>
         <ul className="channel-list">
-          {guild.channels.map((c) => (
+          {textChannels.map((c) => (
             <li key={c.key} className="channel-item">
               <button
                 type="button"
@@ -123,22 +138,37 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 </span>
                 {c.name}
               </button>
-              {canEditChannel(c) && (
-                <button
-                  type="button"
-                  className="icon-button channel-gear"
-                  onClick={() => setChannelSettings(c.key)}
-                  aria-label={t("settings.channel.open", { name: c.name })}
-                  title={t("settings.channel.open", { name: c.name })}
-                >
-                  ⚙
-                </button>
-              )}
+              {gear(c)}
             </li>
           ))}
         </ul>
       </div>
-      {modal === "channel" && <CreateChannelModal guildId={guild.key} onClose={() => setModal(null)} />}
+      {(voiceChannels.length > 0 || canManage) && (
+        <div className="sidebar-section voice-section">
+          <div className="section-title">
+            <span>{t("sidebar.voiceChannels")}</span>
+            {canManage && (
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setModal("voice")}
+                aria-label={t("sidebar.createVoiceChannel")}
+                title={t("sidebar.createVoiceChannel")}
+              >
+                +
+              </button>
+            )}
+          </div>
+          <VoiceChannelList guild={guild} channels={voiceChannels} renderGear={gear} />
+        </div>
+      )}
+      {(modal === "channel" || modal === "voice") && (
+        <CreateChannelModal
+          guildId={guild.key}
+          kind={modal === "voice" ? "voice" : "text"}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal === "invite" && <InviteModal guild={guild} onClose={() => setModal(null)} />}
       {modal === "settings" && <GuildSettings guildId={guild.key} onClose={() => setModal(null)} />}
       {channelSettings && (
@@ -228,6 +258,7 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       {guild ? <GuildChannels guild={guild} /> : <DirectMessages />}
+      <VoicePanel />
       <footer className="user-panel">
         {me && (
           <div className="user-info">

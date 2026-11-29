@@ -167,7 +167,19 @@ const ITEMS = [
     note: "Currently AGPL-3.0-or-later for everything (repo is private). Options: keep AGPL; MIT for everything; or AGPL for the server with MIT/Apache-2.0 for opencom-proto and the client (recommended). Switching is easy while keksi2k is the only author; later it needs every contributor's consent." },
 
   // ---------------------------------------------------------------- Later milestones
-  { area: "Later milestones", status: "open", priority: "normal", title: "Voice and video (M4, LiveKit)", note: "" },
+  { area: "Voice", status: "open", priority: "normal", title: "Voice calls in DMs",
+    note: "M4 covers guild voice channels only. DM calls need a room per DM on the hosting server and a ring/accept flow." },
+  { area: "Voice", status: "open", priority: "normal", title: "Self mute/deafen and video state visible outside the room",
+    note: "The sidebar only shows server mutes; LiveKit has no webhook for track mutes. Options: client-reported state via gateway op, or LiveKit participant attributes." },
+  { area: "Voice", status: "open", priority: "normal", title: "Voice states for newly visible channels",
+    note: "When a permission change reveals a voice channel (CHANNEL_CREATE), its current participants only appear after the next READY or join/leave." },
+  { area: "Voice", status: "open", priority: "normal", title: "Production LiveKit setup in the operator guide",
+    note: "TLS (wss), TURN/UDP ports, node_ip / external IP, separate API key per OpenCom server, webhook URL. docker/livekit.yaml is dev-only." },
+  { area: "Voice", status: "open", priority: "low", title: "Move members between voice channels, user limit, push-to-talk, per-user volume", note: "" },
+  { area: "Voice", status: "open", priority: "normal", title: "Desktop app: media permissions",
+    note: "Verify microphone/camera/screen-share prompts in the Tauri WebView (WebView2, WKWebView, WebKitGTK); macOS needs usage descriptions in Info.plist." },
+  { area: "Voice", status: "open", priority: "low", title: "Shared voice state across a cluster",
+    note: "Enforcement listens to the in-process event bus; with several server processes each must react (or one leader) once the NATS bus lands." },
   { area: "Later milestones", status: "open", priority: "normal", title: "End-to-end encryption for DMs and private channels (M5, MLS)", note: "" },
   { area: "Later milestones", status: "open", priority: "low", title: "Mobile apps (M6)", note: "" },
 
@@ -178,6 +190,8 @@ const ITEMS = [
     note: "Federation tokens, remote sessions, remote guilds, federated DMs via signed S2S requests, allow/block lists, SSRF protection, multi-server client." },
   { area: "Done", status: "done", priority: "high", title: "M3: moderation and hardening",
     note: "Kick, bans, audit log, reports with operator escalation, suspensions, session revocation, rate limits (incl. federation), JSON errors, security headers, account settings, server-wide security review." },
+  { area: "Done", status: "done", priority: "high", title: "M4: voice and video (LiveKit)",
+    note: "Voice channels, CONNECT/SPEAK/VIDEO/MUTE_MEMBERS/MOVE_MEMBERS, join tokens, signed webhooks, voice states on the gateway, enforcement on permission changes, server mute, disconnect, reconciliation, camera + screen share, device settings, lazy-loaded LiveKit client, dev LiveKit in docker compose." },
 ];
 
 const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];

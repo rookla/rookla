@@ -24,6 +24,8 @@ pub struct AppState {
     pub limiter: Box<dyn RateLimiter>,
     /// Outbound federation: discovery cache and S2S client.
     pub federation: crate::federation::Federation,
+    /// LiveKit connection; `None` when voice is not configured.
+    pub voice: Option<crate::voice::Voice>,
 }
 
 /// A row of the `users` table as needed to build a public [`User`].

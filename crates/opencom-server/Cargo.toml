@@ -16,6 +16,7 @@ axum.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
 opencom-proto.workspace = true
 pasetors.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls"] }

@@ -1,0 +1,23 @@
+# LiveKit SFU for local development. NOT for production: the key below is
+# public, and media is only reachable from this machine (node_ip 127.0.0.1).
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50060
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  opencom-dev: opencom-dev-only-livekit-secret-change-me
+logging:
+  level: info
+# Webhooks tell OpenCom who is connected. All listed servers receive every
+# event and ignore rooms of other servers (rooms are "<server>/<channel>").
+webhook:
+  api_key: opencom-dev
+  urls:
+    # `cargo run -p opencom-server` on the host
+    - http://host.docker.internal:8080/api/v0/voice/webhook
+    # the two compose servers
+    - http://server-a:8080/api/v0/voice/webhook
+    - http://server-b:8080/api/v0/voice/webhook

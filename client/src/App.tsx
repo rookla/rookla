@@ -7,6 +7,7 @@ import { DialogHost } from "./components/dialogs";
 import { GuildRail } from "./components/GuildRail";
 import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
+import { VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
 import { useSession } from "./store/session";
 
@@ -16,6 +17,9 @@ function Shell() {
   const guildId = useChat((s) => s.selection.guildId);
   const channelId = useChat((s) => s.selection.channelId);
   const status = useSession((s) => s.status);
+  const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
+  const voiceChannel = guild?.channels.find((c) => c.key === channelId && c.kind === "voice");
+  useVoiceLifecycle();
 
   if (!ready) {
     return (
@@ -28,7 +32,11 @@ function Shell() {
     <div className="shell">
       <GuildRail />
       <Sidebar />
-      <ChatView key={channelId ?? "none"} />
+      {guild && voiceChannel ? (
+        <VoiceView key={voiceChannel.key} guild={guild} channel={voiceChannel} />
+      ) : (
+        <ChatView key={channelId ?? "none"} />
+      )}
       {guildId !== "@me" && <MemberList guildId={guildId} />}
     </div>
   );

@@ -55,6 +55,16 @@ pub fn router() -> Router<Arc<AppState>> {
             "/guilds/{guild_id}/members/{user_id}",
             delete(moderation::kick),
         )
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/voice",
+            patch(crate::voice::update_member),
+        )
+        .route("/channels/{channel_id}/voice", post(crate::voice::join))
+        .route(
+            "/channels/{channel_id}/voice/{user_id}",
+            delete(crate::voice::disconnect),
+        )
+        .route("/voice/webhook", post(crate::voice::webhook))
         .route("/guilds/{guild_id}/bans", get(moderation::bans))
         .route(
             "/guilds/{guild_id}/bans/{user_id}",
@@ -197,6 +207,7 @@ pub struct ChannelRow {
 
 pub const KIND_TEXT: i16 = 0;
 pub const KIND_DM: i16 = 1;
+pub const KIND_VOICE: i16 = 2;
 
 pub const CHANNEL_COLUMNS: &str = "id, kind, guild_id, name, topic, position";
 
@@ -315,10 +326,10 @@ pub fn channel_from_row(
 ) -> Channel {
     Channel {
         id: sf(row.id),
-        kind: if row.kind == KIND_DM {
-            ChannelKind::Dm
-        } else {
-            ChannelKind::Text
+        kind: match row.kind {
+            KIND_DM => ChannelKind::Dm,
+            KIND_VOICE => ChannelKind::Voice,
+            _ => ChannelKind::Text,
         },
         guild_id: row.guild_id.map(sf),
         name: row.name,
@@ -417,11 +428,14 @@ pub async fn load_guild_detail(
     .fetch_all(&state.db)
     .await?;
     let channels = visible_channels(state, guild_id, user_id, access).await?;
+    let visible = channels.iter().map(|c| c.id).collect();
+    let voice_states = crate::voice::guild_voice_states(state, guild_id, &visible).await?;
     Ok(GuildDetail {
         guild: guild.into(),
         channels,
         roles: roles.into_iter().map(Role::from).collect(),
         my_permissions: access.permissions,
+        voice_states,
     })
 }
 

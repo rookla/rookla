@@ -33,6 +33,8 @@ pub struct Config {
     pub limits: RateLimits,
     /// Federation policy (see `OPENCOM_FEDERATION*` variables).
     pub federation: crate::federation::FederationConfig,
+    /// LiveKit deployment for voice channels; `None` disables voice.
+    pub voice: Option<crate::voice::VoiceConfig>,
 }
 
 impl Config {
@@ -51,7 +53,11 @@ impl Config {
     /// | `OPENCOM_TRUSTED_PROXY` | none (IP of a reverse proxy) |
     /// | `OPENCOM_RATE_LIMITS` | `on` or `off`            |
     /// | `OPENCOM_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION, GATEWAY |
+    /// | `OPENCOM_RATE_LIMIT_VOICE` | voice join tokens per user |
     /// | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10` per user |
+    /// | `OPENCOM_LIVEKIT_URL` | none: voice disabled (`wss://` URL clients connect to) |
+    /// | `OPENCOM_LIVEKIT_API_URL` | `OPENCOM_LIVEKIT_URL` with `http(s)://` |
+    /// | `OPENCOM_LIVEKIT_API_KEY`, `OPENCOM_LIVEKIT_API_SECRET` | required with a URL |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("OPENCOM_SERVER_NAME", "localhost:8080");
         validate_server_name(&server_name)
@@ -118,6 +124,7 @@ impl Config {
             trusted_proxy,
             limits,
             federation: crate::federation::FederationConfig::from_env()?,
+            voice: voice_from_env()?,
         })
     }
 }
@@ -146,6 +153,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.reports = rule("REPORTS", limits.reports)?;
     limits.federation = rule("FEDERATION", limits.federation)?;
     limits.gateway = rule("GATEWAY", limits.gateway)?;
+    limits.voice = rule("VOICE", limits.voice)?;
     if let Ok(v) = std::env::var("OPENCOM_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()
@@ -154,6 +162,41 @@ fn limits_from_env() -> Result<RateLimits> {
             .context("OPENCOM_MAX_GATEWAY_CONNECTIONS must be a positive number")?;
     }
     Ok(limits)
+}
+
+fn voice_from_env() -> Result<Option<crate::voice::VoiceConfig>> {
+    let url = match std::env::var("OPENCOM_LIVEKIT_URL") {
+        Ok(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_owned(),
+        _ => return Ok(None),
+    };
+    let api_url = match std::env::var("OPENCOM_LIVEKIT_API_URL") {
+        Ok(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_owned(),
+        _ => {
+            if let Some(rest) = url.strip_prefix("wss://") {
+                format!("https://{rest}")
+            } else if let Some(rest) = url.strip_prefix("ws://") {
+                format!("http://{rest}")
+            } else {
+                anyhow::bail!("OPENCOM_LIVEKIT_URL must start with ws:// or wss://");
+            }
+        }
+    };
+    let api_key = std::env::var("OPENCOM_LIVEKIT_API_KEY")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .context("OPENCOM_LIVEKIT_API_KEY is required with OPENCOM_LIVEKIT_URL")?;
+    let api_secret = std::env::var("OPENCOM_LIVEKIT_API_SECRET")
+        .ok()
+        .filter(|v| v.len() >= 32)
+        .context(
+            "OPENCOM_LIVEKIT_API_SECRET (at least 32 characters) is required with OPENCOM_LIVEKIT_URL",
+        )?;
+    Ok(Some(crate::voice::VoiceConfig {
+        url,
+        api_url,
+        api_key,
+        api_secret,
+    }))
 }
 
 fn env_or(key: &str, default: &str) -> String {

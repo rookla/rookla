@@ -43,7 +43,7 @@ this.
 | Database         | PostgreSQL; SQLite for single-binary hobby setups       |
 | Event bus        | In-process for one node, NATS for clusters              |
 | Client           | TypeScript, React, Vite; Tauri for desktop (planned)    |
-| Voice/video      | LiveKit SFU (planned, M4)                               |
+| Voice/video      | LiveKit SFU, one per server (or shared, rooms namespaced) |
 | E2E encryption   | MLS, RFC 9420, via OpenMLS (planned, M5)                |
 
 ### Crates

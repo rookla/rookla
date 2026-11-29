@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Channel, Guild, GuildDetail, Member, Message, Role, User};
 use crate::federation::RemoteDm;
+use crate::voice::VoiceState;
 use crate::Snowflake;
 
 /// Messages sent by the client.
@@ -77,6 +78,15 @@ pub enum ServerEvent {
 
     /// A user on another server opened a DM hosted on that server.
     RemoteDmCreate(RemoteDm),
+
+    /// A user connected to a voice channel or their voice state changed.
+    VoiceStateUpdate(VoiceState),
+    /// A user left a voice channel.
+    VoiceStateRemove {
+        guild_id: Snowflake,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    },
 }
 
 #[cfg(test)]

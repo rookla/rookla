@@ -1,5 +1,6 @@
 import type {
   Channel,
+  ChannelKind,
   Guild,
   OverwriteKind,
   Role,
@@ -12,6 +13,7 @@ import type {
   RemoteDm,
   TokenResponse,
   User,
+  VoiceJoinResponse,
 } from "./types";
 
 /** An error response from the server. `code` is stable and translatable. */
@@ -294,8 +296,8 @@ export class ApiClient {
   deleteOverwrite = (channelId: string, targetId: string) =>
     this.request<Channel>("DELETE", `/channels/${channelId}/overwrites/${targetId}`);
 
-  createChannel = (guildId: string, name: string, topic?: string) =>
-    this.request<Channel>("POST", `/guilds/${guildId}/channels`, { name, topic: topic || null });
+  createChannel = (guildId: string, name: string, topic?: string, kind: ChannelKind = "text") =>
+    this.request<Channel>("POST", `/guilds/${guildId}/channels`, { name, topic: topic || null, kind });
   deleteChannel = (channelId: string) => this.request<void>("DELETE", `/channels/${channelId}`);
 
   createInvite = (guildId: string, maxAgeSecs?: number, maxUses?: number) =>
@@ -307,6 +309,13 @@ export class ApiClient {
     this.request<Invite>("GET", `/invites/${encodeURIComponent(code)}`);
   acceptInvite = (code: string) =>
     this.request<GuildDetail>("POST", `/invites/${encodeURIComponent(code)}`);
+
+  joinVoice = (channelId: string) =>
+    this.request<VoiceJoinResponse>("POST", `/channels/${channelId}/voice`);
+  disconnectVoice = (channelId: string, userId: string) =>
+    this.request<void>("DELETE", `/channels/${channelId}/voice/${userId}`);
+  setServerMute = (guildId: string, userId: string, muted: boolean) =>
+    this.request<void>("PATCH", `/guilds/${guildId}/members/${userId}/voice`, { muted });
 
   openDm = (recipient: string) =>
     this.request<Channel>("POST", "/users/@me/channels", { recipient });

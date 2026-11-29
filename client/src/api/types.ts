@@ -19,9 +19,27 @@ export interface GuildDetail extends Guild {
   channels: Channel[];
   roles: Role[];
   my_permissions: string;
+  /** Users connected to voice channels I can see. */
+  voice_states?: VoiceState[];
 }
 
-export type ChannelKind = "text" | "dm";
+export type ChannelKind = "text" | "dm" | "voice";
+
+/** A user connected to a voice channel (`crates/opencom-proto/src/voice.rs`). */
+export interface VoiceState {
+  guild_id: Id;
+  channel_id: Id;
+  user: User;
+  server_muted: boolean;
+  joined_at: string;
+}
+
+export interface VoiceJoinResponse {
+  url: string;
+  token: string;
+  can_speak: boolean;
+  can_video: boolean;
+}
 
 export interface Channel {
   id: Id;
@@ -118,7 +136,9 @@ export type ServerEvent =
   | { t: "MESSAGE_CREATE"; d: Message }
   | { t: "MESSAGE_UPDATE"; d: Message }
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
-  | { t: "REMOTE_DM_CREATE"; d: RemoteDm };
+  | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
+  | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
+  | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } };
 
 /** A DM with a user of another server, hosted on `server`. */
 export interface RemoteDm {
@@ -146,6 +166,11 @@ export const Permission = {
   CREATE_INVITE: 1n << 7n,
   KICK_MEMBERS: 1n << 8n,
   BAN_MEMBERS: 1n << 9n,
+  CONNECT: 1n << 10n,
+  SPEAK: 1n << 11n,
+  VIDEO: 1n << 12n,
+  MUTE_MEMBERS: 1n << 13n,
+  MOVE_MEMBERS: 1n << 14n,
   ADMINISTRATOR: 1n << 31n,
 } as const;
 
@@ -155,7 +180,10 @@ export const CHANNEL_SCOPED: bigint =
   Permission.SEND_MESSAGES |
   Permission.READ_HISTORY |
   Permission.MANAGE_MESSAGES |
-  Permission.MANAGE_CHANNELS;
+  Permission.MANAGE_CHANNELS |
+  Permission.CONNECT |
+  Permission.SPEAK |
+  Permission.VIDEO;
 
 export type PermissionName = keyof typeof Permission;
 

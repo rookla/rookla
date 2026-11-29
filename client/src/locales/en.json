@@ -59,7 +59,9 @@
     "noDms": "No conversations yet.",
     "logout": "Log out",
     "settings": "Guild settings",
-    "remoteDm": "Hosted on {{server}}"
+    "remoteDm": "Hosted on {{server}}",
+    "voiceChannels": "Voice channels",
+    "createVoiceChannel": "Create voice channel"
   },
   "chat": {
     "noChannel": "Pick a channel or conversation.",
@@ -98,7 +100,10 @@
       "title": "Create channel",
       "name": "Channel name",
       "placeholder": "new-channel",
-      "topic": "Topic (optional)"
+      "topic": "Topic (optional)",
+      "kind": "Type",
+      "text": "Text",
+      "voice": "Voice"
     },
     "invite": {
       "title": "Invite people to {{name}}",
@@ -139,7 +144,14 @@
     "federation_rejected": "The other server rejected the request.",
     "invalid_federation_token": "Signing in at the other server failed. Please try again.",
     "invalid_audience": "Invalid server name.",
-    "remote_user": "Only accounts of this server can do this here."
+    "remote_user": "Only accounts of this server can do this here.",
+    "voice_unavailable": "Voice is not set up on this server.",
+    "invalid_channel": "This is not possible in this channel.",
+    "voice_connect_failed": "Could not connect to the voice server.",
+    "voice_mic_denied": "No access to the microphone. Check the permissions of your browser or system.",
+    "voice_camera_denied": "No access to the camera. Check the permissions of your browser or system.",
+    "voice_screen_failed": "Screen sharing failed.",
+    "voice_removed": "You were disconnected from the voice channel."
   },
   "settings": {
     "tabs": {
@@ -225,6 +237,26 @@
     "ADMINISTRATOR": {
       "name": "Administrator",
       "description": "Every permission, unaffected by channel overrides. Grant carefully."
+    },
+    "CONNECT": {
+      "name": "Connect",
+      "description": "Join voice channels."
+    },
+    "SPEAK": {
+      "name": "Speak",
+      "description": "Talk in voice channels."
+    },
+    "VIDEO": {
+      "name": "Video",
+      "description": "Share camera and screen in voice channels."
+    },
+    "MUTE_MEMBERS": {
+      "name": "Mute members",
+      "description": "Server-mute members below their own highest role."
+    },
+    "MOVE_MEMBERS": {
+      "name": "Disconnect members",
+      "description": "Remove members below their own highest role from voice channels."
     }
   },
   "moderation": {
@@ -299,7 +331,10 @@
       "member_ban": "banned",
       "member_unban": "lifted the ban of",
       "message_delete": "deleted a message",
-      "report_resolve": "handled a report"
+      "report_resolve": "handled a report",
+      "voice_mute": "server-muted",
+      "voice_unmute": "lifted the server mute of",
+      "voice_disconnect": "disconnected from voice"
     }
   },
   "account": {
@@ -336,5 +371,39 @@
     "suspend": "Suspend",
     "unsuspend": "Lift suspension",
     "suspendHint": "Suspended accounts are signed out everywhere and cannot log in."
+  },
+  "voice": {
+    "title": "Voice",
+    "join": "Join voice",
+    "joinChannel": "Join {{name}}",
+    "leave": "Disconnect",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "deafen": "Deafen",
+    "undeafen": "Undeafen",
+    "cameraOn": "Turn on camera",
+    "cameraOff": "Turn off camera",
+    "screenOn": "Share screen",
+    "screenOff": "Stop sharing",
+    "screenOf": "Screen of {{name}}",
+    "settings": "Voice settings",
+    "microphone": "Microphone",
+    "speakers": "Speakers",
+    "camera": "Camera",
+    "defaultDevice": "System default",
+    "deviceN": "Device {{n}}",
+    "empty": "Nobody is here yet.",
+    "noConnect": "You may not join this channel.",
+    "serverMuted": "Server muted",
+    "serverMute": "Server mute",
+    "serverUnmute": "Lift server mute",
+    "disconnect": "Disconnect from voice",
+    "moderate": "Actions for {{name}}",
+    "status": {
+      "connecting": "Connecting…",
+      "connected": "Voice connected",
+      "reconnecting": "Reconnecting…",
+      "idle": "Not connected"
+    }
   }
 }

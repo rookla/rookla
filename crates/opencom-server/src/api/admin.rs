@@ -182,6 +182,7 @@ pub async fn suspend(
     tx.commit().await?;
     // Rejects all access tokens and closes gateway connections.
     state.guard.set_suspended(user_id, true);
+    crate::voice::disconnect_everywhere(&state, user_id).await;
     tracing::warn!(%user_id, operator = %me, "user suspended");
     Ok(Json(fetch_admin_user(&state, user_id).await?))
 }

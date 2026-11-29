@@ -49,6 +49,9 @@ pub struct GuildDetail {
     pub roles: Vec<Role>,
     /// Effective permissions of the requesting user in this guild.
     pub my_permissions: Permissions,
+    /// Users connected to voice channels the requesting user can see.
+    #[serde(default)]
+    pub voice_states: Vec<crate::voice::VoiceState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,8 @@ pub enum ChannelKind {
     Text,
     /// Direct message channel between users.
     Dm,
+    /// Voice and video channel inside a guild.
+    Voice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +196,9 @@ pub struct UpdateGuildRequest {
 pub struct CreateChannelRequest {
     pub name: String,
     pub topic: Option<String>,
+    /// `text` (default) or `voice`.
+    #[serde(default)]
+    pub kind: Option<ChannelKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

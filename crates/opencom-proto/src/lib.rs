@@ -11,6 +11,7 @@ pub mod id;
 pub mod moderation;
 pub mod permissions;
 pub mod user_id;
+pub mod voice;
 
 pub use discovery::{PublicSigningKey, WellKnown};
 pub use id::Snowflake;

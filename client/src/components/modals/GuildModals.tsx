@@ -187,19 +187,28 @@ export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: ()
   );
 }
 
-export function CreateChannelModal({ guildId, onClose }: { guildId: string; onClose: () => void }) {
+export function CreateChannelModal({
+  guildId,
+  kind: initialKind = "text",
+  onClose,
+}: {
+  guildId: string;
+  kind?: "text" | "voice";
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const server = serverOf(guildId);
   const api = useApiFor(server);
   const rawGuildId = useChat((s) => s.guilds[guildId]?.id ?? "");
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
+  const [kind, setKind] = useState<"text" | "voice">(initialKind);
   const { busy, error, run } = useSubmit();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      const channel = await api.createChannel(rawGuildId, name, topic);
+      const channel = await api.createChannel(rawGuildId, name, topic, kind);
       useChat.getState().apply({ t: "CHANNEL_CREATE", d: channel }, server);
       useChat.getState().select(guildId, keyOf(server, channel.id));
       onClose();
@@ -209,6 +218,15 @@ export function CreateChannelModal({ guildId, onClose }: { guildId: string; onCl
   return (
     <Modal title={t("modal.createChannel.title")} onClose={onClose}>
       <form onSubmit={onSubmit} className="stack">
+        <fieldset className="kind-choice">
+          <legend>{t("modal.createChannel.kind")}</legend>
+          {(["text", "voice"] as const).map((k) => (
+            <label key={k} className="radio">
+              <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} />
+              {t(`modal.createChannel.${k}`)}
+            </label>
+          ))}
+        </fieldset>
         <label>
           {t("modal.createChannel.name")}
           <input

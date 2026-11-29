@@ -120,8 +120,9 @@ export function guildEntry(guild: GuildDetail | GuildEntry, server: string): Gui
   };
 }
 
+/** The channel to open with a guild: the first text channel. */
 function firstChannel(guild: GuildEntry | undefined): Key | null {
-  return guild?.channels[0]?.key ?? null;
+  return (guild?.channels.find((c) => c.kind !== "voice") ?? guild?.channels[0])?.key ?? null;
 }
 
 /** Drops all keys belonging to `server` from a record. */
@@ -344,6 +345,18 @@ export const useChat = create<ChatState>((set, get) => {
               [key]: { ...current, items: current.items.filter((m) => m.id !== event.d.id) },
             },
           });
+          return;
+        }
+        case "VOICE_STATE_UPDATE":
+        case "VOICE_STATE_REMOVE": {
+          const g = s.guilds[gk(event.d.guild_id)];
+          if (!g) return;
+          const userId = event.t === "VOICE_STATE_UPDATE" ? event.d.user.id : event.d.user_id;
+          const states = (g.voice_states ?? []).filter(
+            (v) => !(v.channel_id === event.d.channel_id && v.user.id === userId),
+          );
+          if (event.t === "VOICE_STATE_UPDATE") states.push(event.d);
+          s.upsertGuild({ ...g, voice_states: states }, server);
           return;
         }
         case "HEARTBEAT_ACK":

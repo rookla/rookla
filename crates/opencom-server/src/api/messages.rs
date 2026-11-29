@@ -10,7 +10,7 @@ use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Permissions, Snowflake};
 use time::OffsetDateTime;
 
-use super::{channel_access, ChannelAccess};
+use super::{channel_access, ChannelAccess, ChannelRow, KIND_VOICE};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::events::Topic;
@@ -90,13 +90,25 @@ async fn fetch_message(
     .ok_or_else(|| ApiError::not_found("message"))
 }
 
+/// Voice channels have no messages (yet).
+fn reject_voice(row: &ChannelRow) -> ApiResult<()> {
+    if row.kind == KIND_VOICE {
+        return Err(ApiError::bad_request(
+            "invalid_channel",
+            "voice channels have no messages",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn history(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(channel_id): Path<Snowflake>,
     Query(query): Query<HistoryQuery>,
 ) -> ApiResult<Json<Vec<Message>>> {
-    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let (row, access) = channel_access(&state, channel_id, me).await?;
+    reject_voice(&row)?;
     access.require(Permissions::READ_HISTORY)?;
     let limit = query
         .limit
@@ -126,7 +138,8 @@ pub async fn send(
     Json(req): Json<SendMessageRequest>,
 ) -> ApiResult<(StatusCode, Json<Message>)> {
     state.rate_limit(&format!("msg:{me}"), state.config.limits.messages)?;
-    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let (row, access) = channel_access(&state, channel_id, me).await?;
+    reject_voice(&row)?;
     access.require(Permissions::SEND_MESSAGES)?;
     let content = validate_content(&req.content)?;
     if req.nonce.as_ref().is_some_and(|n| n.len() > NONCE_MAX) {

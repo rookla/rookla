@@ -1,4 +1,4 @@
-//! Guild text channels.
+//! Guild text and voice channels.
 
 use std::sync::Arc;
 
@@ -6,7 +6,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use opencom_proto::api::{
-    limits, Channel, CreateChannelRequest, OverwriteKind, SetOverwriteRequest, UpdateChannelRequest,
+    limits, Channel, ChannelKind, CreateChannelRequest, OverwriteKind, SetOverwriteRequest,
+    UpdateChannelRequest,
 };
 use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Permissions, Snowflake};
@@ -14,7 +15,7 @@ use opencom_proto::{Permissions, Snowflake};
 use super::perms::{TARGET_MEMBER, TARGET_ROLE};
 use super::{
     channel_access, guild_access, load_channel, load_member, ChannelAccess, ChannelRow,
-    GuildAccess, CHANNEL_COLUMNS, KIND_TEXT,
+    GuildAccess, CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -51,6 +52,16 @@ pub async fn create(
         .require(Permissions::MANAGE_CHANNELS)?;
     let name = normalize_name(&req.name)?;
     let topic = normalize_topic(req.topic.as_deref())?;
+    let kind = match req.kind.unwrap_or(ChannelKind::Text) {
+        ChannelKind::Text => KIND_TEXT,
+        ChannelKind::Voice => KIND_VOICE,
+        ChannelKind::Dm => {
+            return Err(ApiError::bad_request(
+                "invalid_field",
+                "kind must be text or voice",
+            ))
+        }
+    };
 
     let row: ChannelRow = sqlx::query_as(&format!(
         "INSERT INTO channels (id, kind, guild_id, name, topic, position)
@@ -59,7 +70,7 @@ pub async fn create(
          RETURNING {CHANNEL_COLUMNS}"
     ))
     .bind(db_id(state.ids.next()))
-    .bind(KIND_TEXT)
+    .bind(kind)
     .bind(db_id(guild_id))
     .bind(name)
     .bind(topic)

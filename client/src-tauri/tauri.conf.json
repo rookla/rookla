@@ -25,6 +25,7 @@
         "default-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost http: https: ws: wss:",
         "img-src": "'self' data:",
+        "media-src": "'self' blob: mediastream:",
         "style-src": "'self'",
         "script-src": "'self'",
         "object-src": "'none'",

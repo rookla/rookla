@@ -72,14 +72,28 @@ Server configuration uses environment variables:
 | `OPENCOM_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `OPENCOM_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `OPENCOM_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY` |
+| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE` |
 | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
 | `OPENCOM_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `OPENCOM_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `OPENCOM_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
 | `OPENCOM_FEDERATION_INSECURE_HTTP` | `false`  | Dev only: plain HTTP, private IPs |
+| `OPENCOM_LIVEKIT_URL` | none (voice off)       | LiveKit URL for clients, `wss://…` |
+| `OPENCOM_LIVEKIT_API_URL` | from `…_URL`       | LiveKit HTTP API as reachable from the server |
+| `OPENCOM_LIVEKIT_API_KEY` / `…_API_SECRET` | – | LiveKit API key pair (secret ≥ 32 chars) |
 
-Two federated servers plus Postgres and NATS:
+Voice and video channels need a [LiveKit](https://livekit.io) server whose
+webhooks point at `<public url>/api/v0/voice/webhook`. For development:
+
+```sh
+docker compose up -d livekit   # dev key pair from docker/livekit.yaml
+OPENCOM_LIVEKIT_URL=ws://127.0.0.1:7880 \
+OPENCOM_LIVEKIT_API_KEY=opencom-dev \
+OPENCOM_LIVEKIT_API_SECRET=opencom-dev-only-livekit-secret-change-me \
+cargo run -p opencom-server
+```
+
+Two federated servers plus Postgres, LiveKit and NATS:
 
 ```sh
 docker compose up --build
