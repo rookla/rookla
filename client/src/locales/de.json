@@ -1,0 +1,20 @@
+{
+  "app": {
+    "name": "OpenCom",
+    "tagline": "Föderierter, offener Chat. Bring deinen eigenen Server mit."
+  },
+  "language": {
+    "label": "Sprache",
+    "en": "English",
+    "de": "Deutsch"
+  },
+  "connect": {
+    "title": "Mit einem Server verbinden",
+    "serverUrl": "Server-URL",
+    "placeholder": "https://chat.example.org",
+    "submit": "Verbinden",
+    "checking": "Server wird geprüft…",
+    "success": "Verbunden mit {{name}} (Protokoll {{version}})",
+    "error": "Unter dieser Adresse wurde kein OpenCom-Server gefunden."
+  }
+}

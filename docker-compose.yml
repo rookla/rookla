@@ -1,0 +1,36 @@
+# Local development: two independent OpenCom servers for federation testing,
+# plus the backing services they will use from milestone M1 on.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: opencom
+      POSTGRES_PASSWORD: opencom-dev-only
+      POSTGRES_DB: opencom
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data]
+
+  nats:
+    image: nats:2-alpine
+    ports: ["127.0.0.1:4222:4222"]
+
+  server-a:
+    build: .
+    environment:
+      OPENCOM_SERVER_NAME: server-a.localhost:8081
+      OPENCOM_PUBLIC_URL: http://server-a.localhost:8081
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: [server-a-data:/data]
+
+  server-b:
+    build: .
+    environment:
+      OPENCOM_SERVER_NAME: server-b.localhost:8082
+      OPENCOM_PUBLIC_URL: http://server-b.localhost:8082
+    ports: ["127.0.0.1:8082:8080"]
+    volumes: [server-b-data:/data]
+
+volumes:
+  postgres-data:
+  server-a-data:
+  server-b-data:

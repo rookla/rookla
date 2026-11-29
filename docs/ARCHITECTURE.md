@@ -1,0 +1,92 @@
+# OpenCom Architecture
+
+OpenCom is a federated chat platform with Discord-style communities
+("guilds", channels, roles). Anyone can run a server and join the network.
+Design goals, in priority order: **security**, **scalability**, **simplicity
+of self-hosting**.
+
+## Federation model: guild-owned
+
+Each guild lives on exactly **one authoritative server**. That server is the
+single source of truth for its members, roles, permissions, channels and
+messages. Users have an account on a **home server** and an id of the form
+`@alice:chat.example.org`.
+
+When Alice (home server A) uses a guild on server B:
+
+1. A issues Alice a short-lived **federation token** signed with A's server
+   key; its audience is B.
+2. Alice's client presents the token to B.
+3. B fetches `https://A/.well-known/opencom`, caches A's public key and
+   verifies the token.
+4. B now treats Alice as `@alice:A` and applies the guild's permissions.
+
+Unlike Matrix, rooms are **not** replicated across servers, so there is no
+event DAG and no state resolution. This keeps the protocol small, makes
+permissions unambiguous and lets a guild scale like a centralized service.
+The trade-off: if a guild's server is offline, that guild is offline.
+Account migration between home servers (planned) and guild backups mitigate
+this.
+
+## Components
+
+| Component        | Technology                                              |
+|------------------|---------------------------------------------------------|
+| Server           | Rust, tokio, axum (REST + WebSocket gateway), sqlx      |
+| Database         | PostgreSQL; SQLite for single-binary hobby setups       |
+| Event bus        | In-process for one node, NATS for clusters              |
+| Client           | TypeScript, React, Vite; Tauri for desktop (planned)    |
+| Voice/video      | LiveKit SFU (planned, M4)                               |
+| E2E encryption   | MLS, RFC 9420, via OpenMLS (planned, M5)                |
+
+### Crates
+
+- `crates/opencom-proto` – wire types shared by everything: ids, user ids,
+  discovery document, later events and API payloads.
+- `crates/opencom-server` – the server binary.
+
+## Identity and keys
+
+- Every server has an **Ed25519 signing key**, generated on first start and
+  stored in `<data_dir>/signing.key`. Its public half is published in the
+  discovery document. Key rotation publishes multiple keys during overlap.
+- User passwords: Argon2id. Sessions: short-lived access tokens plus
+  rotating refresh tokens (planned, M1).
+- Per-device key pairs are introduced together with MLS (M5).
+
+## Scalability
+
+- **Stateless gateway nodes** hold WebSocket connections; any node can serve
+  any user. Scale horizontally behind a load balancer.
+- **Event bus** fans events out per guild/channel subject.
+- **Snowflake ids** (time-ordered 64-bit) for all entities; message history
+  is paginated by id and partitioned by channel.
+- Message storage sits behind a `MessageStore` trait so a wide-column store
+  (ScyllaDB) can replace Postgres for very large deployments.
+- Delivery to remote home servers uses a **federation outbox** with retries
+  and exponential backoff.
+
+## Security principles
+
+- Server is authoritative only for what it hosts; remote claims are always
+  verified by signature.
+- Public endpoints allow CORS without credentials; authenticated endpoints
+  use bearer tokens, never cookies across origins.
+- Strict Content-Security-Policy in the client build.
+- `cargo-deny` checks advisories and licenses in CI; `unsafe` is forbidden
+  in our crates.
+- Operators get moderation tools (bans, reports, defederation blocklists)
+  from milestone M3. Federation spreads responsibility, it does not remove
+  it: each operator is responsible for what their server hosts.
+
+## Milestones
+
+| | Scope |
+|-|-|
+| **M0** | Scaffolding, discovery endpoint, client shell with EN/DE, CI |
+| **M1** | Accounts, guilds, channels, roles/permissions, messages, gateway, chat UI |
+| **M2** | Federation: discovery, federation tokens, remote guilds, federated DMs |
+| **M3** | Moderation and hardening: bans, reports, defederation, audit log |
+| **M4** | Voice and video (LiveKit) |
+| **M5** | End-to-end encryption for DMs and private channels (MLS) |
+| **M6** | Mobile clients, account migration |
