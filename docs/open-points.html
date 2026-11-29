@@ -80,17 +80,27 @@
 // status: "open" | "progress" | "done"; priority: "high" | "normal" | "low"
 const UPDATED = "2026-11-29";
 const ITEMS = [
-  // ---------------------------------------------------------------- M2 federation (in progress)
-  { area: "Federation (M2)", status: "progress", priority: "high", title: "Remote users, federation tokens and sessions",
-    note: "Home server issues signed federation tokens; guild servers verify via discovery and create local sessions for remote users." },
-  { area: "Federation (M2)", status: "progress", priority: "high", title: "Joining guilds on other servers",
-    note: "Invite format for remote invites, client flow discover → token → session → accept invite." },
-  { area: "Federation (M2)", status: "progress", priority: "high", title: "Federated direct messages",
-    note: "DM lives on the initiator's server; signed server-to-server notification to the recipient's home server." },
-  { area: "Federation (M2)", status: "progress", priority: "high", title: "Defederation: allowlist / blocklist / closed mode",
-    note: "Server policy enforced for tokens, sessions and server-to-server requests." },
-  { area: "Federation (M2)", status: "progress", priority: "normal", title: "Multi-server client",
-    note: "Sessions per server, one gateway per server, guild rail across servers." },
+  // ---------------------------------------------------------------- M2 federation (leftovers)
+  { area: "Federation (M2)", status: "open", priority: "normal", title: "Federation in docker-compose",
+    note: "server-a and server-b cannot reach each other yet: names are not resolvable inside the network and the insecure-http dev flag is not set." },
+  { area: "Federation (M2)", status: "open", priority: "normal", title: "Race when two remote DM requests run at once",
+    note: "The recipient's server can keep a link to a DM channel that was never created." },
+  { area: "Federation (M2)", status: "open", priority: "low", title: "Two DM channels when both sides start a DM",
+    note: "If both users open a DM from their own server, two channels exist; the client prefers an existing remote one." },
+  { area: "Federation (M2)", status: "open", priority: "normal", title: "Discovery delegation",
+    note: "Discovery assumes https://{server_name}/.well-known/opencom; no delegation to another host (SRV or well-known redirect)." },
+  { area: "Federation (M2)", status: "open", priority: "low", title: "Path-rewriting reverse proxies break S2S signatures",
+    note: "The signature covers the request path; document the requirement or sign the logical path." },
+  { area: "Federation (M2)", status: "open", priority: "low", title: "Remote display names go stale",
+    note: "Updated only when the remote user opens a session or starts a DM; needs a profile refresh mechanism." },
+  { area: "Federation (M2)", status: "open", priority: "low", title: "Mark remote users in member lists",
+    note: "Their handle is only visible in the tooltip." },
+  { area: "Federation (M2)", status: "open", priority: "normal", title: "Restore remote guilds after re-login",
+    note: "Only stored sessions and remote-DM servers reconnect on startup. After logout, remote guilds stay hidden until joined again; needs a membership list at the home server." },
+  { area: "Federation (M2)", status: "open", priority: "low", title: "Retry/backoff and error UI for lost remote sessions",
+    note: "Re-federation is attempted once without backoff or user-visible error." },
+  { area: "Federation (M2)", status: "progress", priority: "high", title: "Rate limits for federation endpoints",
+    note: "/federation/session and /s2s/* are not rate limited yet; handed to M3." },
   { area: "Federation (M2)", status: "open", priority: "normal", title: "Account migration between home servers",
     note: "Planned for M6; keys and handles need a move/redirect mechanism." },
 
@@ -159,6 +169,8 @@ const ITEMS = [
   // ---------------------------------------------------------------- Done (kept for reference)
   { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",
     note: "Accounts, guilds, channels, roles, channel overwrites, DMs, gateway, web + desktop client, EN/DE." },
+  { area: "Done", status: "done", priority: "high", title: "M2: federation",
+    note: "Federation tokens, remote sessions, remote guilds, federated DMs via signed S2S requests, allow/block lists, SSRF protection, multi-server client." },
 ];
 
 const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];
