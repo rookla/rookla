@@ -12,6 +12,9 @@ export function errorText(t: TFunction, err: unknown): string {
     }
     return t(`errors.${err.code}`, { defaultValue: t("errors.unknown_error") });
   }
+  // Errors from the WebAssembly module or the browser: show the details,
+  // they are the only clue for debugging.
+  if (err instanceof Error && err.message) return `${t("errors.unknown_error")} (${err.message})`;
   return t("errors.unknown_error");
 }
 
