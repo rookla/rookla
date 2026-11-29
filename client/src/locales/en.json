@@ -121,14 +121,26 @@
     "invalid_recipient": "You cannot message yourself.",
     "federation_unsupported": "Users on other servers are not supported yet.",
     "owner_cannot_leave": "As the owner you cannot leave; delete the guild instead.",
-    "unknown_error": "Something went wrong. Please try again."
+    "unknown_error": "Something went wrong. Please try again.",
+    "rate_limited": "You are doing that too often. Please try again in {{seconds}} s.",
+    "banned": "You are banned from this guild.",
+    "account_suspended": "This account has been suspended by the server operators.",
+    "already_reported": "You have already reported this message.",
+    "already_resolved": "This report has already been handled.",
+    "invalid_target": "This action is not possible for this user.",
+    "invalid_request": "The request was invalid.",
+    "timeout": "The server took too long to respond.",
+    "payload_too_large": "That is too large."
   },
   "settings": {
     "tabs": {
       "overview": "Overview",
       "roles": "Roles",
       "members": "Members",
-      "permissions": "Permissions"
+      "permissions": "Permissions",
+      "reports": "Reports",
+      "bans": "Bans",
+      "audit": "Audit log"
     },
     "guild": {
       "title": "Settings — {{name}}"
@@ -195,15 +207,125 @@
     },
     "KICK_MEMBERS": {
       "name": "Kick members",
-      "description": "Remove members (coming soon)."
+      "description": "Remove members below their own highest role."
     },
     "BAN_MEMBERS": {
       "name": "Ban members",
-      "description": "Ban members permanently (coming soon)."
+      "description": "Ban members below their own highest role, see the ban list."
     },
     "ADMINISTRATOR": {
       "name": "Administrator",
       "description": "Every permission, unaffected by channel overrides. Grant carefully."
     }
+  },
+  "moderation": {
+    "title": "Moderate {{name}}",
+    "kick": "Kick",
+    "ban": "Ban",
+    "unban": "Lift ban",
+    "kickHint": "Removes the member. They can rejoin with an invite.",
+    "banHint": "Removes the member and prevents them from rejoining.",
+    "reason": "Reason (optional, visible in the audit log)",
+    "purge": "Delete their recent messages",
+    "purgeOption": {
+      "0": "Don't delete",
+      "3600": "Last hour",
+      "86400": "Last 24 hours",
+      "604800": "Last 7 days"
+    },
+    "noBans": "Nobody is banned."
+  },
+  "reports": {
+    "action": "Report",
+    "title": "Report message",
+    "category": "What is wrong with it?",
+    "categories": {
+      "spam": "Spam",
+      "harassment": "Harassment or bullying",
+      "hate": "Hate speech",
+      "violence": "Violence or threats",
+      "sexual": "Sexual content",
+      "illegal": "Possibly illegal content",
+      "other": "Something else"
+    },
+    "reason": "Details (optional)",
+    "escalate": "Also send to the server operators",
+    "hint": "Moderators of this guild see your report. Reports of possibly illegal content and reports from direct messages always go to the server operators. You can follow the status in your account settings.",
+    "submit": "Send report",
+    "thanks": "Thank you. The report has been sent.",
+    "empty": "No reports here.",
+    "filter": "Filter by status",
+    "status": {
+      "open": "Open",
+      "resolved": "Resolved",
+      "dismissed": "Dismissed"
+    },
+    "escalated": "Escalated",
+    "by": "Reported by {{name}}",
+    "resolution": "Resolution",
+    "resolutionPlaceholder": "Note on the decision (optional, visible to the reporter)",
+    "deleteMessage": "Delete the message",
+    "resolve": "Take action",
+    "dismiss": "Dismiss",
+    "escalateAction": "Escalate to operators"
+  },
+  "audit": {
+    "empty": "Nothing has been logged yet.",
+    "more": "Load older entries",
+    "unknownActor": "Someone",
+    "actions": {
+      "guild_update": "updated the guild",
+      "channel_create": "created channel",
+      "channel_update": "updated channel",
+      "channel_delete": "deleted a channel",
+      "overwrite_set": "changed channel permissions for",
+      "overwrite_delete": "removed channel permissions for",
+      "role_create": "created role",
+      "role_update": "updated role",
+      "role_delete": "deleted role",
+      "member_role_add": "gave a role to",
+      "member_role_remove": "removed a role from",
+      "invite_create": "created an invite",
+      "member_kick": "kicked",
+      "member_ban": "banned",
+      "member_unban": "lifted the ban of",
+      "message_delete": "deleted a message",
+      "report_resolve": "handled a report"
+    }
+  },
+  "account": {
+    "open": "Account",
+    "title": "Account",
+    "tabs": {
+      "profile": "Profile",
+      "password": "Password",
+      "reports": "My reports"
+    },
+    "displayName": "Display name",
+    "saved": "Saved.",
+    "currentPassword": "Current password",
+    "newPassword": "New password",
+    "confirmPassword": "Repeat new password",
+    "mismatch": "The new passwords do not match.",
+    "passwordHint": "Changing the password signs you out on all other devices.",
+    "passwordChanged": "Password changed. Other devices have been signed out.",
+    "changePassword": "Change password"
+  },
+  "admin": {
+    "open": "Server admin",
+    "title": "Server administration",
+    "tabs": {
+      "reports": "Escalated reports",
+      "users": "Users"
+    },
+    "reportsHint": "Reports escalated by members or moderators, reports of possibly illegal content and reports from direct messages.",
+    "search": "Search",
+    "searchPlaceholder": "Username starts with…",
+    "noUsers": "No users found.",
+    "operator": "Operator",
+    "suspended": "Suspended",
+    "suspend": "Suspend",
+    "unsuspend": "Lift suspension",
+    "suspendHint": "Suspended accounts are signed out everywhere and cannot log in."
   }
 }

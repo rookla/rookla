@@ -132,7 +132,8 @@ export function AuditLogTab({ guild }: { guild: GuildDetail }) {
   }, [api, guild.id]);
 
   const targetName = (e: AuditLogEntry) => {
-    if (!e.target_id) return "";
+    // Message and report ids mean nothing to people.
+    if (!e.target_id || e.action === "message_delete" || e.action === "report_resolve") return "";
     const member = members.find((m) => m.user.id === e.target_id);
     if (member) return member.user.display_name;
     const role = guild.roles.find((r) => r.id === e.target_id);

@@ -7,9 +7,10 @@ import { useGuildMembers } from "../../store/hooks";
 import { useApi } from "../../store/session";
 import { Avatar, errorText, Modal } from "../common";
 import { confirmDialog } from "../dialogs";
+import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
 import { PermissionChecklist } from "./PermissionControls";
 
-type Tab = "overview" | "roles" | "members";
+type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
 
 /** Roles from highest to lowest, `@everyone` last. */
 function sortRoles(roles: Role[]): Role[] {
@@ -242,7 +243,11 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
   const [tab, setTab] = useState<Tab>("overview");
   if (!guild) return null;
 
+  const perms = guild.my_permissions;
   const tabs: Tab[] = ["overview", "roles", "members"];
+  if (hasPermission(perms, Permission.MANAGE_MESSAGES)) tabs.push("reports");
+  if (hasPermission(perms, Permission.BAN_MEMBERS)) tabs.push("bans");
+  if (hasPermission(perms, Permission.MANAGE_GUILD)) tabs.push("audit");
   return (
     <Modal title={t("settings.guild.title", { name: guild.name })} onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -262,6 +267,9 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
       {tab === "overview" && <Overview guild={guild} />}
       {tab === "roles" && <Roles guild={guild} />}
       {tab === "members" && <Members guild={guild} />}
+      {tab === "reports" && <ReportsTab guild={guild} />}
+      {tab === "bans" && <BansTab guild={guild} />}
+      {tab === "audit" && <AuditLogTab guild={guild} />}
     </Modal>
   );
 }
