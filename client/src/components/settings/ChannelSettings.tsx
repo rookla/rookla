@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type Channel, type GuildDetail, type OverwriteKind } from "../../api/types";
-import { useChat } from "../../store/chat";
+import { hasPermission, Permission, type Channel, type OverwriteKind } from "../../api/types";
+import { useChat, type ChannelEntry, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
-import { useApi } from "../../store/session";
+import { useApiFor } from "../../store/session";
 import { errorText, Modal } from "../common";
 import { confirmDialog } from "../dialogs";
 import { OverwriteGrid } from "./PermissionControls";
@@ -29,20 +29,20 @@ function useAction() {
   return { error, busy, run };
 }
 
-function applyChannel(channel: Channel) {
-  useChat.getState().apply({ t: "CHANNEL_UPDATE", d: channel });
+function applyChannel(channel: Channel, server: string) {
+  useChat.getState().apply({ t: "CHANNEL_UPDATE", d: channel }, server);
 }
 
-function Overview({ channel, canManage, onClose }: { channel: Channel; canManage: boolean; onClose: () => void }) {
+function Overview({ channel, canManage, onClose }: { channel: ChannelEntry; canManage: boolean; onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(channel.server);
   const [name, setName] = useState(channel.name ?? "");
   const [topic, setTopic] = useState(channel.topic ?? "");
   const { error, busy, run } = useAction();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void run(async () => applyChannel(await api.updateChannel(channel.id, { name, topic })));
+    void run(async () => applyChannel(await api.updateChannel(channel.id, { name, topic }), channel.server));
   };
 
   const remove = () =>
@@ -55,7 +55,9 @@ function Overview({ channel, canManage, onClose }: { channel: Channel; canManage
       });
       if (!ok) return;
       await api.deleteChannel(channel.id);
-      useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: channel.guild_id } });
+      useChat
+        .getState()
+        .apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: channel.guild_id } }, channel.server);
       onClose();
     });
 
@@ -96,13 +98,13 @@ function OverwriteEditor({
   kind,
   initial,
 }: {
-  channel: Channel;
+  channel: ChannelEntry;
   targetId: string;
   kind: OverwriteKind;
   initial: { allow: string; deny: string };
 }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(channel.server);
   const [value, setValue] = useState(initial);
   const { error, busy, run } = useAction();
   const exists = channel.overwrites?.some((o) => o.id === targetId) ?? false;
@@ -118,7 +120,9 @@ function OverwriteEditor({
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={() => void run(async () => applyChannel(await api.deleteOverwrite(channel.id, targetId)))}
+            onClick={() =>
+              void run(async () => applyChannel(await api.deleteOverwrite(channel.id, targetId), channel.server))
+            }
           >
             {t("settings.overwrite.remove")}
           </button>
@@ -128,7 +132,10 @@ function OverwriteEditor({
           disabled={busy || (exists && !dirty)}
           onClick={() =>
             void run(async () =>
-              applyChannel(await api.setOverwrite(channel.id, targetId, kind, value.allow, value.deny)),
+              applyChannel(
+                await api.setOverwrite(channel.id, targetId, kind, value.allow, value.deny),
+                channel.server,
+              ),
             )
           }
         >
@@ -139,9 +146,9 @@ function OverwriteEditor({
   );
 }
 
-function Permissions({ guild, channel }: { guild: GuildDetail; channel: Channel }) {
+function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEntry }) {
   const { t } = useTranslation();
-  const members = useGuildMembers(guild.id) ?? [];
+  const members = useGuildMembers(guild.key) ?? [];
   const overwrites = channel.overwrites ?? [];
   const [selected, setSelected] = useState<{ id: string; kind: OverwriteKind } | null>(
     () => (overwrites[0] ? { id: overwrites[0].id, kind: overwrites[0].kind } : { id: guild.id, kind: "role" }),
@@ -228,7 +235,7 @@ export function ChannelSettings({
 }) {
   const { t } = useTranslation();
   const guild = useChat((s) => s.guilds[guildId]);
-  const channel = guild?.channels.find((c) => c.id === channelId);
+  const channel = guild?.channels.find((c) => c.key === channelId);
   const [tab, setTab] = useState<Tab>("overview");
   if (!guild || !channel) return null;
 

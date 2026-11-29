@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type GuildDetail, type Role } from "../../api/types";
-import { useChat } from "../../store/chat";
+import { hasPermission, Permission, type Role } from "../../api/types";
+import { useChat, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
-import { useApi } from "../../store/session";
+import { useApiFor } from "../../store/session";
 import { Avatar, errorText, Modal } from "../common";
 import { confirmDialog } from "../dialogs";
 import { PermissionChecklist } from "./PermissionControls";
@@ -34,9 +34,9 @@ function useAction() {
   return { error, busy, run };
 }
 
-function Overview({ guild }: { guild: GuildDetail }) {
+function Overview({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [name, setName] = useState(guild.name);
   const { error, busy, run } = useAction();
   const canEdit = hasPermission(guild.my_permissions, Permission.MANAGE_GUILD);
@@ -45,7 +45,7 @@ function Overview({ guild }: { guild: GuildDetail }) {
     e.preventDefault();
     void run(async () => {
       const updated = await api.updateGuild(guild.id, name.trim());
-      useChat.getState().apply({ t: "GUILD_UPDATE", d: updated });
+      useChat.getState().apply({ t: "GUILD_UPDATE", d: updated }, guild.server);
     });
   };
 
@@ -67,9 +67,9 @@ function Overview({ guild }: { guild: GuildDetail }) {
   );
 }
 
-function RoleEditor({ guild, role, canManage }: { guild: GuildDetail; role: Role; canManage: boolean }) {
+function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role; canManage: boolean }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [name, setName] = useState(role.name);
   const [permissions, setPermissions] = useState(role.permissions);
   const { error, busy, run } = useAction();
@@ -82,7 +82,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildDetail; role: Role
         name: isEveryone || name === role.name ? undefined : name.trim(),
         permissions,
       });
-      useChat.getState().apply({ t: "ROLE_UPDATE", d: updated });
+      useChat.getState().apply({ t: "ROLE_UPDATE", d: updated }, guild.server);
     });
 
   const remove = () =>
@@ -95,7 +95,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildDetail; role: Role
       });
       if (!ok) return;
       await api.deleteRole(guild.id, role.id);
-      useChat.getState().apply({ t: "ROLE_DELETE", d: { id: role.id, guild_id: guild.id } });
+      useChat.getState().apply({ t: "ROLE_DELETE", d: { id: role.id, guild_id: guild.id } }, guild.server);
     });
 
   return (
@@ -128,9 +128,9 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildDetail; role: Role
   );
 }
 
-function Roles({ guild }: { guild: GuildDetail }) {
+function Roles({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const roles = sortRoles(guild.roles);
   const [selected, setSelected] = useState<string>(roles[0]?.id ?? guild.id);
   const { error, busy, run } = useAction();
@@ -140,7 +140,7 @@ function Roles({ guild }: { guild: GuildDetail }) {
   const create = () =>
     void run(async () => {
       const created = await api.createRole(guild.id, t("settings.roles.newName"));
-      useChat.getState().apply({ t: "ROLE_CREATE", d: created });
+      useChat.getState().apply({ t: "ROLE_CREATE", d: created }, guild.server);
       setSelected(created.id);
     });
 
@@ -171,10 +171,10 @@ function Roles({ guild }: { guild: GuildDetail }) {
   );
 }
 
-function Members({ guild }: { guild: GuildDetail }) {
+function Members({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
-  const api = useApi();
-  const members = useGuildMembers(guild.id);
+  const api = useApiFor(guild.server);
+  const members = useGuildMembers(guild.key);
   const { error, run } = useAction();
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
   const assignable = sortRoles(guild.roles).filter((r) => r.id !== guild.id);

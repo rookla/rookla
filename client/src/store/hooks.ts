@@ -1,25 +1,34 @@
 import { useEffect } from "react";
 
 import type { Member } from "../api/types";
-import { useChat } from "./chat";
-import { useApi } from "./session";
+import { serverOf, useChat, type Key } from "./chat";
+import { useSession } from "./session";
 
-/** Members of a guild, loaded on first use and kept fresh by the gateway. */
-export function useGuildMembers(guildId: string): Member[] | undefined {
-  const api = useApi();
-  const members = useChat((s) => s.members[guildId]);
+/**
+ * Members of a guild (by store key), loaded on first use from the guild's
+ * server and kept fresh by that server's gateway.
+ */
+export function useGuildMembers(guildKey: Key): Member[] | undefined {
+  const members = useChat((s) => s.members[guildKey]);
+  const guildId = useChat((s) => s.guilds[guildKey]?.id);
+  const api = useSession((s) => s.clients[serverOf(guildKey)]);
 
   useEffect(() => {
-    if (useChat.getState().members[guildId]) return;
+    if (!api || !guildId || useChat.getState().members[guildKey]) return;
     let cancelled = false;
     api
       .members(guildId)
-      .then((list) => !cancelled && useChat.getState().setMembers(guildId, list))
+      .then((list) => !cancelled && useChat.getState().setMembers(guildKey, list))
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [api, guildId]);
+  }, [api, guildId, guildKey]);
 
   return members;
+}
+
+/** My user record at the server hosting `key` (ids differ per server). */
+export function useMyIdAt(key: Key): string | undefined {
+  return useChat((s) => s.meByServer[serverOf(key)]?.id);
 }
