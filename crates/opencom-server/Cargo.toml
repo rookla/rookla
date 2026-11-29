@@ -18,6 +18,7 @@ ed25519-dalek.workspace = true
 getrandom.workspace = true
 opencom-proto.workspace = true
 pasetors.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -31,7 +32,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-reqwest.workspace = true
 tokio-tungstenite.workspace = true
 tower = { workspace = true, features = ["util"] }
 

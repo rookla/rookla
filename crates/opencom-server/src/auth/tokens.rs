@@ -61,6 +61,12 @@ impl TokenService {
             .map_err(|e| anyhow!("signing failed: {e}"))
     }
 
+    /// Signs arbitrary claims for another token purpose (e.g. federation).
+    pub(crate) fn sign(&self, claims: &Claims, purpose: &[u8]) -> Result<String> {
+        public::sign(&self.secret, claims, None, Some(purpose))
+            .map_err(|e| anyhow!("signing failed: {e}"))
+    }
+
     /// Verifies an access token and returns the user id, or `None`.
     pub fn verify_access(&self, token: &str) -> Option<Snowflake> {
         let untrusted = UntrustedToken::<Public, V4>::try_from(token).ok()?;

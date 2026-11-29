@@ -6,6 +6,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod federation;
 pub mod gateway;
 pub mod ids;
 pub mod keys;
@@ -50,5 +51,6 @@ pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<App
         db,
         tokens,
         bus: EventBus::new(),
+        federation: federation::Federation::new(),
     }))
 }

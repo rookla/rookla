@@ -1,6 +1,6 @@
 //! Client API (`/api/v0`) and shared access-control helpers.
 
-mod auth;
+pub(crate) mod auth;
 mod channels;
 mod guilds;
 mod invites;
@@ -75,6 +75,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/invites/{code}",
             get(invites::preview).post(invites::accept),
         )
+        .merge(crate::federation::router())
 }
 
 // ------------------------------------------------------------ guild access
