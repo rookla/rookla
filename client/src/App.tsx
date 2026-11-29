@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatView } from "./components/ChatView";
+import { DialogHost } from "./components/dialogs";
 import { GuildRail } from "./components/GuildRail";
 import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
@@ -44,5 +45,10 @@ export function App() {
 
   useEffect(() => restore(), [restore]);
 
-  return api ? <Shell /> : <AuthScreen />;
+  return (
+    <>
+      {api ? <Shell /> : <AuthScreen />}
+      <DialogHost />
+    </>
+  );
 }

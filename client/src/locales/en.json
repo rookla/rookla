@@ -17,7 +17,9 @@
     "edit": "Edit",
     "copy": "Copy",
     "copied": "Copied",
-    "loading": "Loading…"
+    "loading": "Loading…",
+    "ok": "OK",
+    "error": "Error"
   },
   "auth": {
     "server": "Server",

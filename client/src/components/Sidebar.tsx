@@ -5,6 +5,7 @@ import { hasPermission, Permission, type Channel, type GuildDetail, type User } 
 import { useChat } from "../store/chat";
 import { useApi, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
+import { alertDialog, confirmDialog } from "./dialogs";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CreateChannelModal, InviteModal, NewDmModal } from "./modals/GuildModals";
 
@@ -28,14 +29,20 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
 
   async function leaveOrDelete() {
     setMenuOpen(false);
-    const key = isOwner ? "sidebar.confirmDelete" : "sidebar.confirmLeave";
-    if (!window.confirm(t(key, { name: guild.name }))) return;
+    const label = isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild");
+    const ok = await confirmDialog({
+      title: label,
+      message: t(isOwner ? "sidebar.confirmDelete" : "sidebar.confirmLeave", { name: guild.name }),
+      confirmLabel: label,
+      danger: true,
+    });
+    if (!ok) return;
     try {
       if (isOwner) await api.deleteGuild(guild.id);
       else await api.leaveGuild(guild.id);
       useChat.getState().apply({ t: "GUILD_DELETE", d: { id: guild.id } });
     } catch (err) {
-      window.alert(errorText(t, err));
+      await alertDialog(t("common.error"), errorText(t, err));
     }
   }
 

@@ -105,6 +105,16 @@ button.secondary {
   border: 1px solid var(--border);
 }
 
+button.danger {
+  background: var(--error);
+  color: #fff;
+}
+
+.dialog-message {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 button.full {
   width: 100%;
 }

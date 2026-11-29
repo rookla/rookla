@@ -6,6 +6,7 @@ import { hasPermission, Permission, type Channel, type Message } from "../api/ty
 import { useChat } from "../store/chat";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
+import { alertDialog, confirmDialog } from "./dialogs";
 import { dmTitle } from "./Sidebar";
 
 const PAGE_SIZE = 50;
@@ -55,17 +56,23 @@ function MessageItem({
       useChat.getState().upsertMessage(await api.editMessage(message.channel_id, message.id, content));
       setEditing(false);
     } catch (err) {
-      window.alert(errorText(t, err));
+      await alertDialog(t("common.error"), errorText(t, err));
     }
   }
 
   async function remove() {
-    if (!window.confirm(t("chat.confirmDelete"))) return;
+    const ok = await confirmDialog({
+      title: t("common.delete"),
+      message: t("chat.confirmDelete"),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteMessage(message.channel_id, message.id);
       useChat.getState().apply({ t: "MESSAGE_DELETE", d: { id: message.id, channel_id: message.channel_id } });
     } catch (err) {
-      window.alert(errorText(t, err));
+      await alertDialog(t("common.error"), errorText(t, err));
     }
   }
 

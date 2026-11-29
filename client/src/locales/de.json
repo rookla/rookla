@@ -17,7 +17,9 @@
     "edit": "Bearbeiten",
     "copy": "Kopieren",
     "copied": "Kopiert",
-    "loading": "Lädt…"
+    "loading": "Lädt…",
+    "ok": "OK",
+    "error": "Fehler"
   },
   "auth": {
     "server": "Server",
@@ -40,15 +42,15 @@
   },
   "rail": {
     "directMessages": "Direktnachrichten",
-    "createGuild": "Gilde erstellen",
-    "joinGuild": "Gilde beitreten"
+    "createGuild": "Community erstellen",
+    "joinGuild": "Community beitreten"
   },
   "sidebar": {
     "textChannels": "Textkanäle",
     "createChannel": "Kanal erstellen",
     "invite": "Leute einladen",
-    "leaveGuild": "Gilde verlassen",
-    "deleteGuild": "Gilde löschen",
+    "leaveGuild": "Community verlassen",
+    "deleteGuild": "Community löschen",
     "confirmLeave": "{{name}} wirklich verlassen?",
     "confirmDelete": "{{name}} mit allen Kanälen und Nachrichten wirklich löschen? Das kann nicht rückgängig gemacht werden.",
     "directMessages": "Direktnachrichten",
@@ -75,12 +77,12 @@
   },
   "modal": {
     "createGuild": {
-      "title": "Gilde erstellen",
-      "name": "Name der Gilde",
+      "title": "Community erstellen",
+      "name": "Name der Community",
       "placeholder": "Meine Community"
     },
     "joinGuild": {
-      "title": "Gilde beitreten",
+      "title": "Community beitreten",
       "code": "Einladungscode",
       "placeholder": "z. B. Xy3_aB9-kLq",
       "preview": "{{name}} · {{count}} Mitglieder",
@@ -117,7 +119,7 @@
     "invalid_content": "Nachrichten müssen zwischen 1 und 4000 Zeichen lang sein.",
     "invalid_recipient": "Du kannst dir nicht selbst schreiben.",
     "federation_unsupported": "Benutzer auf anderen Servern werden noch nicht unterstützt.",
-    "owner_cannot_leave": "Als Besitzer kannst du die Gilde nicht verlassen; lösche sie stattdessen.",
+    "owner_cannot_leave": "Als Besitzer kannst du die Community nicht verlassen; lösche sie stattdessen.",
     "unknown_error": "Etwas ist schiefgelaufen. Bitte versuche es erneut."
   }
 }
