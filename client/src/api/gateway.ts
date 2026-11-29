@@ -1,0 +1,99 @@
+import type { ApiClient } from "./client";
+import type { ServerEvent } from "./types";
+
+export type GatewayStatus = "connecting" | "connected" | "reconnecting" | "closed";
+
+const INVALID_TOKEN = 4004;
+const MAX_BACKOFF_MS = 30_000;
+
+/**
+ * Real-time connection with automatic reconnect (exponential backoff with
+ * jitter). After every (re)connect the server sends a full READY snapshot,
+ * so the client never has to replay missed events.
+ */
+export class Gateway {
+  private ws: WebSocket | null = null;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private attempts = 0;
+  private stopped = false;
+
+  constructor(
+    private readonly api: ApiClient,
+    private readonly onEvent: (event: ServerEvent) => void,
+    private readonly onStatus: (status: GatewayStatus) => void,
+  ) {}
+
+  start() {
+    this.stopped = false;
+    void this.connect();
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.retry) clearTimeout(this.retry);
+    this.cleanup();
+    this.ws?.close(1000);
+    this.ws = null;
+    this.onStatus("closed");
+  }
+
+  private cleanup() {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+  }
+
+  private async connect() {
+    this.onStatus(this.attempts === 0 ? "connecting" : "reconnecting");
+    let token: string;
+    try {
+      token = await this.api.getAccessToken();
+    } catch {
+      // Session lost; ApiClient notifies the app.
+      this.stop();
+      return;
+    }
+    if (this.stopped) return;
+
+    const url = `${this.api.apiBaseUrl.replace(/^http/, "ws")}/gateway`;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = () => ws.send(JSON.stringify({ op: "identify", d: { token } }));
+    ws.onmessage = (msg) => {
+      let event: ServerEvent;
+      try {
+        event = JSON.parse(String(msg.data)) as ServerEvent;
+      } catch {
+        return;
+      }
+      if (event.t === "READY") {
+        this.attempts = 0;
+        this.onStatus("connected");
+        this.cleanup();
+        this.heartbeat = setInterval(
+          () => ws.send(JSON.stringify({ op: "heartbeat" })),
+          event.d.heartbeat_interval_ms,
+        );
+      }
+      this.onEvent(event);
+    };
+    ws.onclose = (ev) => {
+      this.cleanup();
+      if (this.stopped || this.ws !== ws) return;
+      if (ev.code === INVALID_TOKEN) {
+        // Access token expired between fetch and identify; get a new one.
+        this.attempts = Math.max(this.attempts, 1);
+      }
+      this.scheduleReconnect();
+    };
+  }
+
+  private scheduleReconnect() {
+    this.attempts += 1;
+    const base = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempts);
+    const delay = base / 2 + Math.random() * (base / 2);
+    this.onStatus("reconnecting");
+    this.retry = setTimeout(() => void this.connect(), delay);
+  }
+}

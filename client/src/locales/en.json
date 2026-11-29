@@ -8,13 +8,116 @@
     "en": "English",
     "de": "Deutsch"
   },
-  "connect": {
-    "title": "Connect to a server",
-    "serverUrl": "Server URL",
-    "placeholder": "https://chat.example.org",
-    "submit": "Connect",
-    "checking": "Checking server…",
-    "success": "Connected to {{name}} (protocol {{version}})",
-    "error": "Could not reach an OpenCom server at this address."
+  "common": {
+    "cancel": "Cancel",
+    "create": "Create",
+    "close": "Close",
+    "save": "Save",
+    "delete": "Delete",
+    "edit": "Edit",
+    "copy": "Copy",
+    "copied": "Copied",
+    "loading": "Loading…"
+  },
+  "auth": {
+    "server": "Server",
+    "serverPlaceholder": "chat.example.org",
+    "username": "Username",
+    "usernameHint": "Lowercase letters, digits, . _ -",
+    "displayName": "Display name (optional)",
+    "password": "Password",
+    "login": "Log in",
+    "register": "Create account",
+    "switchToRegister": "No account yet? Create one",
+    "switchToLogin": "Already have an account? Log in",
+    "serverUnreachable": "Could not reach an OpenCom server at this address."
+  },
+  "status": {
+    "connecting": "Connecting…",
+    "reconnecting": "Connection lost. Reconnecting…",
+    "connected": "Connected",
+    "closed": "Offline"
+  },
+  "rail": {
+    "directMessages": "Direct messages",
+    "createGuild": "Create a guild",
+    "joinGuild": "Join a guild"
+  },
+  "sidebar": {
+    "textChannels": "Text channels",
+    "createChannel": "Create channel",
+    "invite": "Invite people",
+    "leaveGuild": "Leave guild",
+    "deleteGuild": "Delete guild",
+    "confirmLeave": "Really leave {{name}}?",
+    "confirmDelete": "Really delete {{name}} with all channels and messages? This cannot be undone.",
+    "directMessages": "Direct messages",
+    "newDm": "New message",
+    "noDms": "No conversations yet.",
+    "logout": "Log out"
+  },
+  "chat": {
+    "noChannel": "Pick a channel or conversation.",
+    "welcome": "This is the beginning of #{{name}}.",
+    "welcomeDm": "This is the beginning of your conversation with {{name}}.",
+    "placeholder": "Message #{{name}}",
+    "placeholderDm": "Message {{name}}",
+    "noPermission": "You cannot send messages in this channel.",
+    "edited": "(edited)",
+    "loadOlder": "Load older messages",
+    "editHint": "Enter to save · Esc to cancel",
+    "confirmDelete": "Delete this message?",
+    "sendFailed": "Message could not be sent."
+  },
+  "members": {
+    "title": "Members — {{count}}",
+    "owner": "Owner"
+  },
+  "modal": {
+    "createGuild": {
+      "title": "Create a guild",
+      "name": "Guild name",
+      "placeholder": "My community"
+    },
+    "joinGuild": {
+      "title": "Join a guild",
+      "code": "Invite code",
+      "placeholder": "e.g. Xy3_aB9-kLq",
+      "preview": "{{name}} · {{count}} members",
+      "join": "Join",
+      "check": "Check invite"
+    },
+    "createChannel": {
+      "title": "Create channel",
+      "name": "Channel name",
+      "placeholder": "new-channel",
+      "topic": "Topic (optional)"
+    },
+    "invite": {
+      "title": "Invite people to {{name}}",
+      "hint": "Share this code. It is valid for 7 days.",
+      "generate": "Generate invite"
+    },
+    "newDm": {
+      "title": "New direct message",
+      "recipient": "User",
+      "placeholder": "@alice:{{server}}",
+      "start": "Start conversation"
+    }
+  },
+  "errors": {
+    "invalid_credentials": "Wrong username or password.",
+    "username_taken": "This username is already taken.",
+    "invalid_username": "Usernames may only contain lowercase letters, digits, . _ - (max. 32).",
+    "invalid_password": "The password must be between 8 and 256 characters.",
+    "registration_closed": "Registration is disabled on this server.",
+    "missing_permissions": "You lack the permissions for this action.",
+    "not_found": "Not found.",
+    "invalid_field": "Please check your input.",
+    "invalid_content": "Messages must be between 1 and 4000 characters.",
+    "invalid_recipient": "You cannot message yourself.",
+    "federation_unsupported": "Users on other servers are not supported yet.",
+    "owner_cannot_leave": "As the owner you cannot leave; delete the guild instead.",
+    "unknown_error": "Something went wrong. Please try again."
   }
 }

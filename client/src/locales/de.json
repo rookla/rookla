@@ -8,13 +8,116 @@
     "en": "English",
     "de": "Deutsch"
   },
-  "connect": {
-    "title": "Mit einem Server verbinden",
-    "serverUrl": "Server-URL",
-    "placeholder": "https://chat.example.org",
-    "submit": "Verbinden",
-    "checking": "Server wird geprüft…",
-    "success": "Verbunden mit {{name}} (Protokoll {{version}})",
-    "error": "Unter dieser Adresse wurde kein OpenCom-Server gefunden."
+  "common": {
+    "cancel": "Abbrechen",
+    "create": "Erstellen",
+    "close": "Schließen",
+    "save": "Speichern",
+    "delete": "Löschen",
+    "edit": "Bearbeiten",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "loading": "Lädt…"
+  },
+  "auth": {
+    "server": "Server",
+    "serverPlaceholder": "chat.example.org",
+    "username": "Benutzername",
+    "usernameHint": "Kleinbuchstaben, Ziffern, . _ -",
+    "displayName": "Anzeigename (optional)",
+    "password": "Passwort",
+    "login": "Anmelden",
+    "register": "Konto erstellen",
+    "switchToRegister": "Noch kein Konto? Jetzt erstellen",
+    "switchToLogin": "Schon ein Konto? Anmelden",
+    "serverUnreachable": "Unter dieser Adresse wurde kein OpenCom-Server gefunden."
+  },
+  "status": {
+    "connecting": "Verbinde…",
+    "reconnecting": "Verbindung verloren. Verbinde neu…",
+    "connected": "Verbunden",
+    "closed": "Offline"
+  },
+  "rail": {
+    "directMessages": "Direktnachrichten",
+    "createGuild": "Gilde erstellen",
+    "joinGuild": "Gilde beitreten"
+  },
+  "sidebar": {
+    "textChannels": "Textkanäle",
+    "createChannel": "Kanal erstellen",
+    "invite": "Leute einladen",
+    "leaveGuild": "Gilde verlassen",
+    "deleteGuild": "Gilde löschen",
+    "confirmLeave": "{{name}} wirklich verlassen?",
+    "confirmDelete": "{{name}} mit allen Kanälen und Nachrichten wirklich löschen? Das kann nicht rückgängig gemacht werden.",
+    "directMessages": "Direktnachrichten",
+    "newDm": "Neue Nachricht",
+    "noDms": "Noch keine Unterhaltungen.",
+    "logout": "Abmelden"
+  },
+  "chat": {
+    "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
+    "welcome": "Das ist der Anfang von #{{name}}.",
+    "welcomeDm": "Das ist der Anfang deiner Unterhaltung mit {{name}}.",
+    "placeholder": "Nachricht an #{{name}}",
+    "placeholderDm": "Nachricht an {{name}}",
+    "noPermission": "Du kannst in diesem Kanal keine Nachrichten senden.",
+    "edited": "(bearbeitet)",
+    "loadOlder": "Ältere Nachrichten laden",
+    "editHint": "Enter zum Speichern · Esc zum Abbrechen",
+    "confirmDelete": "Diese Nachricht löschen?",
+    "sendFailed": "Nachricht konnte nicht gesendet werden."
+  },
+  "members": {
+    "title": "Mitglieder — {{count}}",
+    "owner": "Besitzer"
+  },
+  "modal": {
+    "createGuild": {
+      "title": "Gilde erstellen",
+      "name": "Name der Gilde",
+      "placeholder": "Meine Community"
+    },
+    "joinGuild": {
+      "title": "Gilde beitreten",
+      "code": "Einladungscode",
+      "placeholder": "z. B. Xy3_aB9-kLq",
+      "preview": "{{name}} · {{count}} Mitglieder",
+      "join": "Beitreten",
+      "check": "Einladung prüfen"
+    },
+    "createChannel": {
+      "title": "Kanal erstellen",
+      "name": "Kanalname",
+      "placeholder": "neuer-kanal",
+      "topic": "Thema (optional)"
+    },
+    "invite": {
+      "title": "Leute zu {{name}} einladen",
+      "hint": "Teile diesen Code. Er ist 7 Tage gültig.",
+      "generate": "Einladung erzeugen"
+    },
+    "newDm": {
+      "title": "Neue Direktnachricht",
+      "recipient": "Benutzer",
+      "placeholder": "@alice:{{server}}",
+      "start": "Unterhaltung starten"
+    }
+  },
+  "errors": {
+    "invalid_credentials": "Falscher Benutzername oder falsches Passwort.",
+    "username_taken": "Dieser Benutzername ist schon vergeben.",
+    "invalid_username": "Benutzernamen dürfen nur Kleinbuchstaben, Ziffern und . _ - enthalten (max. 32).",
+    "invalid_password": "Das Passwort muss zwischen 8 und 256 Zeichen lang sein.",
+    "registration_closed": "Die Registrierung ist auf diesem Server deaktiviert.",
+    "missing_permissions": "Dir fehlen die Berechtigungen für diese Aktion.",
+    "not_found": "Nicht gefunden.",
+    "invalid_field": "Bitte überprüfe deine Eingabe.",
+    "invalid_content": "Nachrichten müssen zwischen 1 und 4000 Zeichen lang sein.",
+    "invalid_recipient": "Du kannst dir nicht selbst schreiben.",
+    "federation_unsupported": "Benutzer auf anderen Servern werden noch nicht unterstützt.",
+    "owner_cannot_leave": "Als Besitzer kannst du die Gilde nicht verlassen; lösche sie stattdessen.",
+    "unknown_error": "Etwas ist schiefgelaufen. Bitte versuche es erneut."
   }
 }

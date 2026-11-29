@@ -1,0 +1,127 @@
+// TypeScript mirrors of `crates/opencom-proto`. Ids are decimal strings.
+
+export type Id = string;
+
+export interface User {
+  id: Id;
+  handle: string;
+  display_name: string;
+}
+
+export interface Guild {
+  id: Id;
+  name: string;
+  owner_id: Id;
+  created_at: string;
+}
+
+export interface GuildDetail extends Guild {
+  channels: Channel[];
+  roles: Role[];
+  my_permissions: string;
+}
+
+export type ChannelKind = "text" | "dm";
+
+export interface Channel {
+  id: Id;
+  kind: ChannelKind;
+  guild_id: Id | null;
+  name: string | null;
+  topic: string | null;
+  position: number;
+  recipients?: User[];
+}
+
+export interface Role {
+  id: Id;
+  guild_id: Id;
+  name: string;
+  permissions: string;
+  position: number;
+}
+
+export interface Member {
+  user: User;
+  roles: Id[];
+  joined_at: string;
+}
+
+export interface Message {
+  id: Id;
+  channel_id: Id;
+  author: User;
+  content: string;
+  created_at: string;
+  edited_at: string | null;
+  nonce?: string;
+}
+
+export interface Invite {
+  code: string;
+  guild_id: Id;
+  guild_name: string;
+  member_count: number;
+  expires_at: string | null;
+  max_uses: number | null;
+  uses: number;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  user: User;
+}
+
+export interface ErrorBody {
+  code: string;
+  message: string;
+}
+
+export type ServerEvent =
+  | {
+      t: "READY";
+      d: {
+        user: User;
+        guilds: GuildDetail[];
+        dm_channels: Channel[];
+        heartbeat_interval_ms: number;
+      };
+    }
+  | { t: "HEARTBEAT_ACK" }
+  | { t: "GUILD_CREATE"; d: GuildDetail }
+  | { t: "GUILD_UPDATE"; d: Guild }
+  | { t: "GUILD_DELETE"; d: { id: Id } }
+  | { t: "CHANNEL_CREATE"; d: Channel }
+  | { t: "CHANNEL_UPDATE"; d: Channel }
+  | { t: "CHANNEL_DELETE"; d: { id: Id; guild_id: Id | null } }
+  | { t: "ROLE_CREATE"; d: Role }
+  | { t: "ROLE_UPDATE"; d: Role }
+  | { t: "ROLE_DELETE"; d: { id: Id; guild_id: Id } }
+  | { t: "MEMBER_ADD"; d: { guild_id: Id; member: Member } }
+  | { t: "MEMBER_UPDATE"; d: { guild_id: Id; member: Member } }
+  | { t: "MEMBER_REMOVE"; d: { guild_id: Id; user_id: Id } }
+  | { t: "MESSAGE_CREATE"; d: Message }
+  | { t: "MESSAGE_UPDATE"; d: Message }
+  | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } };
+
+/** Permission bits, see docs/PROTOCOL.md. */
+export const Permission = {
+  VIEW_CHANNELS: 1n << 0n,
+  SEND_MESSAGES: 1n << 1n,
+  READ_HISTORY: 1n << 2n,
+  MANAGE_MESSAGES: 1n << 3n,
+  MANAGE_CHANNELS: 1n << 4n,
+  MANAGE_ROLES: 1n << 5n,
+  MANAGE_GUILD: 1n << 6n,
+  CREATE_INVITE: 1n << 7n,
+  KICK_MEMBERS: 1n << 8n,
+  BAN_MEMBERS: 1n << 9n,
+  ADMINISTRATOR: 1n << 31n,
+} as const;
+
+export function hasPermission(perms: string, wanted: bigint): boolean {
+  const p = BigInt(perms);
+  return (p & Permission.ADMINISTRATOR) !== 0n || (p & wanted) === wanted;
+}
