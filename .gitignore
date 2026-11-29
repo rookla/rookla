@@ -2,3 +2,6 @@
 /data
 .env
 *.key
+
+# Local Claude Code state (worktrees, settings)
+/.claude/
