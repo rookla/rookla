@@ -68,6 +68,11 @@ Server configuration uses environment variables:
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
 | `OPENCOM_WORKER_ID`   | `0`                    | Id worker, unique per process    |
 | `OPENCOM_REGISTRATION`| `open`                 | `open` or `closed`               |
+| `OPENCOM_ADMINS`      | empty                  | Comma-separated usernames of server operators |
+| `OPENCOM_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
+| `OPENCOM_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
+| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS` |
+| `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
 
 Two federated servers plus Postgres and NATS:
 

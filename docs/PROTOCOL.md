@@ -142,6 +142,107 @@ Owner and ADMINISTRATOR are never restricted. A bit in both `allow` and
 Guild channels carry their `overwrites` and the receiving user's
 `my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
 
+### Account – *implemented*
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET    | `/users/@me/account` | `{user, is_admin}`; `is_admin` marks server operators |
+| PATCH  | `/users/@me` `{display_name}` | |
+| POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
+| GET    | `/users/@me/reports` | the caller's reports and their status |
+
+Access tokens carry the session (refresh token family) in the `sid`
+claim. Logging out, refresh token reuse, a password change or a suspension
+revokes sessions: their access tokens are rejected immediately (even
+before expiry) and their gateway connections are closed with 4005.
+
+### Moderation – *implemented*
+
+| Method | Path | Permission |
+|--------|------|------------|
+| DELETE | `/guilds/{id}/members/{user}?reason=` | KICK_MEMBERS (kick) |
+| GET    | `/guilds/{id}/bans` | BAN_MEMBERS |
+| PUT    | `/guilds/{id}/bans/{user}` `{reason?, delete_message_seconds?}` | BAN_MEMBERS |
+| DELETE | `/guilds/{id}/bans/{user}` | BAN_MEMBERS (unban) |
+| GET    | `/guilds/{id}/audit-log?before=&limit=` | MANAGE_GUILD |
+
+- Kicks and bans follow the role hierarchy: the owner can never be targeted,
+  nobody can target themselves (use leave), and non-owners can only target
+  members whose highest role is below their own.
+- A ban removes the member, blocks every way of rejoining (invites return
+  403 `banned`) and can delete the user's messages in the guild from the
+  last `delete_message_seconds` (max. 7 days). Non-members can be banned
+  pre-emptively.
+- The audit log records guild, channel, overwrite, role, role assignment,
+  invite, kick, ban, unban, moderator message deletion and report
+  resolution, with actor, target, small details and time. Newest first.
+
+### Reports – *implemented*
+
+| Method | Path | Permission |
+|--------|------|------------|
+| POST   | `/channels/{c}/messages/{m}/report` `{category, reason?, escalate?}` | can view the message |
+| GET    | `/guilds/{id}/reports?status=&before=` | MANAGE_MESSAGES |
+| POST   | `/guilds/{id}/reports/{r}/resolve` `{status, resolution?, delete_message?}` | MANAGE_MESSAGES |
+| POST   | `/guilds/{id}/reports/{r}/escalate` | MANAGE_MESSAGES |
+
+Categories: `spam`, `harassment`, `hate`, `violence`, `sexual`,
+`illegal`, `other`. Status: `open`, `resolved` (action taken),
+`dismissed`. A report stores a snapshot of the message, so it stays
+meaningful if the message is edited or deleted. One open report per
+reporter and message (409 `already_reported`); own messages cannot be
+reported.
+
+Reports are **escalated** to the server operators when the reporter asks
+for it, for the `illegal` category, for direct messages (no guild
+moderators exist there), or when a guild moderator escalates them.
+
+### Server operators – *implemented*
+
+Operators are the local users listed in `OPENCOM_ADMINS`.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET    | `/admin/reports?status=&before=` | escalated reports only |
+| POST   | `/admin/reports/{r}/resolve` | same body as guild resolve |
+| GET    | `/admin/users?q=` | username prefix search |
+| PUT    | `/admin/users/{u}/suspension` `{reason?}` | operators cannot be suspended |
+| DELETE | `/admin/users/{u}/suspension` | lift suspension |
+| DELETE | `/admin/guilds/{id}` | delete a guild hosted here |
+
+A suspended account cannot log in or refresh (403 `account_suspended`,
+only revealed after a correct password); its refresh tokens are deleted,
+its access tokens rejected and its gateway connections closed.
+
+### Rate limits and errors – *implemented*
+
+Token buckets (`<count>/<seconds>`: `count` requests at once, refilled
+evenly over `seconds`). Exceeding one returns **429** with
+`{"code":"rate_limited"}` and a `Retry-After` header (seconds).
+
+| Bucket | Key | Default |
+|--------|-----|---------|
+| register, login, refresh | client IP | 10/60 |
+| password change | user | 10/60 |
+| send message | user | 10/10 |
+| create invite | user | 10/300 |
+| create guild | user | 10/3600 |
+| open DM | user | 20/600 |
+| report | user | 10/600 |
+| gateway connections | user | 10 concurrent (close 4008) |
+
+The client IP is the TCP peer address. `X-Forwarded-For` is only honored
+when the peer is the configured `OPENCOM_TRUSTED_PROXY` (then its
+right-most entry is used). Limits are per server process; a cluster needs
+a shared limiter (planned).
+
+Every error, including malformed JSON, invalid path parameters, unknown
+routes (404) and oversized bodies (413), uses the `{code, message}` body.
+Requests time out after 30 s (503 `timeout`). Responses carry
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, a restrictive `Content-Security-Policy` and
+`Cache-Control: no-store`.
+
 ## Gateway – *implemented*
 
 WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
@@ -164,8 +265,17 @@ view. If a permission change hides a channel, the client receives
 `MESSAGE_CREATE` echoes the sender's `nonce` so clients can match
 optimistic sends.
 
-Close codes: 4001 invalid payload, 4003 not identified, 4004 invalid
-token, 4009 heartbeat timeout, 4010 client lagged (reconnect and resync).
+Close codes:
+
+| Code | Meaning | Client action |
+|------|---------|---------------|
+| 4001 | invalid payload | fix the client |
+| 4003 | not identified in time | reconnect |
+| 4004 | invalid or expired token | refresh the token, reconnect |
+| 4005 | session revoked (logout, password change, suspension) | **do not reconnect**; sign out |
+| 4008 | too many concurrent connections for this user | reconnect later |
+| 4009 | heartbeat timeout | reconnect |
+| 4010 | client lagged behind | reconnect and resync |
 
 ## Federation (M2, planned)
 
