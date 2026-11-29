@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCom Open Points</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --surface: #fff; --surface-2: #eef0f3; --text: #1d1f24; --muted: #5c6370;
+    --border: #d9dce1; --accent: #4f5bd5;
+    --open: #b26a00; --open-bg: #fff3df;
+    --progress: #2f5fd0; --progress-bg: #e3ebff;
+    --done: #1f7a45; --done-bg: #ddf3e6;
+    --high: #c62828;
+    color-scheme: light dark;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1e1f22; --surface: #2b2d31; --surface-2: #232428; --text: #e6e7ea; --muted: #a0a4ab;
+      --border: #3a3c42; --accent: #7c86f0;
+      --open: #f0b232; --open-bg: #3a2f17;
+      --progress: #8aa8ff; --progress-bg: #1f2a4a;
+      --done: #4cc27f; --done-bg: #173325;
+      --high: #ef6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.45; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  .stat { flex: 1 1 140px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .stat b { display: block; font-size: 1.6rem; }
+  .stat span { color: var(--muted); font-size: .85rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 20px; }
+  .controls input, .controls select {
+    font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px;
+  }
+  .controls input { flex: 1 1 220px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button { font: inherit; border: 0; background: var(--surface); color: var(--muted); padding: 8px 12px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  section { margin-bottom: 24px; }
+  section h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 8px; }
+  .item { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; }
+  .item h3 { margin: 0; font-size: 1rem; }
+  .item p { margin: 0; color: var(--muted); font-size: .9rem; grid-column: 1 / -1; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: start; }
+  .tag { font-size: .72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+  .tag.open { background: var(--open-bg); color: var(--open); }
+  .tag.progress { background: var(--progress-bg); color: var(--progress); }
+  .tag.done { background: var(--done-bg); color: var(--done); }
+  .tag.high { color: var(--high); }
+  .empty { color: var(--muted); text-align: center; padding: 32px; }
+  footer { color: var(--muted); font-size: .8rem; margin-top: 32px; }
+  @media (max-width: 560px) { .item { grid-template-columns: 1fr; } .tags { justify-content: flex-start; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>OpenCom – Open Points</h1>
+  <p class="sub">Everything that is not done yet, grouped by area. Maintained in <code>docs/open-points.html</code>; edit the <code>ITEMS</code> list at the bottom of this file.</p>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="controls">
+    <input id="q" type="search" placeholder="Search…" aria-label="Search">
+    <div class="seg" role="group" aria-label="Status filter" id="status"></div>
+    <select id="area" aria-label="Area filter"></select>
+  </div>
+
+  <div id="list"></div>
+  <footer id="updated"></footer>
+</main>
+
+<script>
+// status: "open" | "progress" | "done"; priority: "high" | "normal" | "low"
+const UPDATED = "2026-11-29";
+const ITEMS = [
+  // ---------------------------------------------------------------- M2 federation (in progress)
+  { area: "Federation (M2)", status: "progress", priority: "high", title: "Remote users, federation tokens and sessions",
+    note: "Home server issues signed federation tokens; guild servers verify via discovery and create local sessions for remote users." },
+  { area: "Federation (M2)", status: "progress", priority: "high", title: "Joining guilds on other servers",
+    note: "Invite format for remote invites, client flow discover → token → session → accept invite." },
+  { area: "Federation (M2)", status: "progress", priority: "high", title: "Federated direct messages",
+    note: "DM lives on the initiator's server; signed server-to-server notification to the recipient's home server." },
+  { area: "Federation (M2)", status: "progress", priority: "high", title: "Defederation: allowlist / blocklist / closed mode",
+    note: "Server policy enforced for tokens, sessions and server-to-server requests." },
+  { area: "Federation (M2)", status: "progress", priority: "normal", title: "Multi-server client",
+    note: "Sessions per server, one gateway per server, guild rail across servers." },
+  { area: "Federation (M2)", status: "open", priority: "normal", title: "Account migration between home servers",
+    note: "Planned for M6; keys and handles need a move/redirect mechanism." },
+
+  // ---------------------------------------------------------------- M3 moderation (in progress)
+  { area: "Moderation (M3)", status: "progress", priority: "high", title: "Kick and ban members",
+    note: "Hierarchy-checked kick/ban/unban; bans block rejoining. Permissions are still labelled 'coming soon' in the UI." },
+  { area: "Moderation (M3)", status: "progress", priority: "high", title: "Audit log",
+    note: "Records role, channel, overwrite, member and moderation actions per guild." },
+  { area: "Moderation (M3)", status: "progress", priority: "high", title: "Reports and server operators (notice & action)",
+    note: "Report messages to guild moderators, escalate to server operators, suspend users." },
+  { area: "Moderation (M3)", status: "progress", priority: "high", title: "Rate limiting",
+    note: "Per IP for auth endpoints, per user for sends/invites/guild creation, gateway connection limits." },
+  { area: "Moderation (M3)", status: "progress", priority: "normal", title: "Gateway sessions survive logout",
+    note: "Logout / token revocation should close open WebSocket sessions of that user." },
+  { area: "Moderation (M3)", status: "progress", priority: "normal", title: "Plain-text error bodies for malformed requests",
+    note: "axum JSON/path rejections are not in the { code, message } format yet." },
+  { area: "Moderation (M3)", status: "progress", priority: "normal", title: "Account settings",
+    note: "Change display name and password (password change revokes other sessions)." },
+  { area: "Moderation (M3)", status: "progress", priority: "high", title: "Security review of the whole server",
+    note: "Authorization on every endpoint, IDOR, input limits, token handling, gateway." },
+
+  // ---------------------------------------------------------------- Server & scalability
+  { area: "Server & scalability", status: "open", priority: "normal", title: "NATS event bus for multi-node clusters",
+    note: "EventBus is in-process only; gateway nodes cannot be scaled horizontally yet." },
+  { area: "Server & scalability", status: "open", priority: "normal", title: "Permission recompute cost in the gateway",
+    note: "Role/channel changes make every connected member of a guild run DB queries. Precompute once per event or cache per guild." },
+  { area: "Server & scalability", status: "open", priority: "low", title: "SQLite single-binary mode for hobby servers",
+    note: "Was in the original plan; only PostgreSQL is supported so far." },
+  { area: "Server & scalability", status: "open", priority: "normal", title: "Member list paging",
+    note: "Member list is capped at 1000 entries; large guilds need paging / lazy loading." },
+  { area: "Server & scalability", status: "open", priority: "low", title: "Role reordering endpoint",
+    note: "Positions can collide; a bulk reorder endpoint that renumbers roles atomically is missing." },
+  { area: "Server & scalability", status: "open", priority: "low", title: "Slow teardown in one gateway test",
+    note: "gateway_filters_private_channels takes ~5 s in sqlx test cleanup; the test body runs in 0.2 s." },
+
+  // ---------------------------------------------------------------- Client features
+  { area: "Client features", status: "open", priority: "normal", title: "Drag & drop role ordering",
+    note: "New roles are always created at the bottom." },
+  { area: "Client features", status: "open", priority: "normal", title: "File uploads, attachments and avatars",
+    note: "Needs storage backend, size limits and content-type checks." },
+  { area: "Client features", status: "open", priority: "normal", title: "Markdown rendering and links",
+    note: "Messages are plain text. Rendering must stay XSS-safe; link previews must not leak IPs (server-side fetch)." },
+  { area: "Client features", status: "open", priority: "normal", title: "Unread markers, mentions and notifications", note: "" },
+  { area: "Client features", status: "open", priority: "low", title: "Typing indicators and presence", note: "" },
+  { area: "Client features", status: "open", priority: "low", title: "Message search", note: "" },
+  { area: "Client features", status: "open", priority: "low", title: "Role colours", note: "" },
+  { area: "Client features", status: "open", priority: "low", title: "Plural forms in translations",
+    note: "e.g. member counts; i18next plural keys for EN and DE." },
+  { area: "Client features", status: "open", priority: "normal", title: "Accessibility pass",
+    note: "Focus trap in modals, keyboard navigation in menus, screen reader labels review." },
+
+  // ---------------------------------------------------------------- Desktop & distribution
+  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",
+    note: "Only the bare executable was built; bundling downloads WiX/NSIS. Code signing still to decide." },
+  { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (opencom://) for invites", note: "" },
+  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Release pipeline",
+    note: "CI builds for Windows/macOS/Linux, versioning, auto-update (signed)." },
+  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Operator guide",
+    note: "TLS reverse proxy, backups, upgrades, legal duties of server operators." },
+
+  // ---------------------------------------------------------------- Later milestones
+  { area: "Later milestones", status: "open", priority: "normal", title: "Voice and video (M4, LiveKit)", note: "" },
+  { area: "Later milestones", status: "open", priority: "normal", title: "End-to-end encryption for DMs and private channels (M5, MLS)", note: "" },
+  { area: "Later milestones", status: "open", priority: "low", title: "Mobile apps (M6)", note: "" },
+
+  // ---------------------------------------------------------------- Done (kept for reference)
+  { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",
+    note: "Accounts, guilds, channels, roles, channel overwrites, DMs, gateway, web + desktop client, EN/DE." },
+];
+
+const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];
+const LABEL = { open: "Open", progress: "In progress", done: "Done" };
+let status = "all";
+try { status = localStorage.getItem("opencom.op.status") || "all"; } catch (e) { /* storage unavailable */ }
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function renderStats() {
+  const count = (s) => ITEMS.filter((i) => i.status === s).length;
+  $("stats").innerHTML = [
+    [count("open"), "open"], [count("progress"), "in progress"], [count("done"), "done"],
+    [ITEMS.filter((i) => i.priority === "high" && i.status !== "done").length, "high priority left"],
+  ].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join("");
+}
+
+function renderControls() {
+  $("status").innerHTML = STATUS.map(([k, l]) =>
+    `<button type="button" data-k="${k}" aria-pressed="${k === status}">${l}</button>`).join("");
+  const areas = [...new Set(ITEMS.map((i) => i.area))];
+  $("area").innerHTML = `<option value="">All areas</option>` + areas.map((a) => `<option>${esc(a)}</option>`).join("");
+}
+
+function renderList() {
+  const q = $("q").value.trim().toLowerCase();
+  const area = $("area").value;
+  const shown = ITEMS.filter((i) =>
+    (status === "all" || i.status === status) &&
+    (!area || i.area === area) &&
+    (!q || (i.title + " " + i.note + " " + i.area).toLowerCase().includes(q)));
+  if (!shown.length) { $("list").innerHTML = `<p class="empty">Nothing matches.</p>`; return; }
+  const groups = new Map();
+  for (const i of shown) groups.set(i.area, [...(groups.get(i.area) || []), i]);
+  $("list").innerHTML = [...groups].map(([a, items]) => `
+    <section><h2>${esc(a)} · ${items.length}</h2>
+      ${items.map((i) => `
+        <article class="item">
+          <h3>${esc(i.title)}</h3>
+          <div class="tags">
+            ${i.priority === "high" ? `<span class="tag high">High</span>` : ""}
+            <span class="tag ${i.status}">${LABEL[i.status]}</span>
+          </div>
+          ${i.note ? `<p>${esc(i.note)}</p>` : ""}
+        </article>`).join("")}
+    </section>`).join("");
+}
+
+$("status").addEventListener("click", (e) => {
+  const k = e.target.closest("button")?.dataset.k;
+  if (!k) return;
+  status = k;
+  try { localStorage.setItem("opencom.op.status", k); } catch (err) { /* ignore */ }
+  renderControls(); renderList();
+});
+$("q").addEventListener("input", renderList);
+$("area").addEventListener("change", renderList);
+$("updated").textContent = `Last updated ${UPDATED}.`;
+renderStats(); renderControls(); renderList();
+</script>
+</body>
+</html>

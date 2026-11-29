@@ -1,0 +1,330 @@
+//! Federation between OpenCom servers (milestone M2).
+//!
+//! Model: every guild and DM lives on exactly one server. Users act on other
+//! servers with that server's own tokens, obtained by presenting a
+//! federation token issued by their home server (`/federation/session`).
+//! Servers talk to each other only through signed S2S requests.
+
+mod discovery;
+mod http;
+mod policy;
+pub mod s2s;
+pub mod tokens;
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{OriginalUri, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use opencom_proto::api::{limits, TokenResponse};
+use opencom_proto::federation::{
+    DmNotification, DmNotificationResponse, FederationSessionRequest, FederationTokenRequest,
+    FederationTokenResponse, RemoteDm,
+};
+use opencom_proto::gateway::ServerEvent;
+use opencom_proto::user_id::validate_server_name;
+use opencom_proto::{Snowflake, UserId};
+use sqlx::PgExecutor;
+use time::OffsetDateTime;
+
+pub use self::discovery::DiscoveryCache;
+pub use self::policy::{FederationConfig, FederationMode};
+use crate::api::auth::issue_tokens;
+use crate::auth::AuthUser;
+use crate::error::{validate_text, ApiError, ApiResult};
+use crate::events::Topic;
+use crate::state::{db_id, sf, AppState, UserRow};
+
+/// Runtime federation state shared by all requests.
+#[derive(Default)]
+pub struct Federation {
+    pub discovery: DiscoveryCache,
+}
+
+impl Federation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Federation routes, merged into the `/api/v0` router.
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/federation/token", post(issue_token))
+        .route("/federation/session", post(open_session))
+        .route("/s2s/dm", post(receive_dm_notification))
+        .route("/users/@me/remote-dms", get(my_remote_dms))
+}
+
+/// Records a one-time identifier. Returns false if it was already used.
+pub async fn consume_nonce(
+    db: impl PgExecutor<'_> + Copy,
+    nonce: &str,
+    expires_at: OffsetDateTime,
+) -> ApiResult<bool> {
+    sqlx::query("DELETE FROM federation_nonces WHERE expires_at < now()")
+        .execute(db)
+        .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO federation_nonces (nonce, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(nonce)
+    .bind(expires_at)
+    .execute(db)
+    .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+/// Creates or updates the local record of a user from another server.
+pub async fn upsert_remote_user(
+    state: &AppState,
+    handle: &UserId,
+    display_name: &str,
+) -> ApiResult<Snowflake> {
+    let display_name = validate_text(display_name, limits::DISPLAY_NAME_MAX, "display_name")
+        .unwrap_or_else(|_| handle.localpart().to_owned());
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (id, username, home_server, display_name)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT ON CONSTRAINT users_handle_unique
+         DO UPDATE SET display_name = EXCLUDED.display_name
+         RETURNING id",
+    )
+    .bind(db_id(state.ids.next()))
+    .bind(handle.localpart())
+    .bind(handle.server_name())
+    .bind(display_name)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(sf(id))
+}
+
+async fn local_user_row(state: &AppState, user_id: Snowflake) -> ApiResult<UserRow> {
+    let row: UserRow =
+        sqlx::query_as("SELECT id, username, home_server, display_name FROM users WHERE id = $1")
+            .bind(db_id(user_id))
+            .fetch_one(&state.db)
+            .await?;
+    if row.home_server.is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "remote_user",
+            "only users of this server can do this here",
+        ));
+    }
+    Ok(row)
+}
+
+/// `POST /federation/token`: a local user asks for a token to present to
+/// another server.
+async fn issue_token(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<FederationTokenRequest>,
+) -> ApiResult<Json<FederationTokenResponse>> {
+    state.rate_limit(&format!("fedtoken:{me}"), state.config.limits.federation)?;
+    let row = local_user_row(&state, me).await?;
+    let audience = req.audience.trim().to_ascii_lowercase();
+    validate_server_name(&audience)
+        .map_err(|_| ApiError::bad_request("invalid_audience", "invalid server name"))?;
+    if audience == state.config.server_name {
+        return Err(ApiError::bad_request(
+            "invalid_audience",
+            "use the normal login for this server",
+        ));
+    }
+    state.config.federation.check(&audience)?;
+    let handle = state.user_from_row(row.clone()).handle;
+    let token = tokens::issue(&state, &handle, &row.display_name, &audience)?;
+    Ok(Json(FederationTokenResponse {
+        token,
+        audience,
+        expires_in: tokens::TOKEN_TTL.as_secs(),
+    }))
+}
+
+/// `POST /federation/session`: a user of another server exchanges a
+/// federation token for this server's normal access and refresh tokens.
+async fn open_session(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    Json(req): Json<FederationSessionRequest>,
+) -> ApiResult<Json<TokenResponse>> {
+    // Verification may fetch the issuer's discovery document: limit first.
+    state.rate_limit(&format!("fedsession:{ip}"), state.config.limits.federation)?;
+    let verified = tokens::verify(&state, &req.token).await?;
+    let nonce = format!("tok:{}:{}", verified.issuer, verified.jti);
+    if !consume_nonce(&state.db, &nonce, verified.expires_at).await? {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_federation_token",
+            "token was already used",
+        ));
+    }
+    let user_id = upsert_remote_user(&state, &verified.handle, &verified.display_name).await?;
+    // Operators can suspend remote users on this server too.
+    if state.guard.is_suspended(user_id) {
+        return Err(crate::api::auth::account_suspended());
+    }
+    let mut tx = state.db.begin().await?;
+    let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
+    tx.commit().await?;
+    tracing::info!(handle = %verified.handle, "federated session opened");
+    Ok(Json(tokens))
+}
+
+/// `POST /s2s/dm` (signed): another server hosts a new DM with one of our
+/// users. Records the link and tells the user's clients.
+async fn receive_dm_notification(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<DmNotificationResponse>> {
+    // Per IP before verification (which can trigger discovery fetches), per
+    // verified origin server afterwards.
+    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
+    let origin = s2s::verify(&state, &method, uri.path(), &headers, &body).await?;
+    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
+    let note: DmNotification = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("invalid_body", "invalid notification"))?;
+    if note.from.server_name() != origin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_sender",
+            "sender does not belong to the origin server",
+        ));
+    }
+    if note.to.server_name() != state.config.server_name {
+        return Err(ApiError::not_found("user"));
+    }
+    let recipient: UserRow = sqlx::query_as(
+        "SELECT id, username, home_server, display_name FROM users
+         WHERE username = $1 AND home_server IS NULL",
+    )
+    .bind(note.to.localpart())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("user"))?;
+
+    let with_display_name = validate_text(
+        &note.from_display_name,
+        limits::DISPLAY_NAME_MAX,
+        "display_name",
+    )
+    .unwrap_or_else(|_| note.from.localpart().to_owned());
+    sqlx::query(
+        "INSERT INTO remote_dms (user_id, server, channel_id, with_handle, with_display_name)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, server, channel_id)
+         DO UPDATE SET with_display_name = EXCLUDED.with_display_name",
+    )
+    .bind(recipient.id)
+    .bind(&origin)
+    .bind(db_id(note.channel_id))
+    .bind(note.from.to_string())
+    .bind(&with_display_name)
+    .execute(&state.db)
+    .await?;
+
+    state.bus.publish(
+        Topic::User(sf(recipient.id)),
+        ServerEvent::RemoteDmCreate(RemoteDm {
+            server: origin,
+            channel_id: note.channel_id,
+            with: note.from,
+            with_display_name,
+        }),
+    );
+    Ok(Json(DmNotificationResponse {
+        display_name: recipient.display_name,
+    }))
+}
+
+/// DMs of `user_id` that are hosted on other servers.
+pub async fn list_remote_dms(state: &AppState, user_id: Snowflake) -> ApiResult<Vec<RemoteDm>> {
+    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT server, channel_id, with_handle, with_display_name FROM remote_dms
+         WHERE user_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(db_id(user_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, channel_id, with, with_display_name)| {
+            Some(RemoteDm {
+                server,
+                channel_id: sf(channel_id),
+                with: with.parse().ok()?,
+                with_display_name,
+            })
+        })
+        .collect())
+}
+
+async fn my_remote_dms(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Vec<RemoteDm>>> {
+    Ok(Json(list_remote_dms(&state, me).await?))
+}
+
+/// Prepares a DM from local user `me` to a user on another server.
+///
+/// Returns the local id of the remote user and, if no DM exists yet, the
+/// channel id to create. In that case the recipient's server has already
+/// been notified (and confirmed the recipient exists).
+pub async fn prepare_remote_dm(
+    state: &AppState,
+    me: Snowflake,
+    recipient: &UserId,
+) -> ApiResult<(Snowflake, Option<i64>)> {
+    let server = recipient.server_name();
+    state.config.federation.check(server)?;
+    let me_row = local_user_row(state, me).await?;
+
+    let existing: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")
+            .bind(recipient.localpart())
+            .bind(server)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(other) = existing {
+        let (a, b) = if db_id(me) < other {
+            (db_id(me), other)
+        } else {
+            (other, db_id(me))
+        };
+        let pair: Option<i64> =
+            sqlx::query_scalar("SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2")
+                .bind(a)
+                .bind(b)
+                .fetch_optional(&state.db)
+                .await?;
+        if pair.is_some() {
+            return Ok((sf(other), None));
+        }
+    }
+
+    let channel_id = state.ids.next();
+    let my_handle = state.user_from_row(me_row.clone()).handle;
+    let response: DmNotificationResponse = s2s::post(
+        state,
+        server,
+        "/s2s/dm",
+        &DmNotification {
+            channel_id,
+            from: my_handle,
+            from_display_name: me_row.display_name,
+            to: recipient.clone(),
+        },
+    )
+    .await?;
+    let other = upsert_remote_user(state, recipient, &response.display_name).await?;
+    Ok((other, Some(db_id(channel_id))))
+}

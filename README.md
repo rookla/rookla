@@ -4,7 +4,7 @@ A federated, open-source chat platform with Discord-style communities.
 Run your own server, keep your data, and still talk to everyone on the
 network.
 
-> **Status:** early development (milestone M1: single-server chat).
+> **Status:** early development (milestone M2: federation).
 
 ## Why
 
@@ -12,7 +12,8 @@ Large centralized platforms are single points of control. OpenCom combines
 the familiar guild/channel model of Discord with federation in the spirit of
 Matrix, but with a deliberately simpler model: **every guild lives on one
 server**, users from other servers join it with signed federation tokens.
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
+[docs/open-points.html](docs/open-points.html).
 
 ## Repository layout
 
@@ -71,8 +72,12 @@ Server configuration uses environment variables:
 | `OPENCOM_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `OPENCOM_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `OPENCOM_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS` |
+| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION` |
 | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
+| `OPENCOM_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
+| `OPENCOM_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
+| `OPENCOM_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
+| `OPENCOM_FEDERATION_INSECURE_HTTP` | `false`  | Dev only: plain HTTP, private IPs |
 
 Two federated servers plus Postgres and NATS:
 

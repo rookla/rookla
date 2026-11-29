@@ -2,8 +2,9 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GuildDetail, Invite } from "../../api/types";
-import { useChat } from "../../store/chat";
-import { useApi } from "../../store/session";
+import { formatInvite, parseInvite } from "../../api/invites";
+import { keyOf, serverOf, useChat, type GuildEntry } from "../../store/chat";
+import { useApiFor, useSession } from "../../store/session";
 import { errorText, Modal } from "../common";
 
 /** Shared submit handling for small modal forms. */
@@ -25,22 +26,29 @@ function useSubmit() {
   return { busy, error, run };
 }
 
-function openGuild(guild: GuildDetail) {
+function openGuild(guild: GuildDetail, server: string) {
   const chat = useChat.getState();
-  chat.upsertGuild(guild);
-  chat.select(guild.id);
+  chat.upsertGuild(guild, server);
+  chat.select(keyOf(server, guild.id));
+}
+
+/** The home server's client (where the user's account lives). */
+function useHomeApi() {
+  const api = useSession((s) => s.api);
+  if (!api) throw new Error("not logged in");
+  return api;
 }
 
 export function CreateGuildModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useHomeApi();
   const [name, setName] = useState("");
   const { busy, error, run } = useSubmit();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      openGuild(await api.createGuild(name.trim()));
+      openGuild(await api.createGuild(name.trim()), api.serverName);
       onClose();
     });
   };
@@ -72,28 +80,28 @@ export function CreateGuildModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Accepts a bare code or a pasted link ending in the code. */
-export function extractInviteCode(input: string): string {
-  const trimmed = input.trim();
-  return trimmed.split("/").filter(Boolean).pop() ?? trimmed;
-}
-
 export function JoinGuildModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const home = useHomeApi();
+  const connectRemote = useSession((s) => s.connectRemote);
   const [code, setCode] = useState("");
-  const [preview, setPreview] = useState<Invite | null>(null);
+  const [preview, setPreview] = useState<{ invite: Invite; server: string } | null>(null);
+  const [invalid, setInvalid] = useState(false);
   const { busy, error, run } = useSubmit();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const c = extractInviteCode(code);
+    const ref = parseInvite(code, home.serverName);
+    setInvalid(!ref);
+    if (!ref) return;
     void run(async () => {
-      if (!preview || preview.code !== c) {
-        setPreview(await api.previewInvite(c));
+      // Invites to other servers: open a federated session there first.
+      const api = ref.server === home.serverName ? home : await connectRemote(ref.server);
+      if (!preview || preview.invite.code !== ref.code || preview.server !== ref.server) {
+        setPreview({ invite: await api.previewInvite(ref.code), server: ref.server });
         return;
       }
-      openGuild(await api.acceptInvite(c));
+      openGuild(await api.acceptInvite(ref.code), ref.server);
       onClose();
     });
   };
@@ -115,9 +123,13 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
         </label>
         {preview && (
           <p className="invite-preview">
-            {t("modal.joinGuild.preview", { name: preview.guild_name, count: preview.member_count })}
+            {t("modal.joinGuild.preview", { name: preview.invite.guild_name, count: preview.invite.member_count })}
+            {preview.server !== home.serverName && (
+              <span className="muted small"> · {t("modal.joinGuild.remote", { server: preview.server })}</span>
+            )}
           </p>
         )}
+        {invalid && <p className="error">{t("modal.joinGuild.invalid")}</p>}
         {error && <p className="error">{error}</p>}
         <div className="actions">
           <button type="button" className="secondary" onClick={onClose}>
@@ -132,9 +144,9 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function InviteModal({ guild, onClose }: { guild: GuildDetail; onClose: () => void }) {
+export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [invite, setInvite] = useState<Invite | null>(null);
   const [copied, setCopied] = useState(false);
   const { busy, error, run } = useSubmit();
@@ -144,9 +156,10 @@ export function InviteModal({ guild, onClose }: { guild: GuildDetail; onClose: (
       setInvite(await api.createInvite(guild.id, 7 * 24 * 60 * 60));
     });
 
+  const reference = invite ? formatInvite(invite.code, guild.server) : "";
   const copy = async () => {
     if (!invite) return;
-    await navigator.clipboard.writeText(invite.code);
+    await navigator.clipboard.writeText(reference);
     setCopied(true);
   };
 
@@ -157,7 +170,7 @@ export function InviteModal({ guild, onClose }: { guild: GuildDetail; onClose: (
           <>
             <p className="muted">{t("modal.invite.hint")}</p>
             <div className="invite-code">
-              <code>{invite.code}</code>
+              <code>{reference}</code>
               <button type="button" onClick={() => void copy()}>
                 {copied ? t("common.copied") : t("common.copy")}
               </button>
@@ -176,7 +189,9 @@ export function InviteModal({ guild, onClose }: { guild: GuildDetail; onClose: (
 
 export function CreateChannelModal({ guildId, onClose }: { guildId: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const server = serverOf(guildId);
+  const api = useApiFor(server);
+  const rawGuildId = useChat((s) => s.guilds[guildId]?.id ?? "");
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
   const { busy, error, run } = useSubmit();
@@ -184,9 +199,9 @@ export function CreateChannelModal({ guildId, onClose }: { guildId: string; onCl
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      const channel = await api.createChannel(guildId, name, topic);
-      useChat.getState().apply({ t: "CHANNEL_CREATE", d: channel });
-      useChat.getState().select(guildId, channel.id);
+      const channel = await api.createChannel(rawGuildId, name, topic);
+      useChat.getState().apply({ t: "CHANNEL_CREATE", d: channel }, server);
+      useChat.getState().select(guildId, keyOf(server, channel.id));
       onClose();
     });
   };
@@ -224,10 +239,11 @@ export function CreateChannelModal({ guildId, onClose }: { guildId: string; onCl
 
 export function NewDmModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useHomeApi();
+  const connectRemote = useSession((s) => s.connectRemote);
   const [recipient, setRecipient] = useState("");
   const { busy, error, run } = useSubmit();
-  const server = new URL(api.apiBaseUrl).host;
+  const server = api.serverName;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -236,9 +252,17 @@ export function NewDmModal({ onClose }: { onClose: () => void }) {
     if (!handle.startsWith("@")) handle = `@${handle}`;
     if (!handle.includes(":")) handle = `${handle}:${server}`;
     void run(async () => {
+      // Reuse a DM with this person that is hosted on their server.
+      const hosted = useChat.getState().remoteDms.find((d) => d.with === handle);
+      if (hosted) {
+        await connectRemote(hosted.server);
+        useChat.getState().select("@me", keyOf(hosted.server, hosted.channel_id));
+        onClose();
+        return;
+      }
       const channel = await api.openDm(handle);
-      useChat.getState().upsertDm(channel);
-      useChat.getState().select("@me", channel.id);
+      useChat.getState().upsertDm(channel, server);
+      useChat.getState().select("@me", keyOf(server, channel.id));
       onClose();
     });
   };

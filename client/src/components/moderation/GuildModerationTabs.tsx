@@ -13,14 +13,14 @@ import {
   type Report,
   type ReportStatus,
 } from "../../api/moderation";
-import type { GuildDetail } from "../../api/types";
+import type { GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useApi } from "../../store/session";
 import { Avatar } from "../common";
 import { useAction } from "../useAction";
 import { ReportList } from "./ReportList";
 
-export function ReportsTab({ guild }: { guild: GuildDetail }) {
+export function ReportsTab({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApi();
   const [status, setStatus] = useState<ReportStatus>("open");
@@ -60,7 +60,7 @@ export function ReportsTab({ guild }: { guild: GuildDetail }) {
   );
 }
 
-export function BansTab({ guild }: { guild: GuildDetail }) {
+export function BansTab({ guild }: { guild: GuildEntry }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const [bans, setBans] = useState<Ban[] | null>(null);
@@ -110,10 +110,10 @@ export function BansTab({ guild }: { guild: GuildDetail }) {
   );
 }
 
-export function AuditLogTab({ guild }: { guild: GuildDetail }) {
+export function AuditLogTab({ guild }: { guild: GuildEntry }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
-  const members = useGuildMembers(guild.id) ?? [];
+  const members = useGuildMembers(guild.key) ?? [];
   const [entries, setEntries] = useState<AuditLogEntry[] | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const { error, busy, run } = useAction();

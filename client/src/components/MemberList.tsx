@@ -2,9 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type User } from "../api/types";
-
 import { useChat } from "../store/chat";
-import { useGuildMembers } from "../store/hooks";
+import { useGuildMembers, useMyIdAt } from "../store/hooks";
 import { Avatar } from "./common";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 
@@ -12,14 +11,15 @@ export function MemberList({ guildId }: { guildId: string }) {
   const { t } = useTranslation();
   const members = useGuildMembers(guildId);
   const guild = useChat((s) => s.guilds[guildId]);
-  const me = useChat((s) => s.me);
+  // My id differs per server, so compare against my id at this guild's server.
+  const myId = useMyIdAt(guildId);
   const [target, setTarget] = useState<User | null>(null);
 
   if (!guild) return null;
   const canKick = hasPermission(guild.my_permissions, Permission.KICK_MEMBERS);
   const canBan = hasPermission(guild.my_permissions, Permission.BAN_MEMBERS);
   // The server enforces the role hierarchy; here we only hide hopeless cases.
-  const moderatable = (user: User) => (canKick || canBan) && user.id !== me?.id && user.id !== guild.owner_id;
+  const moderatable = (user: User) => (canKick || canBan) && user.id !== myId && user.id !== guild.owner_id;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name;
 

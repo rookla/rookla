@@ -1,6 +1,37 @@
 import { create } from "zustand";
 
-import type { Channel, GuildDetail, Id, Member, Message, ServerEvent, User } from "../api/types";
+import type {
+  Channel,
+  GuildDetail,
+  Id,
+  Member,
+  Message,
+  RemoteDm,
+  ServerEvent,
+  User,
+} from "../api/types";
+
+/**
+ * Ids are only unique per server, so the store keys everything by
+ * `server|id`. Entries keep their raw `id` for API calls and carry
+ * `server` and `key` for store lookups.
+ */
+export type Key = string;
+
+export function keyOf(server: string, id: Id): Key {
+  return `${server}|${id}`;
+}
+
+export function serverOf(key: Key): string {
+  return key.slice(0, key.lastIndexOf("|"));
+}
+
+export type ChannelEntry = Channel & { server: string; key: Key };
+export type GuildEntry = Omit<GuildDetail, "channels"> & {
+  server: string;
+  key: Key;
+  channels: ChannelEntry[];
+};
 
 /** Message history of one channel, oldest first. */
 export interface ChannelMessages {
@@ -10,34 +41,49 @@ export interface ChannelMessages {
   loading: boolean;
 }
 
-/** "@me" selects the direct-message view. */
-export type Selection = { guildId: Id | "@me"; channelId: Id | null };
+/** `"@me"` selects the direct-message view. Both fields hold keys. */
+export type Selection = { guildId: Key | "@me"; channelId: Key | null };
 
 interface ChatState {
+  /** Server of the account the user logged in with. */
+  homeServer: string | null;
+  /** The user's home account. */
   me: User | null;
-  guilds: Record<Id, GuildDetail>;
-  guildOrder: Id[];
-  dms: Record<Id, Channel>;
-  members: Record<Id, Member[]>;
-  messages: Record<Id, ChannelMessages>;
+  /** The user's record at each connected server (ids differ per server). */
+  meByServer: Record<string, User>;
+  guilds: Record<Key, GuildEntry>;
+  guildOrder: Key[];
+  dms: Record<Key, ChannelEntry>;
+  /** DMs hosted on other servers, as announced by the home server. */
+  remoteDms: RemoteDm[];
+  members: Record<Key, Member[]>;
+  messages: Record<Key, ChannelMessages>;
   selection: Selection;
 
   reset: () => void;
-  apply: (event: ServerEvent) => void;
-  select: (guildId: Id | "@me", channelId?: Id | null) => void;
-  upsertGuild: (guild: GuildDetail) => void;
-  upsertDm: (channel: Channel) => void;
-  setMembers: (guildId: Id, members: Member[]) => void;
-  upsertMessage: (message: Message) => void;
-  prependHistory: (channelId: Id, older: Message[], hasMore: boolean) => void;
-  setLoading: (channelId: Id, loading: boolean) => void;
+  setHomeServer: (server: string) => void;
+  /** Applies a gateway event from `server` (default: home server). */
+  apply: (event: ServerEvent, server?: string) => void;
+  /** Selects a guild (or "@me") and optionally a channel, by key. */
+  select: (guildKey: Key | "@me", channelKey?: Key | null) => void;
+  upsertGuild: (guild: GuildDetail | GuildEntry, server?: string) => void;
+  upsertDm: (channel: Channel, server?: string) => void;
+  setMembers: (guildKey: Key, members: Member[]) => void;
+  upsertMessage: (message: Message, server?: string) => void;
+  prependHistory: (channelKey: Key, older: Message[], hasMore: boolean) => void;
+  setLoading: (channelKey: Key, loading: boolean) => void;
+  /** Forgets everything that came from `server`. */
+  dropServer: (server: string) => void;
 }
 
 const initial = {
+  homeServer: null,
   me: null,
+  meByServer: {},
   guilds: {},
   guildOrder: [],
   dms: {},
+  remoteDms: [],
   members: {},
   messages: {},
   selection: { guildId: "@me", channelId: null } as Selection,
@@ -61,172 +107,248 @@ export function insertMessage(items: Message[], message: Message): Message[] {
   return [...items, message].sort((a, b) => compareIds(a.id, b.id));
 }
 
-function firstChannel(guild: GuildDetail | undefined): Id | null {
-  return guild?.channels.slice().sort(byPosition)[0]?.id ?? null;
+export function channelEntry(channel: Channel, server: string): ChannelEntry {
+  return { ...channel, server, key: keyOf(server, channel.id) };
 }
 
-export const useChat = create<ChatState>((set, get) => ({
-  ...initial,
+export function guildEntry(guild: GuildDetail | GuildEntry, server: string): GuildEntry {
+  return {
+    ...guild,
+    server,
+    key: keyOf(server, guild.id),
+    channels: guild.channels.map((c) => channelEntry(c, server)).sort(byPosition),
+  };
+}
 
-  reset: () => set(initial),
+function firstChannel(guild: GuildEntry | undefined): Key | null {
+  return guild?.channels[0]?.key ?? null;
+}
 
-  select: (guildId, channelId) => {
-    const target =
-      channelId !== undefined
-        ? channelId
-        : guildId === "@me"
-          ? null
-          : firstChannel(get().guilds[guildId]);
-    set({ selection: { guildId, channelId: target } });
-  },
+/** Drops all keys belonging to `server` from a record. */
+function without<T>(record: Record<Key, T>, server: string): Record<Key, T> {
+  return Object.fromEntries(Object.entries(record).filter(([k]) => serverOf(k) !== server));
+}
 
-  upsertGuild: (guild) =>
-    set((s) => ({
-      guilds: { ...s.guilds, [guild.id]: { ...guild, channels: [...guild.channels].sort(byPosition) } },
-      guildOrder: s.guildOrder.includes(guild.id) ? s.guildOrder : [...s.guildOrder, guild.id],
-    })),
+/** The server that hosts what is currently selected. */
+export function selectedServer(s: Pick<ChatState, "selection" | "homeServer">): string | null {
+  const { guildId, channelId } = s.selection;
+  if (guildId !== "@me") return serverOf(guildId);
+  if (channelId) return serverOf(channelId);
+  return s.homeServer;
+}
 
-  upsertDm: (channel) => set((s) => ({ dms: { ...s.dms, [channel.id]: channel } })),
+export const useChat = create<ChatState>((set, get) => {
+  const home = (server?: string) => server ?? get().homeServer ?? "";
 
-  setMembers: (guildId, members) => set((s) => ({ members: { ...s.members, [guildId]: members } })),
+  return {
+    ...initial,
 
-  upsertMessage: (message) =>
-    set((s) => {
-      const current = s.messages[message.channel_id];
-      // Ignore live messages for channels never opened; they load on open.
-      if (!current) return s;
-      return {
+    reset: () => set(initial),
+
+    setHomeServer: (server) => set({ homeServer: server }),
+
+    select: (guildKey, channelKey) => {
+      const target =
+        channelKey !== undefined
+          ? channelKey
+          : guildKey === "@me"
+            ? null
+            : firstChannel(get().guilds[guildKey]);
+      set({ selection: { guildId: guildKey, channelId: target } });
+    },
+
+    upsertGuild: (guild, server) =>
+      set((s) => {
+        const entry = guildEntry(guild, server ?? ("server" in guild ? guild.server : home()));
+        return {
+          guilds: { ...s.guilds, [entry.key]: entry },
+          guildOrder: s.guildOrder.includes(entry.key) ? s.guildOrder : [...s.guildOrder, entry.key],
+        };
+      }),
+
+    upsertDm: (channel, server) =>
+      set((s) => {
+        const entry = channelEntry(channel, home(server));
+        return { dms: { ...s.dms, [entry.key]: entry } };
+      }),
+
+    setMembers: (guildKey, members) => set((s) => ({ members: { ...s.members, [guildKey]: members } })),
+
+    upsertMessage: (message, server) =>
+      set((s) => {
+        const key = keyOf(home(server), message.channel_id);
+        const current = s.messages[key];
+        // Ignore live messages for channels never opened; they load on open.
+        if (!current) return s;
+        return {
+          messages: { ...s.messages, [key]: { ...current, items: insertMessage(current.items, message) } },
+        };
+      }),
+
+    prependHistory: (channelKey, older, hasMore) =>
+      set((s) => {
+        const current = s.messages[channelKey]?.items ?? [];
+        const merged = older.reduce(insertMessage, current);
+        return {
+          messages: { ...s.messages, [channelKey]: { items: merged, hasMore, loading: false } },
+        };
+      }),
+
+    setLoading: (channelKey, loading) =>
+      set((s) => ({
         messages: {
           ...s.messages,
-          [message.channel_id]: { ...current, items: insertMessage(current.items, message) },
+          [channelKey]: { items: [], hasMore: true, ...s.messages[channelKey], loading },
         },
-      };
-    }),
+      })),
 
-  prependHistory: (channelId, older, hasMore) =>
-    set((s) => {
-      const current = s.messages[channelId]?.items ?? [];
-      const merged = older.reduce(insertMessage, current);
-      return {
-        messages: { ...s.messages, [channelId]: { items: merged, hasMore, loading: false } },
-      };
-    }),
+    dropServer: (server) =>
+      set((s) => {
+        const { [server]: _gone, ...meByServer } = s.meByServer;
+        void _gone;
+        const selection =
+          selectedServer(s) === server && server !== s.homeServer
+            ? ({ guildId: "@me", channelId: null } as Selection)
+            : s.selection;
+        return {
+          meByServer,
+          guilds: without(s.guilds, server),
+          guildOrder: s.guildOrder.filter((k) => serverOf(k) !== server),
+          dms: without(s.dms, server),
+          members: without(s.members, server),
+          messages: without(s.messages, server),
+          selection,
+        };
+      }),
 
-  setLoading: (channelId, loading) =>
-    set((s) => ({
-      messages: {
-        ...s.messages,
-        [channelId]: { items: [], hasMore: true, ...s.messages[channelId], loading },
-      },
-    })),
-
-  apply: (event) => {
-    const s = get();
-    switch (event.t) {
-      case "READY": {
-        const guilds: Record<Id, GuildDetail> = {};
-        for (const g of event.d.guilds) guilds[g.id] = { ...g, channels: [...g.channels].sort(byPosition) };
-        const dms: Record<Id, Channel> = {};
-        for (const c of event.d.dm_channels) dms[c.id] = c;
-        // Keep the selection if it still exists after a reconnect.
-        const sel = s.selection;
-        const selectionValid =
-          sel.guildId === "@me"
-            ? sel.channelId === null || sel.channelId in dms
-            : sel.guildId in guilds;
-        set({
-          me: event.d.user,
-          guilds,
-          guildOrder: event.d.guilds.map((g) => g.id),
-          dms,
-          // Drop cached history: events may have been missed while offline.
-          messages: {},
-          selection: selectionValid ? sel : { guildId: "@me", channelId: null },
-        });
-        return;
-      }
-      case "GUILD_CREATE":
-        s.upsertGuild(event.d);
-        return;
-      case "GUILD_UPDATE": {
-        const g = s.guilds[event.d.id];
-        if (g) s.upsertGuild({ ...g, ...event.d });
-        return;
-      }
-      case "GUILD_DELETE": {
-        const { [event.d.id]: _removed, ...rest } = s.guilds;
-        void _removed;
-        set({
-          guilds: rest,
-          guildOrder: s.guildOrder.filter((id) => id !== event.d.id),
-          selection:
-            s.selection.guildId === event.d.id ? { guildId: "@me", channelId: null } : s.selection,
-        });
-        return;
-      }
-      case "CHANNEL_CREATE":
-      case "CHANNEL_UPDATE": {
-        const c = event.d;
-        if (c.kind === "dm") {
-          s.upsertDm(c);
+    apply: (event, serverArg) => {
+      const server = home(serverArg);
+      const s = get();
+      const gk = (id: Id) => keyOf(server, id);
+      switch (event.t) {
+        case "READY": {
+          const guilds = { ...without(s.guilds, server) };
+          for (const g of event.d.guilds) {
+            const entry = guildEntry(g, server);
+            guilds[entry.key] = entry;
+          }
+          const dms = { ...without(s.dms, server) };
+          for (const c of event.d.dm_channels) {
+            const entry = channelEntry(c, server);
+            dms[entry.key] = entry;
+          }
+          // Keep the selection if it still exists after a reconnect.
+          const sel = s.selection;
+          const selectionValid =
+            sel.guildId === "@me"
+              ? sel.channelId === null || sel.channelId in dms
+              : sel.guildId in guilds;
+          const isHome = server === s.homeServer;
+          set({
+            ...(isHome ? { me: event.d.user, remoteDms: event.d.remote_dms ?? [] } : {}),
+            meByServer: { ...s.meByServer, [server]: event.d.user },
+            guilds,
+            guildOrder: [
+              ...s.guildOrder.filter((k) => serverOf(k) !== server),
+              ...event.d.guilds.map((g) => gk(g.id)),
+            ],
+            dms,
+            // Drop cached history: events may have been missed while offline.
+            messages: without(s.messages, server),
+            selection: selectionValid ? sel : { guildId: "@me", channelId: null },
+          });
           return;
         }
-        const g = c.guild_id ? s.guilds[c.guild_id] : undefined;
-        if (!g) return;
-        const channels = [...g.channels.filter((x) => x.id !== c.id), c];
-        s.upsertGuild({ ...g, channels });
-        return;
-      }
-      case "CHANNEL_DELETE": {
-        const g = event.d.guild_id ? s.guilds[event.d.guild_id] : undefined;
-        if (!g) return;
-        s.upsertGuild({ ...g, channels: g.channels.filter((c) => c.id !== event.d.id) });
-        if (s.selection.channelId === event.d.id) s.select(g.id);
-        return;
-      }
-      case "ROLE_CREATE":
-      case "ROLE_UPDATE":
-      case "ROLE_DELETE": {
-        const g = s.guilds[event.d.guild_id];
-        if (!g) return;
-        const roles = g.roles.filter((r) => r.id !== event.d.id);
-        if (event.t !== "ROLE_DELETE") roles.push(event.d);
-        s.upsertGuild({ ...g, roles: roles.sort((a, b) => a.position - b.position) });
-        return;
-      }
-      case "MEMBER_ADD":
-      case "MEMBER_UPDATE": {
-        const list = s.members[event.d.guild_id];
-        if (!list) return;
-        const m = event.d.member;
-        s.setMembers(event.d.guild_id, [...list.filter((x) => x.user.id !== m.user.id), m]);
-        return;
-      }
-      case "MEMBER_REMOVE": {
-        const list = s.members[event.d.guild_id];
-        if (list) s.setMembers(event.d.guild_id, list.filter((x) => x.user.id !== event.d.user_id));
-        return;
-      }
-      case "MESSAGE_CREATE":
-      case "MESSAGE_UPDATE":
-        s.upsertMessage(event.d);
-        return;
-      case "MESSAGE_DELETE": {
-        const current = s.messages[event.d.channel_id];
-        if (!current) return;
-        set({
-          messages: {
-            ...s.messages,
-            [event.d.channel_id]: {
-              ...current,
-              items: current.items.filter((m) => m.id !== event.d.id),
+        case "REMOTE_DM_CREATE": {
+          const exists = s.remoteDms.some(
+            (d) => d.server === event.d.server && d.channel_id === event.d.channel_id,
+          );
+          if (!exists) set({ remoteDms: [event.d, ...s.remoteDms] });
+          return;
+        }
+        case "GUILD_CREATE":
+          s.upsertGuild(event.d, server);
+          return;
+        case "GUILD_UPDATE": {
+          const g = s.guilds[gk(event.d.id)];
+          if (g) s.upsertGuild({ ...g, ...event.d }, server);
+          return;
+        }
+        case "GUILD_DELETE": {
+          const key = gk(event.d.id);
+          const { [key]: _removed, ...rest } = s.guilds;
+          void _removed;
+          set({
+            guilds: rest,
+            guildOrder: s.guildOrder.filter((k) => k !== key),
+            selection: s.selection.guildId === key ? { guildId: "@me", channelId: null } : s.selection,
+          });
+          return;
+        }
+        case "CHANNEL_CREATE":
+        case "CHANNEL_UPDATE": {
+          const c = event.d;
+          if (c.kind === "dm") {
+            s.upsertDm(c, server);
+            return;
+          }
+          const g = c.guild_id ? s.guilds[gk(c.guild_id)] : undefined;
+          if (!g) return;
+          const channels = [...g.channels.filter((x) => x.id !== c.id), channelEntry(c, server)];
+          s.upsertGuild({ ...g, channels }, server);
+          return;
+        }
+        case "CHANNEL_DELETE": {
+          const g = event.d.guild_id ? s.guilds[gk(event.d.guild_id)] : undefined;
+          if (!g) return;
+          s.upsertGuild({ ...g, channels: g.channels.filter((c) => c.id !== event.d.id) }, server);
+          if (s.selection.channelId === gk(event.d.id)) get().select(g.key);
+          return;
+        }
+        case "ROLE_CREATE":
+        case "ROLE_UPDATE":
+        case "ROLE_DELETE": {
+          const g = s.guilds[gk(event.d.guild_id)];
+          if (!g) return;
+          const roles = g.roles.filter((r) => r.id !== event.d.id);
+          if (event.t !== "ROLE_DELETE") roles.push(event.d);
+          s.upsertGuild({ ...g, roles: roles.sort((a, b) => a.position - b.position) }, server);
+          return;
+        }
+        case "MEMBER_ADD":
+        case "MEMBER_UPDATE": {
+          const key = gk(event.d.guild_id);
+          const list = s.members[key];
+          if (!list) return;
+          const m = event.d.member;
+          s.setMembers(key, [...list.filter((x) => x.user.id !== m.user.id), m]);
+          return;
+        }
+        case "MEMBER_REMOVE": {
+          const key = gk(event.d.guild_id);
+          const list = s.members[key];
+          if (list) s.setMembers(key, list.filter((x) => x.user.id !== event.d.user_id));
+          return;
+        }
+        case "MESSAGE_CREATE":
+        case "MESSAGE_UPDATE":
+          s.upsertMessage(event.d, server);
+          return;
+        case "MESSAGE_DELETE": {
+          const key = gk(event.d.channel_id);
+          const current = s.messages[key];
+          if (!current) return;
+          set({
+            messages: {
+              ...s.messages,
+              [key]: { ...current, items: current.items.filter((m) => m.id !== event.d.id) },
             },
-          },
-        });
-        return;
+          });
+          return;
+        }
+        case "HEARTBEAT_ACK":
+          return;
       }
-      case "HEARTBEAT_ACK":
-        return;
-    }
-  },
-}));
+    },
+  };
+});

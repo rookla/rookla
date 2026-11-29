@@ -223,7 +223,7 @@ pub async fn logout(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn issue_tokens(
+pub(crate) async fn issue_tokens(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     user_id: Snowflake,

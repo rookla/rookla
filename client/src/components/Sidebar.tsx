@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type Channel, type GuildDetail, type User } from "../api/types";
-import { useChat } from "../store/chat";
-import { useApi, useSession } from "../store/session";
+import { hasPermission, Permission, type Channel, type User } from "../api/types";
+import { keyOf, useChat, type GuildEntry } from "../store/chat";
+import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { LanguageSwitcher } from "./LanguageSwitcher";
@@ -14,22 +14,24 @@ import { AccountModal } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
 
-/** The other participant(s) of a DM, as seen by `me`. */
+/** The other participant(s) of a DM, as seen by `me` (compared by handle,
+ * because user ids differ between servers). */
 export function dmTitle(channel: Channel, me: User | null): string {
-  const others = (channel.recipients ?? []).filter((u) => u.id !== me?.id);
+  const others = (channel.recipients ?? []).filter((u) => u.handle !== me?.handle);
   return others.map((u) => u.display_name).join(", ") || "—";
 }
 
-function GuildChannels({ guild }: { guild: GuildDetail }) {
+function GuildChannels({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
-  const api = useApi();
-  const me = useChat((s) => s.me);
+  const api = useApiFor(guild.server);
+  const myId = useChat((s) => s.meByServer[guild.server]?.id);
+  const homeServer = useChat((s) => s.homeServer);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
   const [modal, setModal] = useState<"channel" | "invite" | "settings" | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const isOwner = me?.id === guild.owner_id;
+  const isOwner = myId === guild.owner_id;
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_CHANNELS);
   const canInvite = hasPermission(guild.my_permissions, Permission.CREATE_INVITE);
   const canSettings =
@@ -54,7 +56,7 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
     try {
       if (isOwner) await api.deleteGuild(guild.id);
       else await api.leaveGuild(guild.id);
-      useChat.getState().apply({ t: "GUILD_DELETE", d: { id: guild.id } });
+      useChat.getState().apply({ t: "GUILD_DELETE", d: { id: guild.id } }, guild.server);
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
     }
@@ -64,7 +66,10 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
     <>
       <header className="sidebar-header">
         <button type="button" className="guild-name" onClick={() => setMenuOpen(!menuOpen)} aria-expanded={menuOpen}>
-          <span>{guild.name}</span>
+          <span className="guild-title">
+            <span>{guild.name}</span>
+            {guild.server !== homeServer && <span className="muted small">{guild.server}</span>}
+          </span>
           <span aria-hidden="true">▾</span>
         </button>
         {menuOpen && (
@@ -107,11 +112,11 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
         </div>
         <ul className="channel-list">
           {guild.channels.map((c) => (
-            <li key={c.id} className="channel-item">
+            <li key={c.key} className="channel-item">
               <button
                 type="button"
-                className={c.id === selected ? "active" : ""}
-                onClick={() => select(guild.id, c.id)}
+                className={c.key === selected ? "active" : ""}
+                onClick={() => select(guild.key, c.key)}
               >
                 <span className="hash" aria-hidden="true">
                   #
@@ -122,7 +127,7 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
                 <button
                   type="button"
                   className="icon-button channel-gear"
-                  onClick={() => setChannelSettings(c.id)}
+                  onClick={() => setChannelSettings(c.key)}
                   aria-label={t("settings.channel.open", { name: c.name })}
                   title={t("settings.channel.open", { name: c.name })}
                 >
@@ -133,11 +138,11 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
           ))}
         </ul>
       </div>
-      {modal === "channel" && <CreateChannelModal guildId={guild.id} onClose={() => setModal(null)} />}
+      {modal === "channel" && <CreateChannelModal guildId={guild.key} onClose={() => setModal(null)} />}
       {modal === "invite" && <InviteModal guild={guild} onClose={() => setModal(null)} />}
-      {modal === "settings" && <GuildSettings guildId={guild.id} onClose={() => setModal(null)} />}
+      {modal === "settings" && <GuildSettings guildId={guild.key} onClose={() => setModal(null)} />}
       {channelSettings && (
-        <ChannelSettings guildId={guild.id} channelId={channelSettings} onClose={() => setChannelSettings(null)} />
+        <ChannelSettings guildId={guild.key} channelId={channelSettings} onClose={() => setChannelSettings(null)} />
       )}
     </>
   );
@@ -149,8 +154,20 @@ function DirectMessages() {
   const me = useChat((s) => s.me);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
+  const remoteDms = useChat((s) => s.remoteDms);
+  const connectRemote = useSession((s) => s.connectRemote);
   const [open, setOpen] = useState(false);
   const list = Object.values(dms).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1));
+  const pending = remoteDms.filter((d) => !(keyOf(d.server, d.channel_id) in dms));
+
+  async function openPending(server: string, channelId: string) {
+    try {
+      await connectRemote(server);
+      select("@me", keyOf(server, channelId));
+    } catch (err) {
+      await alertDialog(t("common.error"), errorText(t, err));
+    }
+  }
 
   return (
     <>
@@ -161,16 +178,16 @@ function DirectMessages() {
         <button type="button" className="secondary full" onClick={() => setOpen(true)}>
           {t("sidebar.newDm")}
         </button>
-        {list.length === 0 && <p className="muted small">{t("sidebar.noDms")}</p>}
+        {list.length === 0 && pending.length === 0 && <p className="muted small">{t("sidebar.noDms")}</p>}
         <ul className="channel-list">
           {list.map((c) => {
             const title = dmTitle(c, me);
             return (
-              <li key={c.id}>
+              <li key={c.key}>
                 <button
                   type="button"
-                  className={c.id === selected ? "active" : ""}
-                  onClick={() => select("@me", c.id)}
+                  className={c.key === selected ? "active" : ""}
+                  onClick={() => select("@me", c.key)}
                 >
                   <Avatar name={title} size={24} />
                   {title}
@@ -178,6 +195,19 @@ function DirectMessages() {
               </li>
             );
           })}
+          {pending.map((d) => (
+            <li key={keyOf(d.server, d.channel_id)}>
+              <button
+                type="button"
+                title={t("sidebar.remoteDm", { server: d.server })}
+                onClick={() => void openPending(d.server, d.channel_id)}
+              >
+                <Avatar name={d.with_display_name} size={24} />
+                {d.with_display_name}
+                <span className="muted small">{t("common.loading")}</span>
+              </button>
+            </li>
+          ))}
         </ul>
       </div>
       {open && <NewDmModal onClose={() => setOpen(false)} />}

@@ -7,6 +7,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod federation;
 pub mod gateway;
 pub mod guard;
 pub mod ids;
@@ -64,5 +65,6 @@ pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<App
         bus: EventBus::new(),
         guard: guard::Guard::new(),
         limiter: Box::new(ratelimit::MemoryLimiter::default()),
+        federation: federation::Federation::new(),
     }))
 }

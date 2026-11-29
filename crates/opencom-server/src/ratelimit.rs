@@ -71,6 +71,9 @@ pub struct RateLimits {
     pub dms: Rule,
     /// Per user for filing reports.
     pub reports: Rule,
+    /// Federation: per client IP and per origin server for S2S calls, per
+    /// IP for federated sessions, per user for minting federation tokens.
+    pub federation: Rule,
     /// Concurrent gateway connections per user.
     pub gateway_connections: u32,
 }
@@ -85,6 +88,7 @@ impl Default for RateLimits {
             guilds: Rule::new(10, 3600),
             dms: Rule::new(20, 600),
             reports: Rule::new(10, 600),
+            federation: Rule::new(60, 60),
             gateway_connections: 10,
         }
     }

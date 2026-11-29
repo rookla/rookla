@@ -14,6 +14,23 @@ use crate::auth::{password, AuthSession, AuthUser};
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
+/// Remote users' profile and password live at their home server.
+async fn require_local(state: &AppState, user: opencom_proto::Snowflake) -> ApiResult<()> {
+    let home: Option<Option<String>> =
+        sqlx::query_scalar("SELECT home_server FROM users WHERE id = $1")
+            .bind(db_id(user))
+            .fetch_optional(&state.db)
+            .await?;
+    match home {
+        Some(None) => Ok(()),
+        Some(Some(_)) => Err(ApiError::bad_request(
+            "remote_user",
+            "manage this account at its home server",
+        )),
+        None => Err(ApiError::not_found("user")),
+    }
+}
+
 /// `GET /users/@me/account`
 pub async fn account(
     State(state): State<Arc<AppState>>,
@@ -37,6 +54,7 @@ pub async fn update_me(
     AuthUser(me): AuthUser,
     Json(req): Json<UpdateMeRequest>,
 ) -> ApiResult<Json<User>> {
+    require_local(&state, me).await?;
     if let Some(name) = req.display_name.as_deref() {
         let name = validate_text(name, limits::DISPLAY_NAME_MAX, "display_name")?;
         sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
@@ -56,6 +74,7 @@ pub async fn change_password(
     Json(req): Json<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
     let me = session.user;
+    require_local(&state, me).await?;
     // Guards the current-password check against brute force.
     state.rate_limit(&format!("password:{me}"), state.config.limits.auth)?;
     validate_password(&req.new_password)?;

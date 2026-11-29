@@ -43,7 +43,8 @@
   "rail": {
     "directMessages": "Direktnachrichten",
     "createGuild": "Community erstellen",
-    "joinGuild": "Community beitreten"
+    "joinGuild": "Community beitreten",
+    "remoteGuild": "{{name}} (auf {{server}})"
   },
   "sidebar": {
     "textChannels": "Textkanäle",
@@ -57,7 +58,8 @@
     "newDm": "Neue Nachricht",
     "noDms": "Noch keine Unterhaltungen.",
     "logout": "Abmelden",
-    "settings": "Community-Einstellungen"
+    "settings": "Community-Einstellungen",
+    "remoteDm": "Liegt auf {{server}}"
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
@@ -84,11 +86,13 @@
     },
     "joinGuild": {
       "title": "Community beitreten",
-      "code": "Einladungscode",
-      "placeholder": "z. B. Xy3_aB9-kLq",
+      "code": "Einladung",
+      "placeholder": "code@chat.example.org",
       "preview": "{{name}} · {{count}} Mitglieder",
       "join": "Beitreten",
-      "check": "Einladung prüfen"
+      "check": "Einladung prüfen",
+      "remote": "auf {{server}}",
+      "invalid": "Gib eine Einladung wie code@server oder einen Einladungslink ein."
     },
     "createChannel": {
       "title": "Kanal erstellen",
@@ -98,13 +102,13 @@
     },
     "invite": {
       "title": "Leute zu {{name}} einladen",
-      "hint": "Teile diesen Code. Er ist 7 Tage gültig.",
+      "hint": "Teile diese Einladung. Sie funktioniert von jedem Server aus und ist 7 Tage gültig.",
       "generate": "Einladung erzeugen"
     },
     "newDm": {
       "title": "Neue Direktnachricht",
       "recipient": "Benutzer",
-      "placeholder": "@alice:{{server}}",
+      "placeholder": "@alice:{{server}} oder @bob:anderer.server",
       "start": "Unterhaltung starten"
     }
   },
@@ -119,7 +123,6 @@
     "invalid_field": "Bitte überprüfe deine Eingabe.",
     "invalid_content": "Nachrichten müssen zwischen 1 und 4000 Zeichen lang sein.",
     "invalid_recipient": "Du kannst dir nicht selbst schreiben.",
-    "federation_unsupported": "Benutzer auf anderen Servern werden noch nicht unterstützt.",
     "owner_cannot_leave": "Als Besitzer kannst du die Community nicht verlassen; lösche sie stattdessen.",
     "unknown_error": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
     "rate_limited": "Das war zu oft hintereinander. Bitte versuche es in {{seconds}} s erneut.",
@@ -130,7 +133,13 @@
     "invalid_target": "Diese Aktion ist für diesen Benutzer nicht möglich.",
     "invalid_request": "Die Anfrage war ungültig.",
     "timeout": "Der Server hat zu lange gebraucht.",
-    "payload_too_large": "Das ist zu groß."
+    "payload_too_large": "Das ist zu groß.",
+    "federation_denied": "Dieser Server ist mit dem anderen Server nicht föderiert.",
+    "federation_unreachable": "Der andere Server ist nicht erreichbar.",
+    "federation_rejected": "Der andere Server hat die Anfrage abgelehnt.",
+    "invalid_federation_token": "Die Anmeldung beim anderen Server ist fehlgeschlagen. Bitte versuche es erneut.",
+    "invalid_audience": "Ungültiger Servername.",
+    "remote_user": "Das können hier nur Konten dieses Servers."
   },
   "settings": {
     "tabs": {

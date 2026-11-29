@@ -3,16 +3,24 @@ import { useTranslation } from "react-i18next";
 
 import { changePassword, myReports, updateMe, type Report } from "../../api/moderation";
 import { useChat } from "../../store/chat";
-import { useApi } from "../../store/session";
+import { useSession } from "../../store/session";
+import type { ApiClient } from "../../api/client";
 import { Modal } from "../common";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
 type Tab = "profile" | "password" | "reports";
 
+/** Client of the home server, where the account lives. */
+function useHomeApi(): ApiClient {
+  const api = useSession((s) => s.api);
+  if (!api) throw new Error("not logged in");
+  return api;
+}
+
 function Profile() {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useHomeApi();
   const me = useChat((s) => s.me);
   const [name, setName] = useState(me?.display_name ?? "");
   const [saved, setSaved] = useState(false);
@@ -23,7 +31,10 @@ function Profile() {
     setSaved(false);
     void run(async () => {
       const user = await updateMe(api, name.trim());
-      useChat.setState({ me: user });
+      useChat.setState((s) => ({
+        me: user,
+        meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
+      }));
       setSaved(true);
     });
   };
@@ -48,7 +59,7 @@ function Profile() {
 
 function Password() {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useHomeApi();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -99,7 +110,7 @@ function Password() {
 
 function MyReports() {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useHomeApi();
   const [reports, setReports] = useState<Report[] | null>(null);
   const { error, run } = useAction();
 

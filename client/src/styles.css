@@ -297,6 +297,34 @@ button.full {
   color: var(--accent-text);
 }
 
+.rail-item {
+  position: relative;
+}
+
+/* Marks guilds hosted on another server. */
+.server-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  border: 2px solid var(--rail);
+  background: var(--warn);
+  color: #fff;
+  font-size: 0.65rem;
+  line-height: 14px;
+}
+
+.guild-title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  line-height: 1.2;
+}
+
 .rail-item.add {
   color: var(--ok);
   font-size: 1.4rem;

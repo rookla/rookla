@@ -22,6 +22,8 @@ pub struct AppState {
     pub bus: EventBus,
     pub guard: Guard,
     pub limiter: Box<dyn RateLimiter>,
+    /// Outbound federation: discovery cache and S2S client.
+    pub federation: crate::federation::Federation,
 }
 
 /// A row of the `users` table as needed to build a public [`User`].

@@ -31,6 +31,8 @@ pub struct Config {
     pub trusted_proxy: Option<IpAddr>,
     /// Rate limits and abuse limits.
     pub limits: RateLimits,
+    /// Federation policy (see `OPENCOM_FEDERATION*` variables).
+    pub federation: crate::federation::FederationConfig,
 }
 
 impl Config {
@@ -48,7 +50,7 @@ impl Config {
     /// | `OPENCOM_ADMINS`      | empty (comma separated usernames) |
     /// | `OPENCOM_TRUSTED_PROXY` | none (IP of a reverse proxy) |
     /// | `OPENCOM_RATE_LIMITS` | `on` or `off`            |
-    /// | `OPENCOM_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS |
+    /// | `OPENCOM_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION |
     /// | `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10` per user |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("OPENCOM_SERVER_NAME", "localhost:8080");
@@ -115,6 +117,7 @@ impl Config {
             admins,
             trusted_proxy,
             limits,
+            federation: crate::federation::FederationConfig::from_env()?,
         })
     }
 }
@@ -141,6 +144,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.guilds = rule("GUILDS", limits.guilds)?;
     limits.dms = rule("DMS", limits.dms)?;
     limits.reports = rule("REPORTS", limits.reports)?;
+    limits.federation = rule("FEDERATION", limits.federation)?;
     if let Ok(v) = std::env::var("OPENCOM_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()

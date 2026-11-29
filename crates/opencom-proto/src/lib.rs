@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod discovery;
+pub mod federation;
 pub mod gateway;
 pub mod id;
 pub mod moderation;
