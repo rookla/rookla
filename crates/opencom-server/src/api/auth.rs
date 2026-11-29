@@ -5,11 +5,11 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::Utc;
 use opencom_proto::api::{limits, LoginRequest, RefreshRequest, RegisterRequest, TokenResponse};
 use opencom_proto::user_id::validate_localpart;
 use opencom_proto::Snowflake;
 use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
 
 use super::USER_COLUMNS;
 use crate::auth::password;
@@ -130,8 +130,8 @@ pub async fn login(
 struct RefreshRow {
     user_id: i64,
     family_id: i64,
-    expires_at: chrono::DateTime<Utc>,
-    used_at: Option<chrono::DateTime<Utc>>,
+    expires_at: OffsetDateTime,
+    used_at: Option<OffsetDateTime>,
 }
 
 pub async fn refresh(
@@ -168,7 +168,7 @@ pub async fn refresh(
         tracing::warn!(user_id, "refresh token reuse detected, family revoked");
         return Err(invalid_refresh_token());
     }
-    if expires_at < Utc::now() {
+    if expires_at < OffsetDateTime::now_utc() {
         return Err(invalid_refresh_token());
     }
 
@@ -202,8 +202,7 @@ async fn issue_tokens(
     family_id: Snowflake,
 ) -> ApiResult<TokenResponse> {
     let (refresh_token, hash) = new_refresh_token()?;
-    let expires_at =
-        Utc::now() + chrono::Duration::from_std(REFRESH_TOKEN_TTL).map_err(anyhow::Error::from)?;
+    let expires_at = OffsetDateTime::now_utc() + REFRESH_TOKEN_TTL;
     sqlx::query(
         "INSERT INTO refresh_tokens (token_hash, user_id, family_id, expires_at)
          VALUES ($1, $2, $3, $4)",

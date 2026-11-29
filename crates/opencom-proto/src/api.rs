@@ -1,7 +1,7 @@
 //! Client API payloads (`/api/v0`).
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::{Permissions, Snowflake, UserId};
 
@@ -36,7 +36,8 @@ pub struct Guild {
     pub id: Snowflake,
     pub name: String,
     pub owner_id: Snowflake,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// A guild with everything a member needs to render it.
@@ -88,7 +89,8 @@ pub struct Member {
     pub user: User,
     /// Role ids, not including the implicit `@everyone` role.
     pub roles: Vec<Snowflake>,
-    pub joined_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub joined_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,8 +99,10 @@ pub struct Message {
     pub channel_id: Snowflake,
     pub author: User,
     pub content: String,
-    pub created_at: DateTime<Utc>,
-    pub edited_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub edited_at: Option<OffsetDateTime>,
     /// Echo of the client-provided nonce, to match optimistic sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
@@ -110,7 +114,8 @@ pub struct Invite {
     pub guild_id: Snowflake,
     pub guild_name: String,
     pub member_count: i64,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<i32>,
     pub uses: i32,
 }

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use opencom_proto::api::{limits, EditMessageRequest, HistoryQuery, Message, SendMessageRequest};
 use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Permissions, Snowflake};
+use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess};
 use crate::auth::AuthUser;
@@ -23,8 +23,8 @@ struct MessageRow {
     id: i64,
     channel_id: i64,
     content: String,
-    created_at: DateTime<Utc>,
-    edited_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    edited_at: Option<OffsetDateTime>,
     author_id: i64,
     username: String,
     home_server: Option<String>,

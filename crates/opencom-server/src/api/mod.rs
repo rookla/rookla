@@ -264,7 +264,7 @@ pub struct GuildRow {
     pub id: i64,
     pub name: String,
     pub owner_id: i64,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: time::OffsetDateTime,
 }
 
 impl From<GuildRow> for Guild {
@@ -357,7 +357,7 @@ pub struct MemberRow {
     pub username: String,
     pub home_server: Option<String>,
     pub display_name: String,
-    pub joined_at: chrono::DateTime<chrono::Utc>,
+    pub joined_at: time::OffsetDateTime,
     pub roles: Vec<i64>,
 }
 

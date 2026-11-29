@@ -7,10 +7,10 @@ use axum::http::StatusCode;
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::{DateTime, Utc};
 use opencom_proto::api::{CreateInviteRequest, GuildDetail, Invite};
 use opencom_proto::gateway::ServerEvent;
 use opencom_proto::{Permissions, Snowflake};
+use time::OffsetDateTime;
 
 use super::{guild_access, load_guild_detail, load_member};
 use crate::auth::AuthUser;
@@ -27,14 +27,15 @@ struct InviteRow {
     guild_id: i64,
     guild_name: String,
     member_count: i64,
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<OffsetDateTime>,
     max_uses: Option<i32>,
     uses: i32,
 }
 
 impl InviteRow {
     fn is_usable(&self) -> bool {
-        self.expires_at.is_none_or(|t| t > Utc::now())
+        self.expires_at
+            .is_none_or(|t| t > OffsetDateTime::now_utc())
             && self.max_uses.is_none_or(|max| self.uses < max)
     }
 }
@@ -84,7 +85,7 @@ pub async fn create(
     }
     let expires_at = req
         .max_age_secs
-        .map(|s| Utc::now() + chrono::Duration::seconds(i64::from(s)));
+        .map(|s| OffsetDateTime::now_utc() + time::Duration::seconds(i64::from(s)));
     let code = new_code()?;
     sqlx::query(
         "INSERT INTO invites (code, guild_id, creator_id, expires_at, max_uses)
@@ -121,7 +122,7 @@ pub async fn preview(
 #[derive(sqlx::FromRow)]
 struct LockedInvite {
     guild_id: i64,
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<OffsetDateTime>,
     max_uses: Option<i32>,
     uses: i32,
 }
@@ -144,7 +145,8 @@ pub async fn accept(
         max_uses,
         uses,
     } = row.ok_or_else(|| ApiError::not_found("invite"))?;
-    let usable = expires_at.is_none_or(|t| t > Utc::now()) && max_uses.is_none_or(|m| uses < m);
+    let usable = expires_at.is_none_or(|t| t > OffsetDateTime::now_utc())
+        && max_uses.is_none_or(|m| uses < m);
     if !usable {
         return Err(ApiError::not_found("invite"));
     }
