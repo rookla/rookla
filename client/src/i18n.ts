@@ -20,7 +20,7 @@ void i18n
     interpolation: { escapeValue: false },
     detection: {
       order: ["localStorage", "navigator"],
-      lookupLocalStorage: "opencom.language",
+      lookupLocalStorage: "rookla.language",
       caches: ["localStorage"],
     },
   });

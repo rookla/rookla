@@ -1,0 +1,74 @@
+//! Rookla server library. The binary in `main.rs` only wires it up, which
+//! lets integration tests build the full application in-process.
+
+pub mod api;
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod events;
+pub mod federation;
+pub mod gateway;
+pub mod guard;
+pub mod ids;
+pub mod keys;
+pub mod ratelimit;
+pub mod routes;
+pub mod state;
+pub mod voice;
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+
+use crate::auth::tokens::TokenService;
+use crate::config::Config;
+use crate::events::EventBus;
+use crate::ids::IdGenerator;
+use crate::keys::ServerKey;
+use crate::state::AppState;
+
+/// Embedded database migrations from `/migrations`.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+/// Connects to the database, runs migrations and builds the state.
+pub async fn init(config: Config) -> Result<Arc<AppState>> {
+    let key = ServerKey::load_or_generate(&config.data_dir)?;
+    let db = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&config.database_url)
+        .await
+        .context("connecting to database")?;
+    MIGRATOR.run(&db).await.context("running migrations")?;
+    let suspended: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE suspended_at IS NOT NULL")
+            .fetch_all(&db)
+            .await
+            .context("loading suspended users")?;
+    let state = build_state(config, key, db)?;
+    state
+        .guard
+        .load_suspended(suspended.into_iter().map(state::sf));
+    voice::spawn_background(state.clone());
+    Ok(state)
+}
+
+/// Builds the state from already prepared parts (used by tests).
+pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<AppState>> {
+    let tokens = TokenService::new(key.signing_key(), &config.server_name)?;
+    let voice = config.voice.clone().map(voice::Voice::new);
+    Ok(Arc::new(AppState {
+        ids: IdGenerator::new(config.worker_id),
+        config,
+        key,
+        db,
+        tokens,
+        bus: EventBus::new(),
+        guard: guard::Guard::new(),
+        limiter: Box::new(ratelimit::MemoryLimiter::default()),
+        federation: federation::Federation::new(),
+        voice,
+    }))
+}

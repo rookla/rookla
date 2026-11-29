@@ -1,4 +1,4 @@
-// End-to-end encryption for DMs (MLS via the opencom-e2ee WebAssembly
+// End-to-end encryption for DMs (MLS via the rookla-e2ee WebAssembly
 // module). See docs/PROTOCOL.md, "End-to-end encryption".
 //
 // One MLS "device" per browser profile and account. All MLS work on a
@@ -49,11 +49,11 @@ function findChannelByKey(key: Key): ChannelEntry | undefined {
   return findChannel(key.slice(0, i), key.slice(i + 1));
 }
 
-type Wasm = typeof import("../e2ee/pkg/opencom_e2ee.js");
-type WasmDevice = import("../e2ee/pkg/opencom_e2ee.js").E2eeDevice;
+type Wasm = typeof import("../e2ee/pkg/rookla_e2ee.js");
+type WasmDevice = import("../e2ee/pkg/rookla_e2ee.js").E2eeDevice;
 
 let loadWasm: () => Promise<Wasm> = async () => {
-  const mod = await import("../e2ee/pkg/opencom_e2ee.js");
+  const mod = await import("../e2ee/pkg/rookla_e2ee.js");
   await mod.default();
   return mod;
 };
@@ -140,7 +140,7 @@ export async function fingerprint(signatureKey: string): Promise<string> {
 
 function deviceName(): string {
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
-  const app = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? "OpenCom Desktop" : null;
+  const app = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? "Rookla Desktop" : null;
   const browser = /Edg\//.test(ua)
     ? "Edge"
     : /Firefox\//.test(ua)
@@ -324,7 +324,7 @@ export function startE2ee(home: ApiClient, account: string): Promise<void> {
 async function acquireLock(account: string): Promise<() => void> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks) return () => {};
-  const name = `opencom.e2ee:${account}`;
+  const name = `rookla.e2ee:${account}`;
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   const acquired = await new Promise<boolean>((resolve) => {

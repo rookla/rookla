@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    opencom_desktop_lib::run();
+    rookla_desktop_lib::run();
 }

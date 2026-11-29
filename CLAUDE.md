@@ -2,21 +2,21 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-OpenCom is a federated, Discord-style chat platform: a Rust server (axum + sqlx/Postgres) and a React/Vite client that also ships as a Tauri desktop app. Specs live in `docs/ARCHITECTURE.md` and `docs/PROTOCOL.md`; open work is tracked in `docs/open-points.html` (edit the `ITEMS` array at the bottom and keep it current after each milestone).
+Rookla is a federated, Discord-style chat platform: a Rust server (axum + sqlx/Postgres) and a React/Vite client that also ships as a Tauri desktop app. Specs live in `docs/ARCHITECTURE.md` and `docs/PROTOCOL.md`; open work is tracked in `docs/open-points.html` (edit the `ITEMS` array at the bottom and keep it current after each milestone).
 
 ## Commands
 
 Postgres must be running for server tests: `docker compose up -d postgres`. Use `127.0.0.1`, never `localhost`, in `DATABASE_URL` — on Windows `localhost` tries IPv6 first and every new connection stalls for seconds.
 
 ```sh
-export DATABASE_URL=postgres://opencom:opencom-dev-only@127.0.0.1:5432/opencom
+export DATABASE_URL=postgres://rookla:rookla-dev-only@127.0.0.1:5432/rookla
 
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test                                   # all crates
-cargo test -p opencom-server --test federation           # one integration test file
-cargo test -p opencom-server --test api auth_lifecycle   # one test
-cargo run -p opencom-server                  # server on 127.0.0.1:8080, runs migrations on start
+cargo test -p rookla-server --test federation           # one integration test file
+cargo test -p rookla-server --test api auth_lifecycle   # one test
+cargo run -p rookla-server                  # server on 127.0.0.1:8080, runs migrations on start
 
 cd client
 npm run wasm                                 # build the E2EE WebAssembly (needs wasm-pack; dev/build run it too)
@@ -28,13 +28,13 @@ npm run tauri dev | npm run tauri build      # desktop app (client/src-tauri, ow
 
 The desktop crate is excluded from the root workspace; check it with `cargo fmt --check` / `cargo clippy` inside `client/src-tauri`. CI (`.github/workflows/ci.yml`) runs server (with Postgres service), client, desktop and `cargo-deny` (advisories + license allowlist in `deny.toml`).
 
-Server config is env-only (`crates/opencom-server/src/config.rs`; table in README): `OPENCOM_SERVER_NAME`, `OPENCOM_PUBLIC_URL`, `DATABASE_URL`, `OPENCOM_REGISTRATION`, `OPENCOM_FEDERATION*`, `OPENCOM_ADMINS`, `OPENCOM_RATE_LIMIT_*`, `OPENCOM_TRUSTED_PROXY`, …
+Server config is env-only (`crates/rookla-server/src/config.rs`; table in README): `ROOKLA_SERVER_NAME`, `ROOKLA_PUBLIC_URL`, `DATABASE_URL`, `ROOKLA_REGISTRATION`, `ROOKLA_FEDERATION*`, `ROOKLA_ADMINS`, `ROOKLA_RATE_LIMIT_*`, `ROOKLA_TRUSTED_PROXY`, …
 
 ## Architecture
 
-**Crates.** `opencom-proto` holds every wire type (REST payloads, gateway events, federation and moderation types, `Snowflake`, `UserId`, `Permissions`). Change wire formats there first; the client mirrors them by hand in `client/src/api/types.ts`. `opencom-server` is a library (`lib.rs`: `init`, `build_state`, `MIGRATOR`) plus a thin `main.rs`, so integration tests build the full app in-process.
+**Crates.** `rookla-proto` holds every wire type (REST payloads, gateway events, federation and moderation types, `Snowflake`, `UserId`, `Permissions`). Change wire formats there first; the client mirrors them by hand in `client/src/api/types.ts`. `rookla-server` is a library (`lib.rs`: `init`, `build_state`, `MIGRATOR`) plus a thin `main.rs`, so integration tests build the full app in-process.
 
-**Federation model (guild-owned).** Every guild and DM lives on exactly one server; nothing is replicated. Users of other servers get a local `users` row (`home_server` set, no password) and talk to the hosting server directly with *that* server's tokens, obtained via `/federation/session` with a federation token from their home server. Servers talk to each other only through signed S2S requests (`federation/s2s.rs`). Outbound fetches go through `federation/http.rs` (SSRF guards, https only unless `OPENCOM_FEDERATION_INSECURE_HTTP`).
+**Federation model (guild-owned).** Every guild and DM lives on exactly one server; nothing is replicated. Users of other servers get a local `users` row (`home_server` set, no password) and talk to the hosting server directly with *that* server's tokens, obtained via `/federation/session` with a federation token from their home server. Servers talk to each other only through signed S2S requests (`federation/s2s.rs`). Outbound fetches go through `federation/http.rs` (SSRF guards, https only unless `ROOKLA_FEDERATION_INSECURE_HTTP`).
 
 **Auth.** Access tokens are PASETO v4.public signed with the server's Ed25519 key (`keys.rs`, `auth/tokens.rs`), 15 min, stateless; each token type is bound by a distinct implicit assertion (access vs. federation) so they can't be swapped. Refresh tokens are opaque, stored hashed, single-use with family revocation on reuse. Because access tokens are stateless, revocation (logout, password change, suspension) goes through the in-memory `guard.rs`, which the `AuthUser`/`AuthSession` extractors consult and which also closes gateway sessions.
 
@@ -44,11 +44,11 @@ Server config is env-only (`crates/opencom-server/src/config.rs`; table in READM
 
 **Server conventions.** Errors use `error.rs` `ApiError` → `{code, message}` (also for axum rejections via `routes.rs`); `code` is stable and translated by the client (`errors.*` locale keys). Snowflakes are `i64` in Postgres (`state::db_id` / `state::sf`) and decimal strings in JSON. Queries are runtime `sqlx::query_as` with `FromRow` structs. Moderation actions call `audit::record`. Migrations are append-only, timestamp-named files in `/migrations`, embedded at compile time.
 
-**E2EE (M5).** DMs are MLS-encrypted. `opencom-e2ee` wraps OpenMLS (device state, certificates, membership validation, backup sealing) and compiles to WASM into `client/src/e2ee/pkg` (gitignored). Server side is `api/e2ee.rs`: home server certifies devices and stores key packages, hosting server orders commits by epoch (409 `stale_epoch`), stores ciphertext as `messages.mls_*`, delivers welcomes, fetches remote keys via `/s2s/keys/*`. Client side is `store/e2ee.ts`: one device per browser profile (Web Lock across tabs), per-channel queue, state persisted to encrypted IndexedDB *before* ciphertext leaves.
+**E2EE (M5).** DMs are MLS-encrypted. `rookla-e2ee` wraps OpenMLS (device state, certificates, membership validation, backup sealing) and compiles to WASM into `client/src/e2ee/pkg` (gitignored). Server side is `api/e2ee.rs`: home server certifies devices and stores key packages, hosting server orders commits by epoch (409 `stale_epoch`), stores ciphertext as `messages.mls_*`, delivers welcomes, fetches remote keys via `/s2s/keys/*`. Client side is `store/e2ee.ts`: one device per browser profile (Web Lock across tabs), per-channel queue, state persisted to encrypted IndexedDB *before* ciphertext leaves.
 
 **Client.** `store/session.ts` manages one `ApiClient` + `Gateway` per server (home + federated sessions; refresh tokens in localStorage with a cross-tab Web Lock because they're single-use). `store/chat.ts` (zustand) keys everything as `server|id` (`keyOf`/`serverOf`); API calls use the raw `.id`, store lookups the `.key`. `useApi()` returns the client for the selected guild/DM's server; "is this me" must use `useMyIdAt(key)` because user ids differ per server. All UI text goes through i18next with `en.json` and `de.json` (a test enforces identical keys); the German UI calls guilds "Community". Modals use `components/common.tsx` `Modal`; confirmations use `components/dialogs.tsx` (never `window.confirm/alert`).
 
-**Tests.** Server integration tests use `#[sqlx::test(migrator = "opencom_server::MIGRATOR")]` (fresh DB per test) and `tests/common/mod.rs`, which spawns real servers on random ports (`127.0.0.1:<port>` server names; federation tests spawn two). Gateway tests drive real WebSockets via tokio-tungstenite.
+**Tests.** Server integration tests use `#[sqlx::test(migrator = "rookla_server::MIGRATOR")]` (fresh DB per test) and `tests/common/mod.rs`, which spawns real servers on random ports (`127.0.0.1:<port>` server names; federation tests spawn two). Gateway tests drive real WebSockets via tokio-tungstenite.
 
 ## Repository rules
 

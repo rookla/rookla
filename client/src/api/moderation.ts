@@ -1,5 +1,5 @@
 // Moderation, reports, operator tools and account endpoints (milestone M3).
-// Mirrors `crates/opencom-proto/src/moderation.rs`.
+// Mirrors `crates/rookla-proto/src/moderation.rs`.
 
 import type { ApiClient } from "./client";
 import type { Id, User } from "./types";

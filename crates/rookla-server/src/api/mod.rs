@@ -1,0 +1,493 @@
+//! Client API (`/api/v0`) and shared access-control helpers.
+
+pub mod account;
+pub mod admin;
+pub(crate) mod auth;
+mod channels;
+pub mod e2ee;
+mod guilds;
+mod invites;
+mod messages;
+pub mod moderation;
+pub mod perms;
+pub mod reports;
+mod roles;
+pub mod users;
+
+use std::sync::Arc;
+
+use axum::routing::{delete, get, patch, post, put};
+use axum::Router;
+use rookla_proto::api::{
+    Channel, ChannelKind, Guild, GuildDetail, Member, PermissionOverwrite, Role,
+};
+use rookla_proto::{Permissions, Snowflake};
+use sqlx::PgExecutor;
+
+use self::perms::{channel_overwrites, guild_overwrites, MemberContext, OverwriteRow};
+use crate::error::{ApiError, ApiResult};
+use crate::state::{db_id, sf, AppState, UserRow};
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/logout", post(auth::logout))
+        .route("/users/@me", get(users::me).patch(account::update_me))
+        .route("/users/@me/account", get(account::account))
+        .route("/users/@me/password", post(account::change_password))
+        .route("/users/@me/reports", get(reports::mine))
+        .route("/users/@me/guilds", get(users::my_guilds))
+        .route(
+            "/users/@me/channels",
+            get(users::my_dms).post(users::create_dm),
+        )
+        .route("/guilds", post(guilds::create))
+        .route(
+            "/guilds/{guild_id}",
+            get(guilds::get)
+                .patch(guilds::update)
+                .delete(guilds::delete),
+        )
+        .route("/guilds/{guild_id}/members", get(guilds::members))
+        .route("/guilds/{guild_id}/members/@me", delete(guilds::leave))
+        .route(
+            "/guilds/{guild_id}/members/{user_id}",
+            delete(moderation::kick),
+        )
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/voice",
+            patch(crate::voice::update_member),
+        )
+        .route("/channels/{channel_id}/voice", post(crate::voice::join))
+        .route(
+            "/channels/{channel_id}/voice/{user_id}",
+            delete(crate::voice::disconnect),
+        )
+        .route("/voice/webhook", post(crate::voice::webhook))
+        .route("/guilds/{guild_id}/bans", get(moderation::bans))
+        .route(
+            "/guilds/{guild_id}/bans/{user_id}",
+            put(moderation::ban).delete(moderation::unban),
+        )
+        .route("/guilds/{guild_id}/audit-log", get(moderation::audit_log))
+        .route("/guilds/{guild_id}/reports", get(reports::list_guild))
+        .route(
+            "/guilds/{guild_id}/reports/{report_id}/resolve",
+            post(reports::resolve_guild),
+        )
+        .route(
+            "/guilds/{guild_id}/reports/{report_id}/escalate",
+            post(reports::escalate_guild),
+        )
+        .route(
+            "/channels/{channel_id}/messages/{message_id}/report",
+            post(reports::create),
+        )
+        .route("/admin/reports", get(admin::reports))
+        .route(
+            "/admin/reports/{report_id}/resolve",
+            post(admin::resolve_report),
+        )
+        .route("/admin/users", get(admin::users))
+        .route(
+            "/admin/users/{user_id}/suspension",
+            put(admin::suspend).delete(admin::unsuspend),
+        )
+        .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
+            put(roles::assign).delete(roles::unassign),
+        )
+        .route("/guilds/{guild_id}/roles", post(roles::create))
+        .route(
+            "/guilds/{guild_id}/roles/{role_id}",
+            patch(roles::update).delete(roles::delete),
+        )
+        .route("/guilds/{guild_id}/channels", post(channels::create))
+        .route("/guilds/{guild_id}/invites", post(invites::create))
+        .route(
+            "/channels/{channel_id}",
+            patch(channels::update).delete(channels::delete),
+        )
+        .route(
+            "/channels/{channel_id}/overwrites/{target_id}",
+            put(channels::set_overwrite).delete(channels::delete_overwrite),
+        )
+        .route(
+            "/channels/{channel_id}/messages",
+            get(messages::history).post(messages::send),
+        )
+        .route(
+            "/channels/{channel_id}/messages/{message_id}",
+            patch(messages::edit).delete(messages::delete),
+        )
+        .route(
+            "/invites/{code}",
+            get(invites::preview).post(invites::accept),
+        )
+        .merge(crate::federation::router())
+        .merge(e2ee::router())
+}
+
+// ------------------------------------------------------------ guild access
+
+/// What a user may do in a guild they are a member of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuildAccess {
+    pub owner_id: Snowflake,
+    pub permissions: Permissions,
+    /// Position of the member's highest role; owners rank above everything.
+    pub top_position: i32,
+}
+
+impl GuildAccess {
+    pub fn require(self, perm: Permissions) -> ApiResult<Self> {
+        if self.permissions.has(perm) {
+            Ok(self)
+        } else {
+            Err(ApiError::forbidden())
+        }
+    }
+}
+
+/// Loads the user's access to a guild. Non-members get 404 so that the
+/// existence of guilds is not revealed.
+pub async fn guild_access(
+    db: impl PgExecutor<'_>,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<GuildAccess> {
+    let row: Option<(i64, i64, i32)> = sqlx::query_as(
+        "SELECT g.owner_id,
+                COALESCE((SELECT bit_or(r.permissions) FROM roles r
+                          WHERE r.guild_id = g.id
+                            AND (r.id = g.id OR r.id IN (
+                                SELECT mr.role_id FROM member_roles mr
+                                WHERE mr.guild_id = g.id AND mr.user_id = $2))), 0)::BIGINT,
+                COALESCE((SELECT max(r.position) FROM roles r
+                          JOIN member_roles mr ON mr.role_id = r.id
+                          WHERE mr.guild_id = g.id AND mr.user_id = $2), 0)::INT
+         FROM guilds g
+         JOIN members m ON m.guild_id = g.id AND m.user_id = $2
+         WHERE g.id = $1",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .fetch_optional(db)
+    .await?;
+
+    let (owner_id, perms, top_position) = row.ok_or_else(|| ApiError::not_found("guild"))?;
+    let owner_id = sf(owner_id);
+    Ok(if owner_id == user_id {
+        GuildAccess {
+            owner_id,
+            permissions: Permissions::ALL,
+            top_position: i32::MAX,
+        }
+    } else {
+        GuildAccess {
+            owner_id,
+            permissions: Permissions(perms as u64).truncate(),
+            top_position,
+        }
+    })
+}
+
+// ---------------------------------------------------------- channel access
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ChannelRow {
+    pub id: i64,
+    pub kind: i16,
+    pub guild_id: Option<i64>,
+    pub name: Option<String>,
+    pub topic: Option<String>,
+    pub position: i32,
+    pub encrypted: bool,
+}
+
+pub const KIND_TEXT: i16 = 0;
+pub const KIND_DM: i16 = 1;
+pub const KIND_VOICE: i16 = 2;
+
+pub const CHANNEL_COLUMNS: &str = "id, kind, guild_id, name, topic, position, encrypted";
+
+/// How the requesting user can access a channel.
+pub enum ChannelAccess {
+    Guild {
+        guild_id: Snowflake,
+        access: GuildAccess,
+    },
+    Dm {
+        participants: Vec<Snowflake>,
+    },
+}
+
+impl ChannelAccess {
+    /// Checks a guild permission; DM participants may do everything that
+    /// concerns their own messages.
+    pub fn require(&self, perm: Permissions) -> ApiResult<()> {
+        match self {
+            Self::Guild { access, .. } => access.require(perm).map(|_| ()),
+            Self::Dm { .. } => Ok(()),
+        }
+    }
+}
+
+/// Loads a channel and the user's access to it. Returns 404 if the channel
+/// does not exist or the user cannot see it.
+pub async fn channel_access(
+    state: &AppState,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<(ChannelRow, ChannelAccess)> {
+    let channel: ChannelRow = sqlx::query_as(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
+    ))
+    .bind(db_id(channel_id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("channel"))?;
+
+    let access = match channel.guild_id {
+        Some(guild_id) => {
+            let guild_id = sf(guild_id);
+            let mut access = guild_access(&state.db, guild_id, user_id)
+                .await
+                .map_err(|_| ApiError::not_found("channel"))?;
+            let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
+            let overwrites = channel_overwrites(&state.db, channel.id).await?;
+            access.permissions = ctx.channel_permissions(&overwrites);
+            if !access.permissions.has(Permissions::VIEW_CHANNELS) {
+                return Err(ApiError::not_found("channel"));
+            }
+            ChannelAccess::Guild { guild_id, access }
+        }
+        None => {
+            let participants: Vec<i64> =
+                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
+                    .bind(channel.id)
+                    .fetch_all(&state.db)
+                    .await?;
+            let participants: Vec<_> = participants.into_iter().map(sf).collect();
+            if !participants.contains(&user_id) {
+                return Err(ApiError::not_found("channel"));
+            }
+            ChannelAccess::Dm { participants }
+        }
+    };
+    Ok((channel, access))
+}
+
+// ----------------------------------------------------------------- loaders
+
+pub const USER_COLUMNS: &str = "id, username, home_server, display_name";
+
+pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla_proto::api::User> {
+    let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
+        .bind(db_id(user_id))
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+    Ok(state.user_from_row(row))
+}
+
+/// Loads a channel with DM recipients or guild overwrites. `my_permissions`
+/// is left empty; callers that know the viewer fill it in.
+pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channel> {
+    let recipients = if row.kind == KIND_DM {
+        let users: Vec<UserRow> = sqlx::query_as(
+            "SELECT u.id, u.username, u.home_server, u.display_name
+             FROM dm_participants p JOIN users u ON u.id = p.user_id
+             WHERE p.channel_id = $1 ORDER BY u.id",
+        )
+        .bind(row.id)
+        .fetch_all(&state.db)
+        .await?;
+        users.into_iter().map(|u| state.user_from_row(u)).collect()
+    } else {
+        Vec::new()
+    };
+    let overwrites = if row.kind == KIND_DM {
+        Vec::new()
+    } else {
+        channel_overwrites(&state.db, row.id).await?
+    };
+    Ok(channel_from_row(row, recipients, &overwrites, None))
+}
+
+pub fn channel_from_row(
+    row: ChannelRow,
+    recipients: Vec<rookla_proto::api::User>,
+    overwrites: &[OverwriteRow],
+    my_permissions: Option<Permissions>,
+) -> Channel {
+    Channel {
+        id: sf(row.id),
+        kind: match row.kind {
+            KIND_DM => ChannelKind::Dm,
+            KIND_VOICE => ChannelKind::Voice,
+            _ => ChannelKind::Text,
+        },
+        guild_id: row.guild_id.map(sf),
+        name: row.name,
+        topic: row.topic,
+        position: row.position,
+        recipients,
+        overwrites: overwrites.iter().map(PermissionOverwrite::from).collect(),
+        my_permissions,
+        encrypted: row.encrypted,
+    }
+}
+
+/// All channels of a guild the user can see, with their permissions in each.
+pub async fn visible_channels(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+    access: GuildAccess,
+) -> ApiResult<Vec<Channel>> {
+    let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
+    let mut overwrites = guild_overwrites(&state.db, guild_id).await?;
+    let rows: Vec<ChannelRow> = sqlx::query_as(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE guild_id = $1 ORDER BY position, id"
+    ))
+    .bind(db_id(guild_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let ows = overwrites.remove(&row.id).unwrap_or_default();
+            let perms = ctx.channel_permissions(&ows);
+            perms
+                .has(Permissions::VIEW_CHANNELS)
+                .then(|| channel_from_row(row, Vec::new(), &ows, Some(perms)))
+        })
+        .collect())
+}
+
+#[derive(sqlx::FromRow)]
+pub struct GuildRow {
+    pub id: i64,
+    pub name: String,
+    pub owner_id: i64,
+    pub created_at: time::OffsetDateTime,
+}
+
+impl From<GuildRow> for Guild {
+    fn from(row: GuildRow) -> Self {
+        Guild {
+            id: sf(row.id),
+            name: row.name,
+            owner_id: sf(row.owner_id),
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct RoleRow {
+    pub id: i64,
+    pub guild_id: i64,
+    pub name: String,
+    pub permissions: i64,
+    pub position: i32,
+}
+
+impl From<RoleRow> for Role {
+    fn from(row: RoleRow) -> Self {
+        Role {
+            id: sf(row.id),
+            guild_id: sf(row.guild_id),
+            name: row.name,
+            permissions: Permissions(row.permissions as u64),
+            position: row.position,
+        }
+    }
+}
+
+/// Loads a guild with channels and roles as seen by `user_id`.
+pub async fn load_guild_detail(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<GuildDetail> {
+    let access = guild_access(&state.db, guild_id, user_id).await?;
+    let guild: GuildRow =
+        sqlx::query_as("SELECT id, name, owner_id, created_at FROM guilds WHERE id = $1")
+            .bind(db_id(guild_id))
+            .fetch_one(&state.db)
+            .await?;
+    let roles: Vec<RoleRow> = sqlx::query_as(
+        "SELECT id, guild_id, name, permissions, position FROM roles
+         WHERE guild_id = $1 ORDER BY position, id",
+    )
+    .bind(db_id(guild_id))
+    .fetch_all(&state.db)
+    .await?;
+    let channels = visible_channels(state, guild_id, user_id, access).await?;
+    let visible = channels.iter().map(|c| c.id).collect();
+    let voice_states = crate::voice::guild_voice_states(state, guild_id, &visible).await?;
+    Ok(GuildDetail {
+        guild: guild.into(),
+        channels,
+        roles: roles.into_iter().map(Role::from).collect(),
+        my_permissions: access.permissions,
+        voice_states,
+    })
+}
+
+/// Member query; append a WHERE clause on `m.guild_id` / `m.user_id`.
+pub const MEMBER_SELECT: &str =
+    "SELECT u.id, u.username, u.home_server, u.display_name, m.joined_at,
+            COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}') AS roles
+     FROM members m
+     JOIN users u ON u.id = m.user_id
+     LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id";
+
+pub const MEMBER_GROUP: &str = "GROUP BY u.id, m.joined_at";
+
+#[derive(sqlx::FromRow)]
+pub struct MemberRow {
+    pub id: i64,
+    pub username: String,
+    pub home_server: Option<String>,
+    pub display_name: String,
+    pub joined_at: time::OffsetDateTime,
+    pub roles: Vec<i64>,
+}
+
+impl AppState {
+    pub fn member_from_row(&self, row: MemberRow) -> Member {
+        Member {
+            user: self.user_from_row(UserRow {
+                id: row.id,
+                username: row.username,
+                home_server: row.home_server,
+                display_name: row.display_name,
+            }),
+            roles: row.roles.into_iter().map(sf).collect(),
+            joined_at: row.joined_at,
+        }
+    }
+}
+
+/// Loads one member of a guild.
+pub async fn load_member(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Member> {
+    let row: MemberRow = sqlx::query_as(&format!(
+        "{MEMBER_SELECT} WHERE m.guild_id = $1 AND m.user_id = $2 {MEMBER_GROUP}"
+    ))
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("member"))?;
+    Ok(state.member_from_row(row))
+}

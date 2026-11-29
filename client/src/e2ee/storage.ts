@@ -7,7 +7,7 @@
 // not reveal anything. Without IndexedDB (private mode, tests) a
 // per-tab in-memory store is used.
 
-const DB_NAME = "opencom-e2ee";
+const DB_NAME = "rookla-e2ee";
 const STORE = "kv";
 const WRAP_KEY = "wrap-key";
 

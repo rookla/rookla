@@ -38,12 +38,12 @@ export interface StoredSession {
 }
 
 /** Storage key of the home session (the account the user logged in with). */
-export const HOME_SESSION_KEY = "opencom.session";
-const REMOTES_KEY = "opencom.remotes";
+export const HOME_SESSION_KEY = "rookla.session";
+const REMOTES_KEY = "rookla.remotes";
 
 /** Storage key of the session at another server, opened via federation. */
 export function remoteSessionKey(serverName: string): string {
-  return `opencom.remote:${serverName}`;
+  return `rookla.remote:${serverName}`;
 }
 
 export function loadSession(key: string = HOME_SESSION_KEY): StoredSession | null {
@@ -157,7 +157,7 @@ export class ApiClient {
   private refresh(): Promise<void> {
     // One refresh at a time per tab, and across tabs via a lock, because
     // refresh tokens are single use: reusing one revokes the session.
-    this.refreshing ??= withLock(`opencom.refresh:${this.storageKey}`, async () => {
+    this.refreshing ??= withLock(`rookla.refresh:${this.storageKey}`, async () => {
       // Another tab may have rotated the token meanwhile.
       const stored = loadSession(this.storageKey);
       if (stored && stored.apiBaseUrl === this.apiBaseUrl) {

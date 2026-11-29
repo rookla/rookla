@@ -27,7 +27,7 @@ export interface VoiceDevices {
   videoinput?: string;
 }
 
-const DEVICES_KEY = "opencom.voice.devices";
+const DEVICES_KEY = "rookla.voice.devices";
 
 export function loadDevices(): VoiceDevices {
   try {

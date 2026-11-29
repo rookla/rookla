@@ -6,7 +6,7 @@ import { useSession } from "../store/session";
 import { errorText } from "./common";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 
-const LAST_SERVER_KEY = "opencom.lastServer";
+const LAST_SERVER_KEY = "rookla.lastServer";
 
 function lastServer(): string {
   try {

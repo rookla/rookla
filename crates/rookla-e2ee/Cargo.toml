@@ -1,0 +1,36 @@
+[package]
+name = "rookla-e2ee"
+description = "Rookla end-to-end encryption (MLS via OpenMLS) for native and WebAssembly clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64.workspace = true
+chacha20poly1305 = "0.10"
+ed25519-dalek.workspace = true
+rookla-proto.workspace = true
+openmls = "0.9.2"
+openmls_basic_credential = "0.6"
+openmls_rust_crypto = "0.6"
+openmls_traits = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Random numbers and time come from the browser (Web Crypto, Date).
+getrandom = { workspace = true, features = ["js"] }
+openmls = { version = "0.9.2", features = ["js"] }
+wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-# OpenCom
+# Rookla
 
 A federated, open-source chat platform with Discord-style communities.
 Run your own server, keep your data, and still talk to everyone on the
@@ -8,7 +8,7 @@ network.
 
 ## Why
 
-Large centralized platforms are single points of control. OpenCom combines
+Large centralized platforms are single points of control. Rookla combines
 the familiar guild/channel model of Discord with federation in the spirit of
 Matrix, but with a deliberately simpler model: **every guild lives on one
 server**, users from other servers join it with signed federation tokens.
@@ -19,8 +19,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 
 | Path                    | Content                                    |
 |-------------------------|--------------------------------------------|
-| `crates/opencom-proto`  | Shared protocol types                      |
-| `crates/opencom-server` | Server (Rust, axum)                        |
+| `crates/rookla-proto`  | Shared protocol types                      |
+| `crates/rookla-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
 | `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
 | `docs/`                 | Architecture and protocol specification    |
@@ -34,7 +34,7 @@ Requirements: Rust (stable), Node.js 24+, optionally Docker.
 docker compose up -d postgres
 
 # Server on http://localhost:8080 (runs migrations on start)
-cargo run -p opencom-server
+cargo run -p rookla-server
 
 # Client on http://localhost:5173
 cd client
@@ -62,43 +62,43 @@ Server configuration uses environment variables:
 
 | Variable              | Default                | Meaning                          |
 |-----------------------|------------------------|----------------------------------|
-| `OPENCOM_SERVER_NAME` | `localhost:8080`       | Name used in user ids            |
-| `OPENCOM_BIND`        | `127.0.0.1:8080`       | Listen address                   |
-| `OPENCOM_PUBLIC_URL`  | `http://<server_name>` | Public base URL                  |
-| `OPENCOM_DATA_DIR`    | `./data`               | Signing key and other data       |
+| `ROOKLA_SERVER_NAME` | `localhost:8080`       | Name used in user ids            |
+| `ROOKLA_BIND`        | `127.0.0.1:8080`       | Listen address                   |
+| `ROOKLA_PUBLIC_URL`  | `http://<server_name>` | Public base URL                  |
+| `ROOKLA_DATA_DIR`    | `./data`               | Signing key and other data       |
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
-| `OPENCOM_WORKER_ID`   | `0`                    | Id worker, unique per process    |
-| `OPENCOM_REGISTRATION`| `open`                 | `open` or `closed`               |
-| `OPENCOM_ADMINS`      | empty                  | Comma-separated usernames of server operators |
-| `OPENCOM_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
-| `OPENCOM_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `OPENCOM_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS` |
-| `OPENCOM_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
-| `OPENCOM_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
-| `OPENCOM_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
-| `OPENCOM_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
-| `OPENCOM_FEDERATION_INSECURE_HTTP` | `false`  | Dev only: plain HTTP, private IPs |
-| `OPENCOM_LIVEKIT_URL` | none (voice off)       | LiveKit URL for clients, `wss://…` |
-| `OPENCOM_LIVEKIT_API_URL` | from `…_URL`       | LiveKit HTTP API as reachable from the server |
-| `OPENCOM_LIVEKIT_API_KEY` / `…_API_SECRET` | – | LiveKit API key pair (secret ≥ 32 chars) |
+| `ROOKLA_WORKER_ID`   | `0`                    | Id worker, unique per process    |
+| `ROOKLA_REGISTRATION`| `open`                 | `open` or `closed`               |
+| `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators |
+| `ROOKLA_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
+| `ROOKLA_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
+| `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS` |
+| `ROOKLA_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
+| `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
+| `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
+| `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
+| `ROOKLA_FEDERATION_INSECURE_HTTP` | `false`  | Dev only: plain HTTP, private IPs |
+| `ROOKLA_LIVEKIT_URL` | none (voice off)       | LiveKit URL for clients, `wss://…` |
+| `ROOKLA_LIVEKIT_API_URL` | from `…_URL`       | LiveKit HTTP API as reachable from the server |
+| `ROOKLA_LIVEKIT_API_KEY` / `…_API_SECRET` | – | LiveKit API key pair (secret ≥ 32 chars) |
 
 Voice and video channels need a [LiveKit](https://livekit.io) server whose
 webhooks point at `<public url>/api/v0/voice/webhook`. For development:
 
 ```sh
 docker compose up -d livekit   # dev key pair from docker/livekit.yaml
-OPENCOM_LIVEKIT_URL=ws://127.0.0.1:7880 \
-OPENCOM_LIVEKIT_API_KEY=opencom-dev \
-OPENCOM_LIVEKIT_API_SECRET=opencom-dev-only-livekit-secret-change-me \
-cargo run -p opencom-server
+ROOKLA_LIVEKIT_URL=ws://127.0.0.1:7880 \
+ROOKLA_LIVEKIT_API_KEY=rookla-dev \
+ROOKLA_LIVEKIT_API_SECRET=rookla-dev-only-livekit-secret-change-me \
+cargo run -p rookla-server
 ```
 
 Two federated servers plus Postgres, LiveKit and NATS:
 
 ```sh
 docker compose up --build
-# http://localhost:8081/.well-known/opencom
-# http://localhost:8082/.well-known/opencom
+# http://localhost:8081/.well-known/rookla
+# http://localhost:8082/.well-known/rookla
 ```
 
 Checks (same as CI):
@@ -106,7 +106,7 @@ Checks (same as CI):
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-DATABASE_URL=postgres://opencom:opencom-dev-only@127.0.0.1:5432/opencom cargo test
+DATABASE_URL=postgres://rookla:rookla-dev-only@127.0.0.1:5432/rookla cargo test
 cd client && npm run lint && npm run typecheck && npm test && npm run build
 ```
 

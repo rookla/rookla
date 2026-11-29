@@ -1,6 +1,6 @@
 {
   "app": {
-    "name": "OpenCom",
+    "name": "Rookla",
     "tagline": "Federated, open chat. Bring your own server."
   },
   "language": {
@@ -32,7 +32,7 @@
     "register": "Create account",
     "switchToRegister": "No account yet? Create one",
     "switchToLogin": "Already have an account? Log in",
-    "serverUnreachable": "Could not reach an OpenCom server at this address."
+    "serverUnreachable": "Could not reach a Rookla server at this address."
   },
   "status": {
     "connecting": "Connecting…",

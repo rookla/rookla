@@ -7,7 +7,7 @@ version = 2
 yanked = "deny"
 ignore = [
   # crypto-bigint 0.5 reaches us only through the NIST curves (P-256, P-384,
-  # K-256) of openmls_rust_crypto. OpenCom uses only the X25519/Ed25519
+  # K-256) of openmls_rust_crypto. Rookla uses only the X25519/Ed25519
   # ciphersuite (curve25519-dalek), so the affected code never handles our
   # secrets. Drop this once OpenMLS moves to elliptic-curve 0.14.
   { id = "RUSTSEC-2026-0387", reason = "affected curves are unused (see comment)" },

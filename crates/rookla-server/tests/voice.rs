@@ -1,0 +1,496 @@
+//! Voice channels against a mock LiveKit RoomService.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::routing::post;
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{Method, StatusCode};
+use rookla_proto::api::{Channel, ChannelKind, GuildDetail, Invite};
+use rookla_proto::voice::VoiceJoinResponse;
+use rookla_server::voice::livekit::{sign, verify};
+use rookla_server::voice::VoiceConfig;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+use common::{spawn, spawn_with, Session, TestServer};
+
+const KEY: &str = "devkey";
+const SECRET: &str = "a-test-secret-that-is-long-enough-for-livekit";
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Records every RoomService call as (method, body).
+#[derive(Clone, Default)]
+struct Mock {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl Mock {
+    async fn spawn() -> (Self, String) {
+        let mock = Self::default();
+        let app = Router::new()
+            .route("/twirp/livekit.RoomService/{method}", post(handle))
+            .with_state(mock.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (mock, format!("http://{addr}"))
+    }
+
+    /// Waits until a call matching `pred` was recorded.
+    async fn wait_for(&self, method: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..100 {
+            if let Some((_, body)) = self
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(m, b)| m == method && pred(b))
+            {
+                return body.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no {method} call: {:?}", self.calls.lock().unwrap());
+    }
+}
+
+async fn handle(
+    State(mock): State<Mock>,
+    Path(method): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let auth = headers["authorization"].to_str().unwrap();
+    let claims = verify(SECRET, auth.strip_prefix("Bearer ").unwrap()).expect("valid admin token");
+    assert_eq!(claims["iss"], KEY);
+    mock.calls.lock().unwrap().push((method.clone(), body));
+    Json(match method.as_str() {
+        "ListRooms" => json!({ "rooms": [] }),
+        "ListParticipants" => json!({ "participants": [] }),
+        _ => json!({}),
+    })
+}
+
+async fn spawn_voice(db: PgPool) -> (TestServer, Mock) {
+    let (mock, api_url) = Mock::spawn().await;
+    let srv = spawn_with(db, |c| {
+        c.voice = Some(VoiceConfig {
+            url: "ws://livekit.test".into(),
+            api_url,
+            api_key: KEY.into(),
+            api_secret: SECRET.into(),
+        });
+    })
+    .await;
+    (srv, mock)
+}
+
+struct Setup {
+    guild: String,
+    text: String,
+    voice: String,
+}
+
+async fn setup(srv: &TestServer, owner: &Session, members: &[&Session]) -> Setup {
+    let g: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &owner.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let guild = g.guild.id.to_string();
+    let voice: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{guild}/channels"),
+            &owner.token,
+            Some(json!({"name":"Lounge", "kind":"voice"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(voice.kind, ChannelKind::Voice);
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{guild}/invites"),
+            &owner.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    for m in members {
+        let _: GuildDetail = srv
+            .ok(
+                Method::POST,
+                &format!("/invites/{}", invite.code),
+                &m.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+    }
+    Setup {
+        guild,
+        text: g.channels[0].id.to_string(),
+        voice: voice.id.to_string(),
+    }
+}
+
+/// Sends a signed LiveKit webhook.
+async fn webhook(srv: &TestServer, secret: &str, body: Value) -> StatusCode {
+    let body = body.to_string();
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    let auth = sign(
+        secret,
+        &json!({
+            "iss": KEY,
+            "exp": exp,
+            "sha256": STANDARD.encode(Sha256::digest(body.as_bytes())),
+        }),
+    );
+    reqwest::Client::new()
+        .post(srv.url("/api/v0/voice/webhook"))
+        .header("authorization", auth)
+        .header("content-type", "application/webhook+json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn room(srv: &TestServer, channel: &str) -> String {
+    format!("{}/{channel}", srv.server_name)
+}
+
+async fn joined(srv: &TestServer, channel: &str, user: &str, sid: &str) {
+    let status = webhook(
+        srv,
+        SECRET,
+        json!({"event":"participant_joined","room":{"name":room(srv, channel)},
+               "participant":{"sid":sid,"identity":user}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+async fn connect(srv: &TestServer, token: &str) -> (Socket, Value) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let ready = next_event(&mut ws).await;
+    assert_eq!(ready["t"], "READY");
+    (ws, ready)
+}
+
+async fn next_event(ws: &mut Socket) -> Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for event")
+            .unwrap()
+            .unwrap();
+        if let Ws::Text(text) = msg {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+async fn next_of(ws: &mut Socket, t: &str) -> Value {
+    loop {
+        let ev = next_event(ws).await;
+        if ev["t"] == t {
+            return ev["d"].clone();
+        }
+    }
+}
+
+async fn voice_states(srv: &TestServer, s: &Session, guild: &str) -> Vec<Value> {
+    let g: Value = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{guild}"),
+            &s.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    g["voice_states"].as_array().unwrap().clone()
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn disabled_without_livekit(db: PgPool) {
+    let srv = spawn(db).await;
+    let owner = srv.register("owner").await;
+    let s = setup(&srv, &owner, &[]).await;
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/voice", s.voice),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["code"], "voice_unavailable");
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn join_token_and_webhooks(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+
+    let join: VoiceJoinResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/voice", s.voice),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(join.url, "ws://livekit.test");
+    assert!(join.can_speak && join.can_video);
+    let claims = verify(SECRET, &join.token).unwrap();
+    assert_eq!(claims["sub"], bob.id);
+    assert_eq!(claims["video"]["room"], room(&srv, &s.voice));
+    assert_eq!(
+        claims["video"]["canPublishSources"],
+        json!(["microphone", "camera", "screen_share", "screen_share_audio"])
+    );
+
+    // Text channels are not joinable; voice channels have no messages.
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/voice", s.text),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_channel"))
+    );
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/messages", s.voice),
+            Some(&bob.token),
+            Some(json!({"content":"hi"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Webhooks must be signed with the API secret.
+    let forged = webhook(
+        &srv,
+        "some-other-secret-that-is-long-enough",
+        json!({"event":"participant_joined","room":{"name":room(&srv, &s.voice)},
+               "participant":{"sid":"PA_1","identity":bob.id}}),
+    )
+    .await;
+    assert_eq!(forged, StatusCode::UNAUTHORIZED);
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+
+    let (mut ws, _) = connect(&srv, &owner.token).await;
+    joined(&srv, &s.voice, &bob.id, "PA_1").await;
+    let ev = next_of(&mut ws, "VOICE_STATE_UPDATE").await;
+    assert_eq!(ev["user"]["id"], bob.id);
+    assert_eq!(ev["channel_id"], s.voice);
+    assert_eq!(ev["server_muted"], false);
+    let states = voice_states(&srv, &owner, &s.guild).await;
+    assert_eq!(states.len(), 1);
+
+    // A late "left" of an older connection does not remove the state.
+    let left = |sid: &str| {
+        json!({"event":"participant_left","room":{"name":room(&srv, &s.voice)},
+               "participant":{"sid":sid,"identity":bob.id}})
+    };
+    webhook(&srv, SECRET, left("PA_0")).await;
+    assert_eq!(voice_states(&srv, &owner, &s.guild).await.len(), 1);
+    webhook(&srv, SECRET, left("PA_1")).await;
+    let ev = next_of(&mut ws, "VOICE_STATE_REMOVE").await;
+    assert_eq!(ev["user_id"], bob.id);
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn permission_changes_are_enforced(db: PgPool) {
+    let (srv, mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let s = setup(&srv, &owner, &[&bob, &carol]).await;
+    joined(&srv, &s.voice, &bob.id, "PA_b").await;
+
+    // Without MUTE_MEMBERS / MOVE_MEMBERS others cannot act on bob.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{}/members/{}/voice", s.guild, bob.id),
+            Some(&carol.token),
+            Some(json!({"muted": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}/voice/{}", s.voice, bob.id),
+            Some(&carol.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Server mute: the microphone is taken away now and on the next join.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{}/members/{}/voice", s.guild, bob.id),
+            Some(&owner.token),
+            Some(json!({"muted": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let update = mock
+        .wait_for("UpdateParticipant", |b| b["identity"] == bob.id.as_str())
+        .await;
+    assert_eq!(
+        update["permission"]["canPublishSources"],
+        json!(["CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"])
+    );
+    let join: VoiceJoinResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/voice", s.voice),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(!join.can_speak);
+    assert_eq!(
+        voice_states(&srv, &owner, &s.guild).await[0]["server_muted"],
+        true
+    );
+
+    // Denying CONNECT to @everyone removes bob from the room.
+    let _: Channel = srv
+        .ok(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{}", s.voice, s.guild),
+            &owner.token,
+            Some(json!({"kind":"role","deny":"1024"})),
+            StatusCode::OK,
+        )
+        .await;
+    mock.wait_for("RemoveParticipant", |b| {
+        b["identity"] == bob.id.as_str() && b["room"] == room(&srv, &s.voice).as_str()
+    })
+    .await;
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/voice", s.voice),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Deleting the channel deletes the room.
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}/overwrites/{}", s.voice, s.guild),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    joined(&srv, &s.voice, &carol.id, "PA_c").await;
+    assert_eq!(voice_states(&srv, &owner, &s.guild).await.len(), 1);
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}", s.voice),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    mock.wait_for("DeleteRoom", |b| b["room"] == room(&srv, &s.voice).as_str())
+        .await;
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn disconnect_and_kick(db: PgPool) {
+    let (srv, mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+
+    joined(&srv, &s.voice, &bob.id, "PA_1").await;
+    // Users can disconnect themselves.
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}/voice/{}", s.voice, bob.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+
+    // Kicked members are removed from voice.
+    joined(&srv, &s.voice, &bob.id, "PA_2").await;
+    mock.calls.lock().unwrap().clear();
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/{}", s.guild, bob.id),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    mock.wait_for("RemoveParticipant", |b| b["identity"] == bob.id.as_str())
+        .await;
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+
+    // Joins of non-members (old token) are rejected on the webhook.
+    mock.calls.lock().unwrap().clear();
+    joined(&srv, &s.voice, &bob.id, "PA_3").await;
+    mock.wait_for("RemoveParticipant", |b| b["identity"] == bob.id.as_str())
+        .await;
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+}

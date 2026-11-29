@@ -15,16 +15,16 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: opencom
-          POSTGRES_PASSWORD: opencom-ci
-          POSTGRES_DB: opencom
+          POSTGRES_USER: rookla
+          POSTGRES_PASSWORD: rookla-ci
+          POSTGRES_DB: rookla
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U opencom"
+          --health-cmd "pg_isready -U rookla"
           --health-interval 2s
           --health-retries 15
     env:
-      DATABASE_URL: postgres://opencom:opencom-ci@127.0.0.1:5432/opencom
+      DATABASE_URL: postgres://rookla:rookla-ci@127.0.0.1:5432/rookla
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,7 +34,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: rustup target add wasm32-unknown-unknown
-      - run: cargo clippy -p opencom-e2ee --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo clippy -p rookla-e2ee --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo test --locked
 
   cargo-deny:
@@ -55,7 +55,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: client/package-lock.json
-      # The E2EE module (crates/opencom-e2ee) is compiled to WebAssembly.
+      # The E2EE module (crates/rookla-e2ee) is compiled to WebAssembly.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

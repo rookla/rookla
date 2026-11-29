@@ -1,4 +1,4 @@
-# OpenCom Protocol (draft, version 0.1)
+# Rookla Protocol (draft, version 0.1)
 
 Status: **draft**. Only the parts marked *implemented* exist today.
 
@@ -24,7 +24,7 @@ Status: **draft**. Only the parts marked *implemented* exist today.
 
 ## Discovery – *implemented*
 
-`GET /.well-known/opencom`
+`GET /.well-known/rookla`
 
 No authentication; CORS allowed from any origin without credentials.
 
@@ -50,7 +50,7 @@ No authentication; CORS allowed from any origin without credentials.
 Base: `{api_base_url}` (e.g. `https://chat.example.org/api/v0`).
 Authenticated endpoints need `Authorization: Bearer <access_token>`.
 Request bodies are JSON, at most 64 KiB. Payload types are defined in
-`crates/opencom-proto/src/api.rs`.
+`crates/rookla-proto/src/api.rs`.
 
 Errors always look like `{"code": "missing_permissions", "message": "..."}`.
 Resources the caller may not see return **404**, never 403, so their
@@ -72,7 +72,7 @@ existence is not revealed.
   valid 30 days, **single use**. Each refresh returns a new pair. Presenting
   an already used refresh token revokes the whole token family (theft
   detection), forcing a new login.
-- Registration can be disabled with `OPENCOM_REGISTRATION=closed`.
+- Registration can be disabled with `ROOKLA_REGISTRATION=closed`.
 
 ### Resources
 
@@ -150,7 +150,7 @@ Guild channels carry their `overwrites` and the receiving user's
 ### Voice and video – *implemented*
 
 Voice channels (`kind: "voice"`) have no messages. Media goes through the
-LiveKit SFU of the server hosting the guild; OpenCom only authorizes and
+LiveKit SFU of the server hosting the guild; Rookla only authorizes and
 tracks. Rooms are named `<server name>/<channel id>`, participant
 identities are the user's id on that server.
 
@@ -229,7 +229,7 @@ moderators exist there), or when a guild moderator escalates them.
 
 ### Server operators – *implemented*
 
-Operators are the local users listed in `OPENCOM_ADMINS`.
+Operators are the local users listed in `ROOKLA_ADMINS`.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -268,7 +268,7 @@ evenly over `seconds`). Exceeding one returns **429** with
 | gateway connections | user | 10 concurrent (close 4008) |
 
 The client IP is the TCP peer address. `X-Forwarded-For` is only honored
-when the peer is the configured `OPENCOM_TRUSTED_PROXY` (then its
+when the peer is the configured `ROOKLA_TRUSTED_PROXY` (then its
 right-most entry is used). Limits are per server process; a cluster needs
 a shared limiter (planned).
 
@@ -283,7 +283,7 @@ Requests time out after 30 s (503 `timeout`). Responses carry
 
 DMs are end-to-end encrypted with **MLS** (RFC 9420, ciphersuite
 `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) via OpenMLS. Clients run the
-`opencom-e2ee` crate compiled to WebAssembly. Servers never see plaintext;
+`rookla-e2ee` crate compiled to WebAssembly. Servers never see plaintext;
 they only see who talks to whom, when, and message sizes (padded to 64
 bytes). New DMs are encrypted by default (`CreateDmRequest.encrypted`,
 default `true`); `POST /channels/{id}/encryption` switches an existing DM on
@@ -291,7 +291,7 @@ default `true`); `POST /channels/{id}/encryption` switches an existing DM on
 `Channel.encrypted = true` and accept only MLS messages.
 
 All binary MLS data travels as unpadded base64url. Types live in
-`crates/opencom-proto/src/e2ee.rs`.
+`crates/rookla-proto/src/e2ee.rs`.
 
 ### Encrypted guild channels
 
@@ -299,7 +299,7 @@ Guild **text** channels can be switched on with the same
 `POST /channels/{id}/encryption` by users with `MANAGE_CHANNELS` (one-way,
 audit-logged as `channel_update` with `encrypted=true`). It is refused with
 `channel_too_large` if the users who can view the channel have more than
-**200 devices**. The group id is `"opencom-ch\0<server>\0<channel id>"`.
+**200 devices**. The group id is `"rookla-ch\0<server>\0<channel id>"`.
 
 - The participants of the group are the users who can **view** the
   channel, as computed by the hosting server from roles and overwrites;
@@ -331,7 +331,7 @@ signature key. The user's **home server** certifies it:
 A **device certificate** is `{payload, key_id, signature}`: `payload` is
 JSON `{v:1, user, device_id, signature_key, issued_at}` and `signature` is
 Ed25519 by the home server's key `key_id` (from its discovery document)
-over `"opencom-device-cert-v1\0" || payload`. The certificate JSON is the
+over `"rookla-device-cert-v1\0" || payload`. The certificate JSON is the
 device's MLS basic credential identity, so every member verifies every
 other member against the published key of *that user's* home server: a
 hosting server cannot inject devices for users of other servers. Uploaded
@@ -339,7 +339,7 @@ key packages must carry exactly the device's certificate and key.
 
 ### Delivery service (hosting server)
 
-The group id of a DM is `"opencom-dm\0<hosting server>\0<channel id>"`.
+The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -394,7 +394,7 @@ The backup key is 32 random bytes shown once as a **recovery key**
 (Crockford base32, groups of four). Each entry is the decrypted payload plus
 its verified sender, sealed with XChaCha20-Poly1305; the associated data
 binds it to server, channel and message id. `key_check` is the first 16
-bytes of `SHA-256("opencom-backup-check-v1\0" || key)`.
+bytes of `SHA-256("rookla-backup-check-v1\0" || key)`.
 
 ### Federation
 
@@ -455,10 +455,10 @@ to each other only through **signed S2S requests**.
 
 | Variable | Meaning |
 |----------|---------|
-| `OPENCOM_FEDERATION` | `open` (default), `allowlist` or `closed` |
-| `OPENCOM_FEDERATION_ALLOWLIST` | comma-separated server names (mode `allowlist`) |
-| `OPENCOM_FEDERATION_BLOCKLIST` | comma-separated server names, always refused |
-| `OPENCOM_FEDERATION_INSECURE_HTTP` | `true` only for development: allows `http` and private/loopback targets |
+| `ROOKLA_FEDERATION` | `open` (default), `allowlist` or `closed` |
+| `ROOKLA_FEDERATION_ALLOWLIST` | comma-separated server names (mode `allowlist`) |
+| `ROOKLA_FEDERATION_BLOCKLIST` | comma-separated server names, always refused |
+| `ROOKLA_FEDERATION_INSECURE_HTTP` | `true` only for development: allows `http` and private/loopback targets |
 
 The policy applies in both directions: issuing tokens, accepting sessions,
 sending and receiving S2S requests. Denied requests return 403
@@ -471,7 +471,7 @@ after 10 s and accept at most 256 KiB.
 
 ### Discovery and keys
 
-A server fetches `https://{server}/.well-known/opencom` and caches it for
+A server fetches `https://{server}/.well-known/rookla` and caches it for
 10 minutes. The document's `server_name` must equal the requested server.
 Keys are looked up by `kid`; an unknown `kid` triggers one refetch (key
 rotation), at most every 30 s per server.
@@ -482,7 +482,7 @@ rotation), at most every 30 s per server.
 the home server returns `{token, audience, expires_in}`.
 
 PASETO `v4.public`, signed with the home server key, implicit assertion
-`opencom:federation:v1` (access tokens use `opencom:access:v1`, so neither
+`rookla:federation:v1` (access tokens use `rookla:access:v1`, so neither
 can stand in for the other). Claims:
 
 | Claim | Value |
@@ -535,17 +535,17 @@ Headers:
 
 | Header | Content |
 |--------|---------|
-| `OpenCom-Origin` | sending server name |
-| `OpenCom-Destination` | receiving server name |
-| `OpenCom-Timestamp` | Unix seconds |
-| `OpenCom-Request-Id` | random id, at most 128 characters |
-| `OpenCom-Key-Id` | `kid` of the signing key |
-| `OpenCom-Signature` | Ed25519 signature, base64url without padding |
+| `Rookla-Origin` | sending server name |
+| `Rookla-Destination` | receiving server name |
+| `Rookla-Timestamp` | Unix seconds |
+| `Rookla-Request-Id` | random id, at most 128 characters |
+| `Rookla-Key-Id` | `kid` of the signing key |
+| `Rookla-Signature` | Ed25519 signature, base64url without padding |
 
 The signature covers these lines, joined with `\n`:
 
 ```text
-opencom-s2s-v1
+rookla-s2s-v1
 <METHOD>
 <request path>
 <origin>

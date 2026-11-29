@@ -1,0 +1,159 @@
+//! The current user, their guilds and direct messages.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::Json;
+use rookla_proto::api::{Channel, CreateDmRequest, Guild, User};
+use rookla_proto::gateway::ServerEvent;
+
+use super::{load_channel, load_user, ChannelRow, GuildRow, CHANNEL_COLUMNS, KIND_DM};
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::events::Topic;
+use crate::state::{db_id, sf, AppState};
+
+pub async fn me(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<User>> {
+    Ok(Json(load_user(&state, me).await?))
+}
+
+pub async fn my_guilds(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Vec<Guild>>> {
+    let rows: Vec<GuildRow> = sqlx::query_as(
+        "SELECT g.id, g.name, g.owner_id, g.created_at FROM guilds g
+         JOIN members m ON m.guild_id = g.id WHERE m.user_id = $1 ORDER BY m.joined_at",
+    )
+    .bind(db_id(me))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(Guild::from).collect()))
+}
+
+/// Lists the DM channels of a user.
+pub async fn list_dms(state: &AppState, user: rookla_proto::Snowflake) -> ApiResult<Vec<Channel>> {
+    let rows: Vec<ChannelRow> = sqlx::query_as(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM channels
+         WHERE kind = {KIND_DM} AND id IN (SELECT channel_id FROM dm_participants WHERE user_id = $1)
+         ORDER BY id DESC"
+    ))
+    .bind(db_id(user))
+    .fetch_all(&state.db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(load_channel(state, row).await?);
+    }
+    Ok(out)
+}
+
+pub async fn my_dms(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Vec<Channel>>> {
+    Ok(Json(list_dms(&state, me).await?))
+}
+
+/// Opens (or returns the existing) DM channel with another user.
+pub async fn create_dm(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<CreateDmRequest>,
+) -> ApiResult<Json<Channel>> {
+    state.rate_limit(&format!("dm:{me}"), state.config.limits.dms)?;
+    // DMs with users of other servers are hosted here; their server is
+    // notified first (and confirms the user exists).
+    let (other, preset_channel) = if req.recipient.server_name() != state.config.server_name {
+        crate::federation::prepare_remote_dm(&state, me, &req.recipient).await?
+    } else {
+        let other: i64 =
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL")
+                .bind(req.recipient.localpart())
+                .fetch_optional(&state.db)
+                .await?
+                .ok_or_else(|| ApiError::not_found("user"))?;
+        (sf(other), None)
+    };
+    if other == me {
+        return Err(ApiError::bad_request(
+            "invalid_recipient",
+            "cannot DM yourself",
+        ));
+    }
+    let (a, b) = if me < other { (me, other) } else { (other, me) };
+
+    let existing: Option<i64> =
+        sqlx::query_scalar("SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2")
+            .bind(db_id(a))
+            .bind(db_id(b))
+            .fetch_optional(&state.db)
+            .await?;
+
+    let channel_id = match existing {
+        Some(id) => id,
+        None => {
+            let id = preset_channel.unwrap_or_else(|| db_id(state.ids.next()));
+            let mut tx = state.db.begin().await?;
+            sqlx::query("INSERT INTO channels (id, kind, encrypted) VALUES ($1, $2, $3)")
+                .bind(id)
+                .bind(KIND_DM)
+                .bind(req.encrypted.unwrap_or(true))
+                .execute(&mut *tx)
+                .await?;
+            let inserted = sqlx::query(
+                "INSERT INTO dm_pairs (user_a, user_b, channel_id) VALUES ($1, $2, $3)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(db_id(a))
+            .bind(db_id(b))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            if inserted.rows_affected() == 0 {
+                // Lost a race with a concurrent request: use its channel.
+                tx.rollback().await?;
+                sqlx::query_scalar(
+                    "SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2",
+                )
+                .bind(db_id(a))
+                .bind(db_id(b))
+                .fetch_one(&state.db)
+                .await?
+            } else {
+                sqlx::query(
+                    "INSERT INTO dm_participants (channel_id, user_id) VALUES ($1, $2), ($1, $3)",
+                )
+                .bind(id)
+                .bind(db_id(a))
+                .bind(db_id(b))
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                let row = fetch_channel(&state, id).await?;
+                let channel = load_channel(&state, row).await?;
+                for user in [a, b] {
+                    state.bus.publish(
+                        Topic::User(user),
+                        ServerEvent::ChannelCreate(channel.clone()),
+                    );
+                }
+                return Ok(Json(channel));
+            }
+        }
+    };
+    let row = fetch_channel(&state, channel_id).await?;
+    Ok(Json(load_channel(&state, row).await?))
+}
+
+pub(crate) async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?)
+}

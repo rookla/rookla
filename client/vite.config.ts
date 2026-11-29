@@ -18,7 +18,7 @@ const CSP = [
 
 function cspPlugin(): Plugin {
   return {
-    name: "opencom-csp",
+    name: "rookla-csp",
     apply: "build",
     transformIndexHtml: () => [
       {

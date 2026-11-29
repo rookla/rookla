@@ -1,18 +1,18 @@
-# Local development: two independent OpenCom servers for federation testing,
+# Local development: two independent Rookla servers for federation testing,
 # plus Postgres, LiveKit (voice) and NATS (used once clustering lands).
 services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: opencom
-      POSTGRES_PASSWORD: opencom-dev-only
-      POSTGRES_DB: opencom
+      POSTGRES_USER: rookla
+      POSTGRES_PASSWORD: rookla-dev-only
+      POSTGRES_DB: rookla
     ports: ["127.0.0.1:5432:5432"]
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./docker/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "opencom"]
+      test: ["CMD", "pg_isready", "-U", "rookla"]
       interval: 2s
       retries: 15
 
@@ -35,13 +35,13 @@ services:
   server-a:
     build: .
     environment:
-      OPENCOM_SERVER_NAME: server-a.localhost:8081
-      OPENCOM_PUBLIC_URL: http://server-a.localhost:8081
-      DATABASE_URL: postgres://opencom:opencom-dev-only@postgres:5432/opencom_a
-      OPENCOM_LIVEKIT_URL: ws://localhost:7880
-      OPENCOM_LIVEKIT_API_URL: http://livekit:7880
-      OPENCOM_LIVEKIT_API_KEY: opencom-dev
-      OPENCOM_LIVEKIT_API_SECRET: opencom-dev-only-livekit-secret-change-me
+      ROOKLA_SERVER_NAME: server-a.localhost:8081
+      ROOKLA_PUBLIC_URL: http://server-a.localhost:8081
+      DATABASE_URL: postgres://rookla:rookla-dev-only@postgres:5432/rookla_a
+      ROOKLA_LIVEKIT_URL: ws://localhost:7880
+      ROOKLA_LIVEKIT_API_URL: http://livekit:7880
+      ROOKLA_LIVEKIT_API_KEY: rookla-dev
+      ROOKLA_LIVEKIT_API_SECRET: rookla-dev-only-livekit-secret-change-me
     depends_on:
       postgres: { condition: service_healthy }
     ports: ["127.0.0.1:8081:8080"]
@@ -50,13 +50,13 @@ services:
   server-b:
     build: .
     environment:
-      OPENCOM_SERVER_NAME: server-b.localhost:8082
-      OPENCOM_PUBLIC_URL: http://server-b.localhost:8082
-      DATABASE_URL: postgres://opencom:opencom-dev-only@postgres:5432/opencom_b
-      OPENCOM_LIVEKIT_URL: ws://localhost:7880
-      OPENCOM_LIVEKIT_API_URL: http://livekit:7880
-      OPENCOM_LIVEKIT_API_KEY: opencom-dev
-      OPENCOM_LIVEKIT_API_SECRET: opencom-dev-only-livekit-secret-change-me
+      ROOKLA_SERVER_NAME: server-b.localhost:8082
+      ROOKLA_PUBLIC_URL: http://server-b.localhost:8082
+      DATABASE_URL: postgres://rookla:rookla-dev-only@postgres:5432/rookla_b
+      ROOKLA_LIVEKIT_URL: ws://localhost:7880
+      ROOKLA_LIVEKIT_API_URL: http://livekit:7880
+      ROOKLA_LIVEKIT_API_KEY: rookla-dev
+      ROOKLA_LIVEKIT_API_SECRET: rookla-dev-only-livekit-secret-change-me
     depends_on:
       postgres: { condition: service_healthy }
     ports: ["127.0.0.1:8082:8080"]

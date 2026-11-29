@@ -1,6 +1,6 @@
-# OpenCom Architecture
+# Rookla Architecture
 
-OpenCom is a federated chat platform with Discord-style communities
+Rookla is a federated chat platform with Discord-style communities
 ("guilds", channels, roles). Anyone can run a server and join the network.
 Design goals, in priority order: **security**, **scalability**, **simplicity
 of self-hosting**.
@@ -17,7 +17,7 @@ When Alice (home server A) uses a guild on server B:
 1. A issues Alice a short-lived **federation token** signed with A's server
    key; its audience is B.
 2. Alice's client presents the token to B.
-3. B fetches `https://A/.well-known/opencom`, caches A's public key and
+3. B fetches `https://A/.well-known/rookla`, caches A's public key and
    verifies the token.
 4. B now treats Alice as `@alice:A` and applies the guild's permissions.
 5. B issues Alice its own access and refresh tokens; from then on her
@@ -48,10 +48,10 @@ this.
 
 ### Crates
 
-- `crates/opencom-proto` – wire types shared by everything: ids, user ids,
+- `crates/rookla-proto` – wire types shared by everything: ids, user ids,
   discovery document, later events and API payloads.
-- `crates/opencom-server` – the server binary.
-- `crates/opencom-e2ee` – MLS for clients (OpenMLS), built natively for
+- `crates/rookla-server` – the server binary.
+- `crates/rookla-e2ee` – MLS for clients (OpenMLS), built natively for
   tests and as WebAssembly (`npm run wasm`) for the web and desktop app.
 
 ## Identity and keys

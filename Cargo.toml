@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/opencom-proto", "crates/opencom-server", "crates/opencom-e2ee"]
+members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee"]
 # The desktop app has its own build (driven by the Tauri CLI).
 exclude = ["client/src-tauri"]
 
@@ -36,8 +36,8 @@ tower-http = { version = "0.6", features = ["trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
-opencom-e2ee = { path = "crates/opencom-e2ee" }
-opencom-proto = { path = "crates/opencom-proto" }
+rookla-e2ee = { path = "crates/rookla-e2ee" }
+rookla-proto = { path = "crates/rookla-proto" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -8,15 +8,15 @@ rtc:
   use_external_ip: false
   node_ip: 127.0.0.1
 keys:
-  opencom-dev: opencom-dev-only-livekit-secret-change-me
+  rookla-dev: rookla-dev-only-livekit-secret-change-me
 logging:
   level: info
-# Webhooks tell OpenCom who is connected. All listed servers receive every
+# Webhooks tell Rookla who is connected. All listed servers receive every
 # event and ignore rooms of other servers (rooms are "<server>/<channel>").
 webhook:
-  api_key: opencom-dev
+  api_key: rookla-dev
   urls:
-    # `cargo run -p opencom-server` on the host
+    # `cargo run -p rookla-server` on the host
     - http://host.docker.internal:8080/api/v0/voice/webhook
     # the two compose servers
     - http://server-a:8080/api/v0/voice/webhook

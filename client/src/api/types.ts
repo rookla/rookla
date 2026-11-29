@@ -1,4 +1,4 @@
-// TypeScript mirrors of `crates/opencom-proto`. Ids are decimal strings.
+// TypeScript mirrors of `crates/rookla-proto`. Ids are decimal strings.
 
 export type Id = string;
 
@@ -25,7 +25,7 @@ export interface GuildDetail extends Guild {
 
 export type ChannelKind = "text" | "dm" | "voice";
 
-/** A user connected to a voice channel (`crates/opencom-proto/src/voice.rs`). */
+/** A user connected to a voice channel (`crates/rookla-proto/src/voice.rs`). */
 export interface VoiceState {
   guild_id: Id;
   channel_id: Id;
@@ -92,7 +92,7 @@ export interface Message {
 }
 
 // ------------------------------------------------- end-to-end encryption
-// Mirrors `crates/opencom-proto/src/e2ee.rs`. Binary data is base64url.
+// Mirrors `crates/rookla-proto/src/e2ee.rs`. Binary data is base64url.
 
 export type EncryptedKind = "application" | "commit";
 

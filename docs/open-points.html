@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenCom Open Points</title>
+<title>Rookla Open Points</title>
 <style>
   :root {
     --bg: #f4f5f7; --surface: #fff; --surface-2: #eef0f3; --text: #1d1f24; --muted: #5c6370;
@@ -61,7 +61,7 @@
 </head>
 <body>
 <main>
-  <h1>OpenCom – Open Points</h1>
+  <h1>Rookla – Open Points</h1>
   <p class="sub">Everything that is not done yet, grouped by area. Maintained in <code>docs/open-points.html</code>; edit the <code>ITEMS</code> list at the bottom of this file.</p>
 
   <div class="stats" id="stats"></div>
@@ -88,7 +88,7 @@ const ITEMS = [
   { area: "Federation (M2)", status: "open", priority: "low", title: "Two DM channels when both sides start a DM",
     note: "If both users open a DM from their own server, two channels exist; the client prefers an existing remote one." },
   { area: "Federation (M2)", status: "open", priority: "normal", title: "Discovery delegation",
-    note: "Discovery assumes https://{server_name}/.well-known/opencom; no delegation to another host (SRV or well-known redirect)." },
+    note: "Discovery assumes https://{server_name}/.well-known/rookla; no delegation to another host (SRV or well-known redirect)." },
   { area: "Federation (M2)", status: "open", priority: "low", title: "Path-rewriting reverse proxies break S2S signatures",
     note: "The signature covers the request path; document the requirement or sign the logical path." },
   { area: "Federation (M2)", status: "open", priority: "low", title: "Remote display names go stale",
@@ -157,14 +157,14 @@ const ITEMS = [
   // ---------------------------------------------------------------- Desktop & distribution
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",
     note: "Only the bare executable was built; bundling downloads WiX/NSIS. Code signing still to decide." },
-  { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (opencom://) for invites", note: "" },
+  { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (rookla://) for invites", note: "" },
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Release pipeline",
     note: "CI builds for Windows/macOS/Linux, versioning, auto-update (signed)." },
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Operator guide",
     note: "TLS reverse proxy, backups, upgrades, legal duties of server operators." },
 
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Decide the license before going public",
-    note: "Currently AGPL-3.0-or-later for everything (repo is private). Options: keep AGPL; MIT for everything; or AGPL for the server with MIT/Apache-2.0 for opencom-proto and the client (recommended). Switching is easy while keksi2k is the only author; later it needs every contributor's consent." },
+    note: "Currently AGPL-3.0-or-later for everything (repo is private). Options: keep AGPL; MIT for everything; or AGPL for the server with MIT/Apache-2.0 for rookla-proto and the client (recommended). Switching is easy while keksi2k is the only author; later it needs every contributor's consent." },
 
   // ---------------------------------------------------------------- Later milestones
   { area: "Voice", status: "open", priority: "normal", title: "Voice calls in DMs",
@@ -174,7 +174,7 @@ const ITEMS = [
   { area: "Voice", status: "open", priority: "normal", title: "Voice states for newly visible channels",
     note: "When a permission change reveals a voice channel (CHANNEL_CREATE), its current participants only appear after the next READY or join/leave." },
   { area: "Voice", status: "open", priority: "normal", title: "Production LiveKit setup in the operator guide",
-    note: "TLS (wss), TURN/UDP ports, node_ip / external IP, separate API key per OpenCom server, webhook URL. docker/livekit.yaml is dev-only." },
+    note: "TLS (wss), TURN/UDP ports, node_ip / external IP, separate API key per Rookla server, webhook URL. docker/livekit.yaml is dev-only." },
   { area: "Voice", status: "open", priority: "low", title: "Move members between voice channels, user limit, push-to-talk, per-user volume", note: "" },
   { area: "Voice", status: "open", priority: "normal", title: "Local voice dev setup fails in Firefox",
     note: "docker/livekit.yaml announces only 127.0.0.1; Firefox ignores loopback ICE candidates (media.peerconnection.ice.loopback=false) and hides host addresses, so ICE fails ('could not connect to the voice server'). Workaround: set that pref to true, or use Chrome. Fix: announce the LAN IP and bind the RTC ports accordingly. Also check why clicking an existing voice channel after a failed join only showed the device settings." },
@@ -210,7 +210,7 @@ const ITEMS = [
   { area: "E2EE (M5)", status: "open", priority: "normal", title: "Multiple tabs",
     note: "Only one tab per browser profile can use encryption (Web Lock); other tabs show 'active in another tab'. A SharedWorker could serve all tabs." },
   { area: "E2EE (M5)", status: "open", priority: "low", title: "WebAssembly size",
-    note: "opencom_e2ee_bg.wasm is ~2 MB (760 kB gzip), loaded lazily. Try opt-level=z/LTO for the wasm build and dropping unused ciphersuites." },
+    note: "rookla_e2ee_bg.wasm is ~2 MB (760 kB gzip), loaded lazily. Try opt-level=z/LTO for the wasm build and dropping unused ciphersuites." },
   { area: "E2EE (M5)", status: "open", priority: "low", title: "OpenMLS upgrade (RUSTSEC-2026-0387)",
     note: "crypto-bigint 0.5 advisory is ignored in deny.toml because only unused NIST curves pull it in. Upgrade once OpenMLS 0.10 is stable." },
   { area: "E2EE (M5)", status: "open", priority: "low", title: "Edits/deletes of encrypted messages",
@@ -253,7 +253,7 @@ const ITEMS = [
 const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];
 const LABEL = { open: "Open", progress: "In progress", done: "Done" };
 let status = "all";
-try { status = localStorage.getItem("opencom.op.status") || "all"; } catch (e) { /* storage unavailable */ }
+try { status = localStorage.getItem("rookla.op.status") || "all"; } catch (e) { /* storage unavailable */ }
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -301,7 +301,7 @@ $("status").addEventListener("click", (e) => {
   const k = e.target.closest("button")?.dataset.k;
   if (!k) return;
   status = k;
-  try { localStorage.setItem("opencom.op.status", k); } catch (err) { /* ignore */ }
+  try { localStorage.setItem("rookla.op.status", k); } catch (err) { /* ignore */ }
   renderControls(); renderList();
 });
 $("q").addEventListener("input", renderList);
