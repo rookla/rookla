@@ -130,17 +130,17 @@ highest role, and cannot grant permissions they lack.
 
 A guild channel can override the channel-scoped permissions (VIEW_CHANNELS,
 SEND_MESSAGES, READ_HISTORY, MANAGE_MESSAGES, MANAGE_CHANNELS) for a role
-(, the guild id targets ) or a single member
-(). They are applied in this order:
+(`kind: "role"`; the guild id targets `@everyone`) or a single member
+(`kind: "member"`). They are applied in this order:
 
-1. the  overwrite,
+1. the `@everyone` overwrite,
 2. all overwrites of the member's roles combined (denies, then allows),
 3. the member's own overwrite.
 
-Owner and ADMINISTRATOR are never restricted. A bit in both  and
- counts as denied. The same no-escalation rules as for roles apply.
-Guild channels carry their  and the receiving user's
-; channels without VIEW_CHANNELS are omitted entirely.
+Owner and ADMINISTRATOR are never restricted. A bit in both `allow` and
+`deny` counts as denied. The same no-escalation rules as for roles apply.
+Guild channels carry their `overwrites` and the receiving user's
+`my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
 
 ## Gateway – *implemented*
 
