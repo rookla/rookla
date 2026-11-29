@@ -166,6 +166,14 @@ const ITEMS = [
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Decide the license before going public",
     note: "Currently AGPL-3.0-or-later for everything (repo is private). Options: keep AGPL; MIT for everything; or AGPL for the server with MIT/Apache-2.0 for rookla-proto and the client (recommended). Switching is easy while keksi2k is the only author; later it needs every contributor's consent." },
 
+  // ---------------------------------------------------------------- Name: Rookla
+  { area: "Name (Rookla)", status: "open", priority: "normal", title: "Move the repository to the rookla GitHub organization",
+    note: "Settings → Transfer. Then update the repository URL in Cargo.toml and client/src-tauri/Cargo.toml and the local git remote." },
+  { area: "Name (Rookla)", status: "open", priority: "normal", title: "Trademark check before going public",
+    note: "TMview: no identical mark; similar ones in software classes: Bookla (EUIPO, cl. 9), COOKLA (FR, cl. 9/42), ROOKLY (US, cl. 41/42). Ask a trademark lawyer before filing (EU filing from 850 EUR)." },
+  { area: "Name (Rookla)", status: "open", priority: "low", title: "Project e-mail and website",
+    note: "rookla.org is registered at Cloudflare: set up email routing (e.g. contact@rookla.org) and a simple landing page." },
+
   // ---------------------------------------------------------------- Later milestones
   { area: "Voice", status: "open", priority: "normal", title: "Voice calls in DMs",
     note: "M4 covers guild voice channels only. DM calls need a room per DM on the hosting server and a ring/accept flow." },
