@@ -31,6 +31,18 @@ export interface Channel {
   topic: string | null;
   position: number;
   recipients?: User[];
+  overwrites?: PermissionOverwrite[];
+  /** My permissions in this guild channel (set by the server). */
+  my_permissions?: string;
+}
+
+export type OverwriteKind = "role" | "member";
+
+export interface PermissionOverwrite {
+  id: Id;
+  kind: OverwriteKind;
+  allow: string;
+  deny: string;
 }
 
 export interface Role {
@@ -120,6 +132,16 @@ export const Permission = {
   BAN_MEMBERS: 1n << 9n,
   ADMINISTRATOR: 1n << 31n,
 } as const;
+
+/** Permissions that channel overwrites can change. */
+export const CHANNEL_SCOPED: bigint =
+  Permission.VIEW_CHANNELS |
+  Permission.SEND_MESSAGES |
+  Permission.READ_HISTORY |
+  Permission.MANAGE_MESSAGES |
+  Permission.MANAGE_CHANNELS;
+
+export type PermissionName = keyof typeof Permission;
 
 export function hasPermission(perms: string, wanted: bigint): boolean {
   const p = BigInt(perms);

@@ -20,9 +20,10 @@ function useChannel(): { channel: Channel | null; perms: string | null } {
       if (!channelId) return { channel: null, perms: null };
       if (guildId === "@me") return { channel: s.dms[channelId] ?? null, perms: null };
       const g = s.guilds[guildId];
+      const channel = g?.channels.find((c) => c.id === channelId) ?? null;
       return {
-        channel: g?.channels.find((c) => c.id === channelId) ?? null,
-        perms: g?.my_permissions ?? null,
+        channel,
+        perms: channel?.my_permissions ?? g?.my_permissions ?? null,
       };
     }),
   );

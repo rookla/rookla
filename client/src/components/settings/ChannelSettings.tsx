@@ -1,0 +1,260 @@
+import { useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+
+import { hasPermission, Permission, type Channel, type GuildDetail, type OverwriteKind } from "../../api/types";
+import { useChat } from "../../store/chat";
+import { useGuildMembers } from "../../store/hooks";
+import { useApi } from "../../store/session";
+import { errorText, Modal } from "../common";
+import { confirmDialog } from "../dialogs";
+import { OverwriteGrid } from "./PermissionControls";
+
+type Tab = "overview" | "permissions";
+
+function useAction() {
+  const { t } = useTranslation();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(t, err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { error, busy, run };
+}
+
+function applyChannel(channel: Channel) {
+  useChat.getState().apply({ t: "CHANNEL_UPDATE", d: channel });
+}
+
+function Overview({ channel, canManage, onClose }: { channel: Channel; canManage: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [name, setName] = useState(channel.name ?? "");
+  const [topic, setTopic] = useState(channel.topic ?? "");
+  const { error, busy, run } = useAction();
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => applyChannel(await api.updateChannel(channel.id, { name, topic })));
+  };
+
+  const remove = () =>
+    void run(async () => {
+      const ok = await confirmDialog({
+        title: t("settings.channel.delete"),
+        message: t("settings.channel.confirmDelete", { name: channel.name }),
+        confirmLabel: t("common.delete"),
+        danger: true,
+      });
+      if (!ok) return;
+      await api.deleteChannel(channel.id);
+      useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: channel.guild_id } });
+      onClose();
+    });
+
+  return (
+    <form className="stack" onSubmit={onSubmit}>
+      <label>
+        {t("modal.createChannel.name")}
+        <input
+          value={name}
+          required
+          maxLength={100}
+          disabled={!canManage}
+          onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+        />
+      </label>
+      <label>
+        {t("modal.createChannel.topic")}
+        <input value={topic} maxLength={1024} disabled={!canManage} onChange={(e) => setTopic(e.target.value)} />
+      </label>
+      {error && <p className="error">{error}</p>}
+      {canManage && (
+        <div className="actions">
+          <button type="button" className="danger" onClick={remove} disabled={busy}>
+            {t("settings.channel.delete")}
+          </button>
+          <button type="submit" disabled={busy || !name.trim()}>
+            {t("common.save")}
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+function OverwriteEditor({
+  channel,
+  targetId,
+  kind,
+  initial,
+}: {
+  channel: Channel;
+  targetId: string;
+  kind: OverwriteKind;
+  initial: { allow: string; deny: string };
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [value, setValue] = useState(initial);
+  const { error, busy, run } = useAction();
+  const exists = channel.overwrites?.some((o) => o.id === targetId) ?? false;
+  const dirty = value.allow !== initial.allow || value.deny !== initial.deny;
+
+  return (
+    <div className="stack">
+      <OverwriteGrid allow={value.allow} deny={value.deny} onChange={setValue} />
+      {error && <p className="error">{error}</p>}
+      <div className="actions">
+        {exists && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void run(async () => applyChannel(await api.deleteOverwrite(channel.id, targetId)))}
+          >
+            {t("settings.overwrite.remove")}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy || (exists && !dirty)}
+          onClick={() =>
+            void run(async () =>
+              applyChannel(await api.setOverwrite(channel.id, targetId, kind, value.allow, value.deny)),
+            )
+          }
+        >
+          {t("common.save")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Permissions({ guild, channel }: { guild: GuildDetail; channel: Channel }) {
+  const { t } = useTranslation();
+  const members = useGuildMembers(guild.id) ?? [];
+  const overwrites = channel.overwrites ?? [];
+  const [selected, setSelected] = useState<{ id: string; kind: OverwriteKind } | null>(
+    () => (overwrites[0] ? { id: overwrites[0].id, kind: overwrites[0].kind } : { id: guild.id, kind: "role" }),
+  );
+
+  const label = (id: string, kind: OverwriteKind) =>
+    kind === "role"
+      ? (guild.roles.find((r) => r.id === id)?.name ?? "?")
+      : (members.find((m) => m.user.id === id)?.user.display_name ?? "?");
+
+  // Targets listed: existing overwrites plus the currently selected one.
+  const listed = [...overwrites.map((o) => ({ id: o.id, kind: o.kind }))];
+  if (selected && !listed.some((o) => o.id === selected.id)) listed.push(selected);
+
+  const addable = [
+    ...guild.roles
+      .slice()
+      .sort((a, b) => b.position - a.position)
+      .map((r) => ({ id: r.id, kind: "role" as const, name: r.name })),
+    ...members.map((m) => ({ id: m.user.id, kind: "member" as const, name: `@${m.user.display_name}` })),
+  ].filter((x) => !listed.some((o) => o.id === x.id));
+
+  const current = selected && overwrites.find((o) => o.id === selected.id);
+
+  return (
+    <div className="split">
+      <div className="split-list">
+        <ul className="channel-list">
+          {listed.map((o) => (
+            <li key={o.id}>
+              <button
+                type="button"
+                className={o.id === selected?.id ? "active" : ""}
+                onClick={() => setSelected(o)}
+              >
+                {o.kind === "member" ? "@" : ""}
+                {label(o.id, o.kind)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {addable.length > 0 && (
+          <select
+            value=""
+            aria-label={t("settings.overwrite.add")}
+            onChange={(e) => {
+              const target = addable.find((x) => x.id === e.target.value);
+              if (target) setSelected({ id: target.id, kind: target.kind });
+            }}
+          >
+            <option value="">{t("settings.overwrite.add")}</option>
+            {addable.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="split-detail">
+        <p className="muted small">{t("settings.overwrite.hint")}</p>
+        {selected && (
+          <OverwriteEditor
+            key={`${selected.id}:${current?.allow}:${current?.deny}`}
+            channel={channel}
+            targetId={selected.id}
+            kind={selected.kind}
+            initial={{ allow: current?.allow ?? "0", deny: current?.deny ?? "0" }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ChannelSettings({
+  guildId,
+  channelId,
+  onClose,
+}: {
+  guildId: string;
+  channelId: string;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const guild = useChat((s) => s.guilds[guildId]);
+  const channel = guild?.channels.find((c) => c.id === channelId);
+  const [tab, setTab] = useState<Tab>("overview");
+  if (!guild || !channel) return null;
+
+  const perms = channel.my_permissions ?? guild.my_permissions;
+  const canManageChannel = hasPermission(perms, Permission.MANAGE_CHANNELS);
+  const canManageRoles = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const tabs: Tab[] = canManageRoles ? ["overview", "permissions"] : ["overview"];
+
+  return (
+    <Modal title={t("settings.channel.title", { name: channel.name })} onClose={onClose} wide>
+      <div className="tabs" role="tablist">
+        {tabs.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={tab === id ? "active" : ""}
+            onClick={() => setTab(id)}
+          >
+            {t(`settings.tabs.${id}`)}
+          </button>
+        ))}
+      </div>
+      {tab === "overview" && <Overview channel={channel} canManage={canManageChannel} onClose={onClose} />}
+      {tab === "permissions" && <Permissions guild={guild} channel={channel} />}
+    </Modal>
+  );
+}

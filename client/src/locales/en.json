@@ -56,7 +56,8 @@
     "directMessages": "Direct messages",
     "newDm": "New message",
     "noDms": "No conversations yet.",
-    "logout": "Log out"
+    "logout": "Log out",
+    "settings": "Guild settings"
   },
   "chat": {
     "noChannel": "Pick a channel or conversation.",
@@ -121,5 +122,88 @@
     "federation_unsupported": "Users on other servers are not supported yet.",
     "owner_cannot_leave": "As the owner you cannot leave; delete the guild instead.",
     "unknown_error": "Something went wrong. Please try again."
+  },
+  "settings": {
+    "tabs": {
+      "overview": "Overview",
+      "roles": "Roles",
+      "members": "Members",
+      "permissions": "Permissions"
+    },
+    "guild": {
+      "title": "Settings — {{name}}"
+    },
+    "channel": {
+      "title": "#{{name}}",
+      "open": "Edit #{{name}}",
+      "delete": "Delete channel",
+      "confirmDelete": "Really delete #{{name}} with all its messages? This cannot be undone."
+    },
+    "roles": {
+      "name": "Role name",
+      "create": "Create role",
+      "newName": "new role",
+      "delete": "Delete role",
+      "confirmDelete": "Really delete the role {{name}}?",
+      "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole guild."
+    },
+    "members": {
+      "addRole": "+ Role",
+      "removeRole": "Remove role {{role}}"
+    },
+    "overwrite": {
+      "allow": "Allow",
+      "inherit": "Inherit",
+      "deny": "Deny",
+      "remove": "Remove override",
+      "add": "+ Add role or member",
+      "hint": "Overrides apply in this channel only. Order: @everyone, then roles, then the member."
+    }
+  },
+  "perms": {
+    "VIEW_CHANNELS": {
+      "name": "View channels",
+      "description": "See channels and their messages as they arrive."
+    },
+    "SEND_MESSAGES": {
+      "name": "Send messages",
+      "description": "Write messages in text channels."
+    },
+    "READ_HISTORY": {
+      "name": "Read message history",
+      "description": "Read messages sent before joining or while away."
+    },
+    "CREATE_INVITE": {
+      "name": "Create invites",
+      "description": "Invite new people."
+    },
+    "MANAGE_MESSAGES": {
+      "name": "Manage messages",
+      "description": "Delete messages of other members."
+    },
+    "MANAGE_CHANNELS": {
+      "name": "Manage channels",
+      "description": "Create, edit and delete channels."
+    },
+    "MANAGE_ROLES": {
+      "name": "Manage roles",
+      "description": "Edit and assign roles below their own and set channel overrides."
+    },
+    "MANAGE_GUILD": {
+      "name": "Manage guild",
+      "description": "Rename the guild."
+    },
+    "KICK_MEMBERS": {
+      "name": "Kick members",
+      "description": "Remove members (coming soon)."
+    },
+    "BAN_MEMBERS": {
+      "name": "Ban members",
+      "description": "Ban members permanently (coming soon)."
+    },
+    "ADMINISTRATOR": {
+      "name": "Administrator",
+      "description": "Every permission, unaffected by channel overrides. Grant carefully."
+    }
   }
 }

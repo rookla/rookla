@@ -8,6 +8,8 @@ import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CreateChannelModal, InviteModal, NewDmModal } from "./modals/GuildModals";
+import { ChannelSettings } from "./settings/ChannelSettings";
+import { GuildSettings } from "./settings/GuildSettings";
 
 /** The other participant(s) of a DM, as seen by `me`. */
 export function dmTitle(channel: Channel, me: User | null): string {
@@ -21,11 +23,18 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
   const me = useChat((s) => s.me);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
-  const [modal, setModal] = useState<"channel" | "invite" | null>(null);
+  const [modal, setModal] = useState<"channel" | "invite" | "settings" | null>(null);
+  const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const isOwner = me?.id === guild.owner_id;
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_CHANNELS);
   const canInvite = hasPermission(guild.my_permissions, Permission.CREATE_INVITE);
+  const canSettings =
+    hasPermission(guild.my_permissions, Permission.MANAGE_GUILD) ||
+    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const canEditChannel = (c: Channel) =>
+    hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) ||
+    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
 
   async function leaveOrDelete() {
     setMenuOpen(false);
@@ -65,6 +74,11 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
                 {t("sidebar.createChannel")}
               </button>
             )}
+            {canSettings && (
+              <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("settings"))}>
+                {t("sidebar.settings")}
+              </button>
+            )}
             <button type="button" role="menuitem" className="danger" onClick={() => void leaveOrDelete()}>
               {isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild")}
             </button>
@@ -88,7 +102,7 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
         </div>
         <ul className="channel-list">
           {guild.channels.map((c) => (
-            <li key={c.id}>
+            <li key={c.id} className="channel-item">
               <button
                 type="button"
                 className={c.id === selected ? "active" : ""}
@@ -99,12 +113,27 @@ function GuildChannels({ guild }: { guild: GuildDetail }) {
                 </span>
                 {c.name}
               </button>
+              {canEditChannel(c) && (
+                <button
+                  type="button"
+                  className="icon-button channel-gear"
+                  onClick={() => setChannelSettings(c.id)}
+                  aria-label={t("settings.channel.open", { name: c.name })}
+                  title={t("settings.channel.open", { name: c.name })}
+                >
+                  ⚙
+                </button>
+              )}
             </li>
           ))}
         </ul>
       </div>
       {modal === "channel" && <CreateChannelModal guildId={guild.id} onClose={() => setModal(null)} />}
       {modal === "invite" && <InviteModal guild={guild} onClose={() => setModal(null)} />}
+      {modal === "settings" && <GuildSettings guildId={guild.id} onClose={() => setModal(null)} />}
+      {channelSettings && (
+        <ChannelSettings guildId={guild.id} channelId={channelSettings} onClose={() => setChannelSettings(null)} />
+      )}
     </>
   );
 }

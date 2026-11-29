@@ -1,0 +1,267 @@
+import { useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+
+import { hasPermission, Permission, type GuildDetail, type Role } from "../../api/types";
+import { useChat } from "../../store/chat";
+import { useGuildMembers } from "../../store/hooks";
+import { useApi } from "../../store/session";
+import { Avatar, errorText, Modal } from "../common";
+import { confirmDialog } from "../dialogs";
+import { PermissionChecklist } from "./PermissionControls";
+
+type Tab = "overview" | "roles" | "members";
+
+/** Roles from highest to lowest, `@everyone` last. */
+function sortRoles(roles: Role[]): Role[] {
+  return roles.slice().sort((a, b) => b.position - a.position);
+}
+
+function useAction() {
+  const { t } = useTranslation();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(t, err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { error, busy, run };
+}
+
+function Overview({ guild }: { guild: GuildDetail }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [name, setName] = useState(guild.name);
+  const { error, busy, run } = useAction();
+  const canEdit = hasPermission(guild.my_permissions, Permission.MANAGE_GUILD);
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const updated = await api.updateGuild(guild.id, name.trim());
+      useChat.getState().apply({ t: "GUILD_UPDATE", d: updated });
+    });
+  };
+
+  return (
+    <form className="stack" onSubmit={onSubmit}>
+      <label>
+        {t("modal.createGuild.name")}
+        <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => setName(e.target.value)} />
+      </label>
+      {error && <p className="error">{error}</p>}
+      {canEdit && (
+        <div className="actions">
+          <button type="submit" disabled={busy || !name.trim() || name.trim() === guild.name}>
+            {t("common.save")}
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+function RoleEditor({ guild, role, canManage }: { guild: GuildDetail; role: Role; canManage: boolean }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [name, setName] = useState(role.name);
+  const [permissions, setPermissions] = useState(role.permissions);
+  const { error, busy, run } = useAction();
+  const isEveryone = role.id === guild.id;
+  const dirty = name !== role.name || permissions !== role.permissions;
+
+  const save = () =>
+    void run(async () => {
+      const updated = await api.updateRole(guild.id, role.id, {
+        name: isEveryone || name === role.name ? undefined : name.trim(),
+        permissions,
+      });
+      useChat.getState().apply({ t: "ROLE_UPDATE", d: updated });
+    });
+
+  const remove = () =>
+    void run(async () => {
+      const ok = await confirmDialog({
+        title: t("settings.roles.delete"),
+        message: t("settings.roles.confirmDelete", { name: role.name }),
+        confirmLabel: t("common.delete"),
+        danger: true,
+      });
+      if (!ok) return;
+      await api.deleteRole(guild.id, role.id);
+      useChat.getState().apply({ t: "ROLE_DELETE", d: { id: role.id, guild_id: guild.id } });
+    });
+
+  return (
+    <div className="stack">
+      <label>
+        {t("settings.roles.name")}
+        <input
+          value={name}
+          maxLength={100}
+          disabled={!canManage || isEveryone}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      {isEveryone && <p className="muted small">{t("settings.roles.everyoneHint")}</p>}
+      <PermissionChecklist value={permissions} onChange={setPermissions} disabled={!canManage} />
+      {error && <p className="error">{error}</p>}
+      {canManage && (
+        <div className="actions">
+          {!isEveryone && (
+            <button type="button" className="danger" onClick={remove} disabled={busy}>
+              {t("settings.roles.delete")}
+            </button>
+          )}
+          <button type="button" onClick={save} disabled={busy || !dirty || !name.trim()}>
+            {t("common.save")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Roles({ guild }: { guild: GuildDetail }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const roles = sortRoles(guild.roles);
+  const [selected, setSelected] = useState<string>(roles[0]?.id ?? guild.id);
+  const { error, busy, run } = useAction();
+  const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const role = guild.roles.find((r) => r.id === selected) ?? roles[0];
+
+  const create = () =>
+    void run(async () => {
+      const created = await api.createRole(guild.id, t("settings.roles.newName"));
+      useChat.getState().apply({ t: "ROLE_CREATE", d: created });
+      setSelected(created.id);
+    });
+
+  return (
+    <div className="split">
+      <div className="split-list">
+        <ul className="channel-list">
+          {roles.map((r) => (
+            <li key={r.id}>
+              <button type="button" className={r.id === role?.id ? "active" : ""} onClick={() => setSelected(r.id)}>
+                {r.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {canManage && (
+          <button type="button" className="secondary full" onClick={create} disabled={busy}>
+            {t("settings.roles.create")}
+          </button>
+        )}
+        {error && <p className="error small">{error}</p>}
+      </div>
+      <div className="split-detail">
+        {/* Keyed so the form resets when another role is selected. */}
+        {role && <RoleEditor key={role.id} guild={guild} role={role} canManage={canManage} />}
+      </div>
+    </div>
+  );
+}
+
+function Members({ guild }: { guild: GuildDetail }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const members = useGuildMembers(guild.id);
+  const { error, run } = useAction();
+  const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const assignable = sortRoles(guild.roles).filter((r) => r.id !== guild.id);
+  const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name ?? "?";
+
+  if (!members) return <p className="muted">{t("common.loading")}</p>;
+  return (
+    <div className="stack">
+      {error && <p className="error">{error}</p>}
+      <ul className="member-admin">
+        {members.map((m) => {
+          const missing = assignable.filter((r) => !m.roles.includes(r.id));
+          return (
+            <li key={m.user.id}>
+              <Avatar name={m.user.display_name} size={32} />
+              <div className="member-admin-body">
+                <div className="user-name">
+                  {m.user.display_name} <span className="muted small">{m.user.handle}</span>
+                </div>
+                <div className="chips">
+                  {m.roles.map((id) => (
+                    <span key={id} className="chip">
+                      {roleName(id)}
+                      {canManage && (
+                        <button
+                          type="button"
+                          aria-label={t("settings.members.removeRole", { role: roleName(id) })}
+                          onClick={() => void run(() => api.unassignRole(guild.id, m.user.id, id))}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  {canManage && missing.length > 0 && (
+                    <select
+                      value=""
+                      aria-label={t("settings.members.addRole")}
+                      onChange={(e) => {
+                        const roleId = e.target.value;
+                        if (roleId) void run(() => api.assignRole(guild.id, m.user.id, roleId));
+                      }}
+                    >
+                      <option value="">{t("settings.members.addRole")}</option>
+                      {missing.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: () => void }) {
+  const { t } = useTranslation();
+  const guild = useChat((s) => s.guilds[guildId]);
+  const [tab, setTab] = useState<Tab>("overview");
+  if (!guild) return null;
+
+  const tabs: Tab[] = ["overview", "roles", "members"];
+  return (
+    <Modal title={t("settings.guild.title", { name: guild.name })} onClose={onClose} wide>
+      <div className="tabs" role="tablist">
+        {tabs.map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={tab === id ? "active" : ""}
+            onClick={() => setTab(id)}
+          >
+            {t(`settings.tabs.${id}`)}
+          </button>
+        ))}
+      </div>
+      {tab === "overview" && <Overview guild={guild} />}
+      {tab === "roles" && <Roles guild={guild} />}
+      {tab === "members" && <Members guild={guild} />}
+    </Modal>
+  );
+}

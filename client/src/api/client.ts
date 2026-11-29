@@ -1,5 +1,8 @@
 import type {
   Channel,
+  Guild,
+  OverwriteKind,
+  Role,
   ErrorBody,
   GuildDetail,
   Invite,
@@ -195,12 +198,32 @@ export class ApiClient {
 
   // ------------------------------------------------------- resources
 
+  updateGuild = (guildId: string, name: string) =>
+    this.request<Guild>("PATCH", `/guilds/${guildId}`, { name });
   getGuild = (guildId: string) => this.request<GuildDetail>("GET", `/guilds/${guildId}`);
   createGuild = (name: string) => this.request<GuildDetail>("POST", "/guilds", { name });
   leaveGuild = (guildId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/members/@me`);
   deleteGuild = (guildId: string) => this.request<void>("DELETE", `/guilds/${guildId}`);
   members = (guildId: string) => this.request<Member[]>("GET", `/guilds/${guildId}/members`);
+
+  createRole = (guildId: string, name: string, permissions = "0") =>
+    this.request<Role>("POST", `/guilds/${guildId}/roles`, { name, permissions });
+  updateRole = (guildId: string, roleId: string, patch: { name?: string; permissions?: string }) =>
+    this.request<Role>("PATCH", `/guilds/${guildId}/roles/${roleId}`, patch);
+  deleteRole = (guildId: string, roleId: string) =>
+    this.request<void>("DELETE", `/guilds/${guildId}/roles/${roleId}`);
+  assignRole = (guildId: string, userId: string, roleId: string) =>
+    this.request<void>("PUT", `/guilds/${guildId}/members/${userId}/roles/${roleId}`);
+  unassignRole = (guildId: string, userId: string, roleId: string) =>
+    this.request<void>("DELETE", `/guilds/${guildId}/members/${userId}/roles/${roleId}`);
+
+  updateChannel = (channelId: string, patch: { name?: string; topic?: string }) =>
+    this.request<Channel>("PATCH", `/channels/${channelId}`, patch);
+  setOverwrite = (channelId: string, targetId: string, kind: OverwriteKind, allow: string, deny: string) =>
+    this.request<Channel>("PUT", `/channels/${channelId}/overwrites/${targetId}`, { kind, allow, deny });
+  deleteOverwrite = (channelId: string, targetId: string) =>
+    this.request<Channel>("DELETE", `/channels/${channelId}/overwrites/${targetId}`);
 
   createChannel = (guildId: string, name: string, topic?: string) =>
     this.request<Channel>("POST", `/guilds/${guildId}/channels`, { name, topic: topic || null });

@@ -1,27 +1,13 @@
-import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useChat } from "../store/chat";
-import { useApi } from "../store/session";
+import { useGuildMembers } from "../store/hooks";
 import { Avatar } from "./common";
 
 export function MemberList({ guildId }: { guildId: string }) {
   const { t } = useTranslation();
-  const api = useApi();
-  const members = useChat((s) => s.members[guildId]);
+  const members = useGuildMembers(guildId);
   const guild = useChat((s) => s.guilds[guildId]);
-
-  useEffect(() => {
-    if (useChat.getState().members[guildId]) return;
-    let cancelled = false;
-    api
-      .members(guildId)
-      .then((list) => !cancelled && useChat.getState().setMembers(guildId, list))
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [api, guildId]);
 
   if (!guild) return null;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));

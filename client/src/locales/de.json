@@ -56,7 +56,8 @@
     "directMessages": "Direktnachrichten",
     "newDm": "Neue Nachricht",
     "noDms": "Noch keine Unterhaltungen.",
-    "logout": "Abmelden"
+    "logout": "Abmelden",
+    "settings": "Community-Einstellungen"
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
@@ -121,5 +122,88 @@
     "federation_unsupported": "Benutzer auf anderen Servern werden noch nicht unterstützt.",
     "owner_cannot_leave": "Als Besitzer kannst du die Community nicht verlassen; lösche sie stattdessen.",
     "unknown_error": "Etwas ist schiefgelaufen. Bitte versuche es erneut."
+  },
+  "settings": {
+    "tabs": {
+      "overview": "Übersicht",
+      "roles": "Rollen",
+      "members": "Mitglieder",
+      "permissions": "Berechtigungen"
+    },
+    "guild": {
+      "title": "Einstellungen — {{name}}"
+    },
+    "channel": {
+      "title": "#{{name}}",
+      "open": "#{{name}} bearbeiten",
+      "delete": "Kanal löschen",
+      "confirmDelete": "#{{name}} mit allen Nachrichten wirklich löschen? Das kann nicht rückgängig gemacht werden."
+    },
+    "roles": {
+      "name": "Rollenname",
+      "create": "Rolle erstellen",
+      "newName": "neue Rolle",
+      "delete": "Rolle löschen",
+      "confirmDelete": "Die Rolle {{name}} wirklich löschen?",
+      "everyoneHint": "@everyone gilt für alle Mitglieder. Ihre Berechtigungen sind die Grundlage für die ganze Community."
+    },
+    "members": {
+      "addRole": "+ Rolle",
+      "removeRole": "Rolle {{role}} entfernen"
+    },
+    "overwrite": {
+      "allow": "Erlauben",
+      "inherit": "Übernehmen",
+      "deny": "Verbieten",
+      "remove": "Überschreibung entfernen",
+      "add": "+ Rolle oder Mitglied hinzufügen",
+      "hint": "Überschreibungen gelten nur in diesem Kanal. Reihenfolge: @everyone, dann Rollen, dann das Mitglied."
+    }
+  },
+  "perms": {
+    "VIEW_CHANNELS": {
+      "name": "Kanäle ansehen",
+      "description": "Kanäle und neu eintreffende Nachrichten sehen."
+    },
+    "SEND_MESSAGES": {
+      "name": "Nachrichten senden",
+      "description": "In Textkanälen schreiben."
+    },
+    "READ_HISTORY": {
+      "name": "Nachrichtenverlauf lesen",
+      "description": "Ältere Nachrichten lesen."
+    },
+    "CREATE_INVITE": {
+      "name": "Einladungen erstellen",
+      "description": "Neue Leute einladen."
+    },
+    "MANAGE_MESSAGES": {
+      "name": "Nachrichten verwalten",
+      "description": "Nachrichten anderer Mitglieder löschen."
+    },
+    "MANAGE_CHANNELS": {
+      "name": "Kanäle verwalten",
+      "description": "Kanäle erstellen, bearbeiten und löschen."
+    },
+    "MANAGE_ROLES": {
+      "name": "Rollen verwalten",
+      "description": "Rollen unterhalb der eigenen bearbeiten und vergeben, Kanal-Überschreibungen setzen."
+    },
+    "MANAGE_GUILD": {
+      "name": "Community verwalten",
+      "description": "Die Community umbenennen."
+    },
+    "KICK_MEMBERS": {
+      "name": "Mitglieder entfernen",
+      "description": "Mitglieder hinauswerfen (folgt bald)."
+    },
+    "BAN_MEMBERS": {
+      "name": "Mitglieder sperren",
+      "description": "Mitglieder dauerhaft sperren (folgt bald)."
+    },
+    "ADMINISTRATOR": {
+      "name": "Administrator",
+      "description": "Alle Berechtigungen, unabhängig von Kanal-Überschreibungen. Mit Vorsicht vergeben."
+    }
   }
 }
