@@ -12,7 +12,8 @@ Large centralized platforms are single points of control. OpenCom combines
 the familiar guild/channel model of Discord with federation in the spirit of
 Matrix, but with a deliberately simpler model: **every guild lives on one
 server**, users from other servers join it with signed federation tokens.
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
+[docs/open-points.html](docs/open-points.html).
 
 ## Repository layout
 
