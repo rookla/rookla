@@ -1,0 +1,767 @@
+//! End-to-end encrypted DMs (M5): devices, key packages, the MLS delivery
+//! service, welcomes, backups and federation. Clients are simulated with
+//! the real `opencom-e2ee` crate.
+
+mod common;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use opencom_e2ee::{Device as Mls, Processed, Trust};
+use opencom_proto::api::{Channel, Message, TokenResponse};
+use opencom_proto::e2ee::{
+    dm_group_id, BackupEntry, BackupInfo, ClaimedKeyPackage, CommitResponse, Device, EncryptedKind,
+    GroupState, KeysClaimResponse, KeysQueryResponse, PendingWelcome,
+};
+use opencom_proto::moderation::Report;
+use opencom_proto::{Snowflake, UserId, WellKnown};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+use common::{second_database, spawn, Session, TestServer};
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(srv: &TestServer, token: &str) -> Socket {
+    let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_event(&mut ws).await["t"], "READY");
+    ws
+}
+
+async fn next_event(ws: &mut Socket) -> Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for event")
+            .unwrap()
+            .unwrap();
+        if let Ws::Text(text) = msg {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+async fn server_keys(servers: &[&TestServer]) -> opencom_e2ee::ServerKeys {
+    let mut keys = HashMap::new();
+    for srv in servers {
+        let doc: WellKnown = reqwest::get(srv.url("/.well-known/opencom"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        keys.insert(doc.server_name, doc.signing_keys);
+    }
+    keys
+}
+
+/// A simulated client device.
+struct Client {
+    mls: Mls,
+    device: Device,
+    me: opencom_proto::e2ee::DeviceRef,
+}
+
+/// Registers a device at the user's home server and uploads key packages.
+async fn device(home: &TestServer, user: &Session, name: &str) -> Client {
+    let mut mls = Mls::generate().unwrap();
+    let device: Device = home
+        .ok(
+            Method::POST,
+            "/users/@me/devices",
+            &user.token,
+            Some(json!({"name": name, "signature_key": mls.signature_key()})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let me = mls
+        .set_certificate(device.certificate.clone(), &server_keys(&[home]).await)
+        .unwrap();
+    let packages = mls.key_packages(3, false).unwrap();
+    let last = mls.key_packages(1, true).unwrap().remove(0);
+    let device: Device = home
+        .ok(
+            Method::POST,
+            &format!("/users/@me/devices/{}/key-packages", device.id),
+            &user.token,
+            Some(json!({"key_packages": packages, "last_resort": last})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(device.key_packages, 3);
+    Client { mls, device, me }
+}
+
+fn trust(handles: &[&str], keys: &opencom_e2ee::ServerKeys) -> Trust {
+    Trust {
+        participants: handles.iter().map(|h| h.parse().unwrap()).collect(),
+        server_keys: keys.clone(),
+    }
+}
+
+/// Submits a commit produced by `client`.
+async fn submit(
+    srv: &TestServer,
+    token: &str,
+    channel: Snowflake,
+    client: &Client,
+    out: &opencom_e2ee::CommitOutput,
+) -> (StatusCode, Value) {
+    srv.call(
+        Method::POST,
+        &format!("/channels/{channel}/mls/commit"),
+        Some(token),
+        Some(json!({
+            "commit": out.commit,
+            "group_info": out.group_info,
+            "welcome": out.welcome,
+            "welcome_recipients": out.welcome_recipients,
+            "device_id": client.device.id,
+        })),
+    )
+    .await
+}
+
+async fn send(
+    srv: &TestServer,
+    token: &str,
+    channel: Snowflake,
+    client: &mut Client,
+    group: &[u8],
+    text: &str,
+) -> Message {
+    let out = client.mls.encrypt(group, text.as_bytes()).unwrap();
+    srv.ok(
+        Method::POST,
+        &format!("/channels/{channel}/messages"),
+        token,
+        Some(json!({"encrypted": {"data": out.data, "device_id": client.device.id}})),
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+fn decrypt(client: &mut Client, group: &[u8], message: &Message, trust: &Trust) -> Processed {
+    let enc = message.encrypted.as_ref().expect("encrypted message");
+    client.mls.process(group, &enc.data, trust).unwrap()
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn encrypted_dm_lifecycle(db: PgPool) {
+    let pool = db.clone();
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let keys = server_keys(&[&srv]).await;
+    let mut alice1 = device(&srv, &alice, "Alice laptop").await;
+    let mut bob1 = device(&srv, &bob, "Bob phone").await;
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+
+    // Device management.
+    let mine: Vec<Device> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/devices",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].name, "Alice laptop");
+    // Key packages must belong to the device they are uploaded for.
+    let foreign = bob1.mls.key_packages(1, false).unwrap();
+    let (s, body) = srv
+        .call(
+            Method::POST,
+            &format!("/users/@me/devices/{}/key-packages", alice1.device.id),
+            Some(&alice.token),
+            Some(json!({ "key_packages": foreign })),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_key_package"))
+    );
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/users/@me/devices/{}", alice1.device.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // New DMs are encrypted by default and refuse plaintext.
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(dm.encrypted);
+    let messages = format!("/channels/{}/messages", dm.id);
+    let (s, body) = srv
+        .call(
+            Method::POST,
+            &messages,
+            Some(&alice.token),
+            Some(json!({"content": "plain"})),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("encryption_required"))
+    );
+    let state: GroupState = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/mls", dm.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(state.epoch, None);
+    let group = dm_group_id(&srv.server_name, dm.id);
+    assert_eq!(state.group_id, URL_SAFE_NO_PAD.encode(&group));
+
+    // Alice claims Bob's key package and creates the group.
+    let mut bob_ws = connect(&srv, &bob.token).await;
+    let claim: KeysClaimResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", dm.id),
+            &alice.token,
+            Some(json!({"users": [], "exclude_device": alice1.me})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(claim.key_packages.len(), 1);
+    assert_eq!(claim.key_packages[0].device_id, bob1.device.id);
+    let create = alice1
+        .mls
+        .create_group(&group, &claim.key_packages, &trust)
+        .unwrap();
+    let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let accepted: CommitResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(accepted.epoch, 1);
+    alice1.mls.merge_pending(&group).unwrap();
+    // The same epoch can't be committed twice.
+    let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, &create).await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("stale_epoch"))
+    );
+
+    // Bob is told about the commit and his welcome.
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "MESSAGE_CREATE");
+    assert_eq!(ev["d"]["encrypted"]["kind"], "commit");
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "MLS_WELCOME");
+    let welcomes: Vec<PendingWelcome> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/mls/welcomes",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(welcomes.len(), 1);
+    assert_eq!(welcomes[0].device_id, bob1.device.id);
+    assert_eq!(welcomes[0].commit_message_id, accepted.message_id);
+    bob1.mls
+        .join_welcome(&group, &welcomes[0].welcome, &trust)
+        .unwrap();
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/users/@me/mls/welcomes/{}", welcomes[0].id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Encrypted messages: the server stores only ciphertext.
+    let sent = send(&srv, &alice.token, dm.id, &mut alice1, &group, "hallo bob").await;
+    assert_eq!(sent.content, "");
+    let enc = sent.encrypted.as_ref().unwrap();
+    assert_eq!((enc.kind, enc.epoch), (EncryptedKind::Application, 1));
+    assert_eq!(enc.device_id, alice1.device.id);
+    let (stored, data): (String, String) =
+        sqlx::query_as("SELECT content, mls_data FROM messages WHERE id = $1")
+            .bind(sent.id.0 as i64)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, "");
+    assert!(!data.contains("hallo"));
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "MESSAGE_CREATE");
+    // Bob catches up from the commit he joined with, oldest first.
+    let log: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("{messages}?after={}", accepted.message_id),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(log.len(), 1);
+    match decrypt(&mut bob1, &group, &log[0], &trust) {
+        Processed::Application {
+            sender, plaintext, ..
+        } => {
+            assert_eq!(sender, alice1.me);
+            assert_eq!(plaintext, b"hallo bob");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Garbage and plaintext edits are refused; commits can't be deleted.
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &messages,
+            Some(&alice.token),
+            Some(json!({"encrypted": {"data": "AAAA", "device_id": alice1.device.id}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let out = alice1.mls.encrypt(&group, b"x").unwrap();
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &messages,
+            Some(&alice.token),
+            Some(json!({"encrypted": {"data": out.data, "device_id": bob1.device.id}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "foreign device id");
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("{messages}/{}", sent.id),
+            Some(&alice.token),
+            Some(json!({"content": "edited"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("{messages}/{}", accepted.message_id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Reports of encrypted messages need the decrypted content.
+    let report_path = format!("{messages}/{}/report", sent.id);
+    let (s, body) = srv
+        .call(
+            Method::POST,
+            &report_path,
+            Some(&bob.token),
+            Some(json!({"category": "spam"})),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("content_required"))
+    );
+    let report: Report = srv
+        .ok(
+            Method::POST,
+            &report_path,
+            &bob.token,
+            Some(json!({"category": "spam", "content": "hallo bob"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert!(report.content_unverified);
+    assert_eq!(report.message_content, "hallo bob");
+
+    // Bob's second device joins on its own via external commit.
+    let mut bob2 = device(&srv, &bob, "Bob laptop").await;
+    let state: GroupState = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/mls", dm.id),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(state.epoch, Some(1));
+    let join = bob2
+        .mls
+        .join_external(&group, state.group_info.as_ref().unwrap(), &trust)
+        .unwrap();
+    let (s, body) = submit(&srv, &bob.token, dm.id, &bob2, &join).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    bob2.mls.merge_pending(&group).unwrap();
+    let after: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("{messages}?after={}", sent.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let commit = after
+        .iter()
+        .find(|m| m.encrypted.as_ref().unwrap().kind == EncryptedKind::Commit)
+        .unwrap();
+    for c in [&mut alice1, &mut bob1] {
+        match decrypt(c, &group, commit, &trust) {
+            Processed::Commit { added, .. } => assert_eq!(added, vec![bob2.me.clone()]),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let from_laptop = send(&srv, &bob.token, dm.id, &mut bob2, &group, "laptop").await;
+    for c in [&mut alice1, &mut bob1] {
+        assert!(matches!(
+            decrypt(c, &group, &from_laptop, &trust),
+            Processed::Application { .. }
+        ));
+    }
+    let devices: KeysQueryResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/devices", dm.id),
+            &alice.token,
+            Some(json!({"users": []})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(devices.devices.len(), 3);
+
+    // Outsiders see nothing.
+    let carol = srv.register("carol").await;
+    for path in ["mls", "mls/claim", "mls/devices"] {
+        let method = if path == "mls" {
+            Method::GET
+        } else {
+            Method::POST
+        };
+        let (s, _) = srv
+            .call(
+                method,
+                &format!("/channels/{}/{path}", dm.id),
+                Some(&carol.token),
+                Some(json!({"users": []})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn plaintext_dm_can_be_switched_to_encryption(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(!dm.encrypted);
+    let (s, body) = srv
+        .call(
+            Method::GET,
+            &format!("/channels/{}/mls", dm.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_encrypted"))
+    );
+    let mut bob_ws = connect(&srv, &bob.token).await;
+    let switched: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/encryption", dm.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(switched.encrypted);
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(
+        (ev["t"].as_str(), ev["d"]["encrypted"].as_bool()),
+        (Some("CHANNEL_UPDATE"), Some(true))
+    );
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/messages", dm.id),
+            Some(&bob.token),
+            Some(json!({"content": "plain"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn key_backup(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me/backup", Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let key = opencom_e2ee::BackupKey::from_bytes([3; 32]);
+    let backup: BackupInfo = srv
+        .ok(
+            Method::PUT,
+            "/users/@me/backup",
+            &alice.token,
+            Some(json!({"key_check": key.key_check()})),
+            StatusCode::OK,
+        )
+        .await;
+    let aad = opencom_e2ee::EntryAad {
+        server: &srv.server_name,
+        channel_id: "5",
+        message_id: "9",
+    };
+    let sealed = key.seal([1; 24], &aad, b"{\"body\":\"hi\"}").unwrap();
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            "/users/@me/backup/entries",
+            Some(&alice.token),
+            Some(json!({"version": backup.version, "entries": [
+                {"server": srv.server_name, "channel_id": "5", "message_id": "9", "data": sealed}
+            ]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let entries: Vec<BackupEntry> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/users/@me/backup/entries?server={}&channel_id=5",
+                srv.server_name
+            ),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        key.open(&aad, &entries[0].data).unwrap(),
+        b"{\"body\":\"hi\"}"
+    );
+
+    // A new backup (new key) replaces the old one and its entries.
+    let renewed: BackupInfo = srv
+        .ok(
+            Method::PUT,
+            "/users/@me/backup",
+            &alice.token,
+            Some(json!({"key_check": opencom_e2ee::BackupKey::from_bytes([4; 32]).key_check()})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_ne!(renewed.version, backup.version);
+    let (s, body) = srv
+        .call(
+            Method::PUT,
+            "/users/@me/backup/entries",
+            Some(&alice.token),
+            Some(json!({"version": backup.version, "entries": []})),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("backup_version"))
+    );
+    let entries: Vec<BackupEntry> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/users/@me/backup/entries?server={}&channel_id=5",
+                srv.server_name
+            ),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(entries.is_empty());
+}
+
+async fn remote_session(home: &TestServer, user: &Session, target: &TestServer) -> Session {
+    let res: Value = home
+        .ok(
+            Method::POST,
+            "/federation/token",
+            &user.token,
+            Some(json!({ "audience": target.server_name })),
+            StatusCode::OK,
+        )
+        .await;
+    let tokens: TokenResponse = target
+        .ok(
+            Method::POST,
+            "/federation/session",
+            "",
+            Some(json!({ "token": res["token"] })),
+            StatusCode::OK,
+        )
+        .await;
+    Session {
+        token: tokens.access_token,
+        refresh: tokens.refresh_token,
+        id: tokens.user.id.to_string(),
+        handle: tokens.user.handle.to_string(),
+    }
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn federated_encrypted_dm(db: PgPool) {
+    let db_b = second_database(&db, "e2ee").await;
+    let a = spawn(db).await;
+    let b = spawn(db_b).await;
+    let alice = a.register("alice").await;
+    let bob = b.register("bob").await;
+    // Devices live at each user's home server.
+    let mut alice1 = device(&a, &alice, "alice").await;
+    let mut bob1 = device(&b, &bob, "bob").await;
+    let keys = server_keys(&[&a, &b]).await;
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+
+    let dm: Channel = a
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(dm.encrypted);
+    let group = dm_group_id(&a.server_name, dm.id);
+
+    // A fetches Bob's devices and key package from B over S2S.
+    let devices: KeysQueryResponse = a
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/devices", dm.id),
+            &alice.token,
+            Some(json!({"users": [bob.handle]})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(devices.devices.len(), 1);
+    assert_eq!(devices.devices[0].device_id, bob1.device.id);
+    let claim: KeysClaimResponse = a
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", dm.id),
+            &alice.token,
+            Some(json!({"users": [], "exclude_device": alice1.me})),
+            StatusCode::OK,
+        )
+        .await;
+    let claimed: Vec<ClaimedKeyPackage> = claim.key_packages;
+    assert_eq!(claimed.len(), 1);
+    let bob_handle: UserId = bob.handle.parse().unwrap();
+    assert_eq!(claimed[0].user, bob_handle);
+    // The claim consumed one of Bob's one-time packages at B.
+    let mine: Vec<Device> = b
+        .ok(
+            Method::GET,
+            "/users/@me/devices",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(mine[0].key_packages, 2);
+
+    let create = alice1.mls.create_group(&group, &claimed, &trust).unwrap();
+    let (s, body) = submit(&a, &alice.token, dm.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+
+    // Bob talks to A directly with a federated session.
+    let bob_at_a = remote_session(&b, &bob, &a).await;
+    let (s, body) = a
+        .call(
+            Method::POST,
+            "/users/@me/devices",
+            Some(&bob_at_a.token),
+            Some(json!({"name": "x", "signature_key": bob1.mls.signature_key()})),
+        )
+        .await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("remote_user"))
+    );
+    let welcomes: Vec<PendingWelcome> = a
+        .ok(
+            Method::GET,
+            "/users/@me/mls/welcomes",
+            &bob_at_a.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(welcomes.len(), 1);
+    bob1.mls
+        .join_welcome(&group, &welcomes[0].welcome, &trust)
+        .unwrap();
+
+    let msg = send(&a, &bob_at_a.token, dm.id, &mut bob1, &group, "grüße von B").await;
+    match decrypt(&mut alice1, &group, &msg, &trust) {
+        Processed::Application {
+            sender, plaintext, ..
+        } => {
+            assert_eq!(sender.user, bob_handle);
+            assert_eq!(String::from_utf8(plaintext).unwrap(), "grüße von B");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let reply = send(&a, &alice.token, dm.id, &mut alice1, &group, "hi").await;
+    assert!(matches!(
+        decrypt(&mut bob1, &group, &reply, &trust),
+        Processed::Application { .. }
+    ));
+}

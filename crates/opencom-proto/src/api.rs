@@ -85,6 +85,9 @@ pub struct Channel {
     /// Set in responses and gateway events addressed to one user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_permissions: Option<Permissions>,
+    /// End-to-end encrypted (MLS): messages carry only ciphertext.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +140,9 @@ pub struct Message {
     /// Echo of the client-provided nonce, to match optimistic sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
+    /// Set in encrypted channels; `content` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<crate::e2ee::EncryptedContent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,8 +247,21 @@ pub struct CreateInviteRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
+    /// Plaintext; must be empty in encrypted channels.
+    #[serde(default)]
     pub content: String,
     pub nonce: Option<String>,
+    /// MLS application message; required in encrypted channels.
+    #[serde(default)]
+    pub encrypted: Option<EncryptedMessageRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncryptedMessageRequest {
+    /// The MLS message (base64url).
+    pub data: String,
+    /// Sending device.
+    pub device_id: Snowflake,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,6 +272,10 @@ pub struct EditMessageRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateDmRequest {
     pub recipient: UserId,
+    /// Whether a newly created DM is end-to-end encrypted (default: yes).
+    /// Ignored if the DM already exists.
+    #[serde(default)]
+    pub encrypted: Option<bool>,
 }
 
 /// Query for paginated message history, newest first.
@@ -260,6 +283,9 @@ pub struct CreateDmRequest {
 pub struct HistoryQuery {
     /// Only messages with an id smaller than this.
     pub before: Option<Snowflake>,
+    /// Only messages with an id larger than this, oldest first (used by
+    /// encrypted channels to catch up in order).
+    pub after: Option<Snowflake>,
     pub limit: Option<u32>,
 }
 

@@ -154,6 +154,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.federation = rule("FEDERATION", limits.federation)?;
     limits.gateway = rule("GATEWAY", limits.gateway)?;
     limits.voice = rule("VOICE", limits.voice)?;
+    limits.keys = rule("KEYS", limits.keys)?;
     if let Ok(v) = std::env::var("OPENCOM_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()

@@ -58,6 +58,7 @@ pub struct ReportRow {
     category: String,
     reason: String,
     message_content: String,
+    content_unverified: bool,
     status: i16,
     escalated: bool,
     resolution: Option<String>,
@@ -81,7 +82,7 @@ impl ReportRow {
 
 /// Report query; append `WHERE ...`.
 pub const REPORT_SELECT: &str = "SELECT r.id, r.guild_id, r.channel_id, r.message_id, r.category,
-            r.reason, r.message_content, r.status, r.escalated, r.resolution,
+            r.reason, r.message_content, r.content_unverified, r.status, r.escalated, r.resolution,
             r.created_at, r.resolved_at,
             a.id AS reporter_id, a.username AS reporter_username,
             a.home_server AS reporter_home, a.display_name AS reporter_display,
@@ -112,6 +113,7 @@ pub fn to_report(state: &AppState, r: ReportRow) -> Report {
         category: ReportCategory::parse(&r.category).unwrap_or(ReportCategory::Other),
         reason: r.reason,
         message_content: r.message_content,
+        content_unverified: r.content_unverified,
         status: status_from(r.status),
         escalated: r.escalated,
         resolution: r.resolution,
@@ -144,13 +146,37 @@ pub async fn create(
             format!("reason must be at most {} characters", limits::REASON_MAX),
         ));
     }
-    let (author, content): (i64, String) =
-        sqlx::query_as("SELECT author_id, content FROM messages WHERE id = $1 AND channel_id = $2")
-            .bind(db_id(message_id))
-            .bind(db_id(channel_id))
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| ApiError::not_found("message"))?;
+    let (author, content, mls_kind): (i64, String, Option<i16>) = sqlx::query_as(
+        "SELECT author_id, content, mls_kind FROM messages WHERE id = $1 AND channel_id = $2",
+    )
+    .bind(db_id(message_id))
+    .bind(db_id(channel_id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("message"))?;
+    // The server only has ciphertext of encrypted messages: the reporter
+    // supplies the decrypted content, which is marked as unverified.
+    let unverified = mls_kind.is_some();
+    let content = match (mls_kind, req.content) {
+        (None, _) => content,
+        (Some(crate::api::e2ee::MLS_APPLICATION), Some(text)) => {
+            let text = text.trim().to_owned();
+            if text.is_empty() || text.chars().count() > opencom_proto::api::limits::MESSAGE_MAX {
+                return Err(ApiError::bad_request(
+                    "invalid_content",
+                    "reported content must be 1-4000 characters",
+                ));
+            }
+            text
+        }
+        (Some(crate::api::e2ee::MLS_APPLICATION), None) => {
+            return Err(ApiError::bad_request(
+                "content_required",
+                "reports of encrypted messages must include the decrypted content",
+            ))
+        }
+        (Some(_), _) => return Err(ApiError::not_found("message")),
+    };
     if sf(author) == me {
         return Err(ApiError::bad_request(
             "invalid_target",
@@ -166,8 +192,9 @@ pub async fn create(
     let id = state.ids.next();
     let inserted = sqlx::query(
         "INSERT INTO reports (id, guild_id, channel_id, message_id, reporter_id,
-                              reported_user_id, category, reason, message_content, escalated)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                              reported_user_id, category, reason, message_content, escalated,
+                              content_unverified)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT DO NOTHING",
     )
     .bind(db_id(id))
@@ -180,6 +207,7 @@ pub async fn create(
     .bind(reason)
     .bind(&content)
     .bind(escalated)
+    .bind(unverified)
     .execute(&state.db)
     .await?;
     if inserted.rows_affected() == 0 {

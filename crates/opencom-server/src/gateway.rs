@@ -217,7 +217,7 @@ enum Route {
     /// Send the shared pre-serialized JSON.
     Forward,
     /// Send a connection-specific version of the event.
-    Replace(ServerEvent),
+    Replace(Box<ServerEvent>),
 }
 
 /// Per-connection view: subscribed topics and visible guild channels.
@@ -328,16 +328,16 @@ impl Session {
                     Some((_, perms)) => {
                         let mut mine = c.clone();
                         mine.my_permissions = Some(*perms);
-                        Route::Replace(if was_visible {
+                        Route::Replace(Box::new(if was_visible {
                             ServerEvent::ChannelUpdate(mine)
                         } else {
                             ServerEvent::ChannelCreate(mine)
-                        })
+                        }))
                     }
-                    None if was_visible => Route::Replace(ServerEvent::ChannelDelete {
+                    None if was_visible => Route::Replace(Box::new(ServerEvent::ChannelDelete {
                         id: c.id,
                         guild_id: Some(guild_id),
-                    }),
+                    })),
                     None => Route::Skip,
                 }
             }

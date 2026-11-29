@@ -98,9 +98,10 @@ pub async fn create_dm(
         None => {
             let id = preset_channel.unwrap_or_else(|| db_id(state.ids.next()));
             let mut tx = state.db.begin().await?;
-            sqlx::query("INSERT INTO channels (id, kind) VALUES ($1, $2)")
+            sqlx::query("INSERT INTO channels (id, kind, encrypted) VALUES ($1, $2, $3)")
                 .bind(id)
                 .bind(KIND_DM)
+                .bind(req.encrypted.unwrap_or(true))
                 .execute(&mut *tx)
                 .await?;
             let inserted = sqlx::query(
@@ -148,7 +149,7 @@ pub async fn create_dm(
     Ok(Json(load_channel(&state, row).await?))
 }
 
-async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {
+pub(crate) async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {
     Ok(sqlx::query_as(&format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
     ))

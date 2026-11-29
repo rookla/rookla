@@ -145,6 +145,10 @@ pub struct CreateReportRequest {
     /// Also send the report to the server operators.
     #[serde(default)]
     pub escalate: bool,
+    /// Decrypted content of a message in an encrypted channel, supplied by
+    /// the reporter (the server only has ciphertext).
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +163,10 @@ pub struct Report {
     pub reason: String,
     /// Snapshot of the message at report time.
     pub message_content: String,
+    /// `message_content` was supplied by the reporter for an encrypted
+    /// message and could not be verified by the server.
+    #[serde(default)]
+    pub content_unverified: bool,
     pub status: ReportStatus,
     pub escalated: bool,
     pub resolution: Option<String>,

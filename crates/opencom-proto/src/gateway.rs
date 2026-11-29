@@ -79,6 +79,9 @@ pub enum ServerEvent {
     /// A user on another server opened a DM hosted on that server.
     RemoteDmCreate(RemoteDm),
 
+    /// A welcome is waiting for one of the user's devices.
+    MlsWelcome(crate::e2ee::PendingWelcome),
+
     /// A user connected to a voice channel or their voice state changed.
     VoiceStateUpdate(VoiceState),
     /// A user left a voice channel.

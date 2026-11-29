@@ -561,7 +561,7 @@ async fn direct_messages(db: PgPool) {
             Method::POST,
             "/users/@me/channels",
             &alice.token,
-            Some(json!({"recipient": bob.handle})),
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
             StatusCode::OK,
         )
         .await;

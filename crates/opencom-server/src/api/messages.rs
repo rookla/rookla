@@ -29,10 +29,15 @@ struct MessageRow {
     username: String,
     home_server: Option<String>,
     display_name: String,
+    mls_kind: Option<i16>,
+    mls_data: Option<String>,
+    mls_epoch: Option<i64>,
+    sender_device: Option<i64>,
 }
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
-            u.id AS author_id, u.username, u.home_server, u.display_name
+            u.id AS author_id, u.username, u.home_server, u.display_name,
+            m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device
      FROM messages m JOIN users u ON u.id = m.author_id";
 
 fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Message {
@@ -49,7 +54,23 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
         created_at: row.created_at,
         edited_at: row.edited_at,
         nonce,
+        encrypted: super::e2ee::encrypted_content(
+            row.mls_kind,
+            row.mls_data,
+            row.mls_epoch,
+            row.sender_device,
+        ),
     }
+}
+
+/// Loads one message as sent to clients.
+pub async fn load_message(
+    state: &AppState,
+    channel_id: Snowflake,
+    message_id: Snowflake,
+) -> ApiResult<Message> {
+    let row = fetch_message(state, channel_id, message_id).await?;
+    Ok(to_message(state, row, None))
 }
 
 /// Publishes an event to everyone who can see the channel.
@@ -114,16 +135,31 @@ pub async fn history(
         .limit
         .unwrap_or(limits::HISTORY_LIMIT_DEFAULT)
         .clamp(1, limits::HISTORY_LIMIT_MAX);
-    let before = query.before.map(db_id).unwrap_or(i64::MAX);
-
-    let rows: Vec<MessageRow> = sqlx::query_as(&format!(
-        "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id < $2 ORDER BY m.id DESC LIMIT $3"
-    ))
-    .bind(db_id(channel_id))
-    .bind(before)
-    .bind(i64::from(limit))
-    .fetch_all(&state.db)
-    .await?;
+    let rows: Vec<MessageRow> = match (query.after, query.before) {
+        // Catching up: oldest first.
+        (Some(after), before) => {
+            sqlx::query_as(&format!(
+                "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id > $2 AND m.id < $3
+                 ORDER BY m.id ASC LIMIT $4"
+            ))
+            .bind(db_id(channel_id))
+            .bind(db_id(after))
+            .bind(before.map(db_id).unwrap_or(i64::MAX))
+            .bind(i64::from(limit))
+            .fetch_all(&state.db)
+            .await?
+        }
+        (None, before) => {
+            sqlx::query_as(&format!(
+                "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id < $2 ORDER BY m.id DESC LIMIT $3"
+            ))
+            .bind(db_id(channel_id))
+            .bind(before.map(db_id).unwrap_or(i64::MAX))
+            .bind(i64::from(limit))
+            .fetch_all(&state.db)
+            .await?
+        }
+    };
     Ok(Json(
         rows.into_iter()
             .map(|r| to_message(&state, r, None))
@@ -141,10 +177,37 @@ pub async fn send(
     let (row, access) = channel_access(&state, channel_id, me).await?;
     reject_voice(&row)?;
     access.require(Permissions::SEND_MESSAGES)?;
-    let content = validate_content(&req.content)?;
     if req.nonce.as_ref().is_some_and(|n| n.len() > NONCE_MAX) {
         return Err(ApiError::bad_request("invalid_nonce", "nonce is too long"));
     }
+    if row.encrypted {
+        // Only ciphertext is accepted: plaintext would defeat encryption.
+        let (Some(encrypted), true) = (&req.encrypted, req.content.is_empty()) else {
+            return Err(ApiError::bad_request(
+                "encryption_required",
+                "this channel is end-to-end encrypted",
+            ));
+        };
+        let id = super::e2ee::store_application_message(
+            &state,
+            channel_id,
+            me,
+            &encrypted.data,
+            encrypted.device_id,
+        )
+        .await?;
+        let row = fetch_message(&state, channel_id, id).await?;
+        let message = to_message(&state, row, req.nonce);
+        publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
+        return Ok((StatusCode::CREATED, Json(message)));
+    }
+    if req.encrypted.is_some() {
+        return Err(ApiError::bad_request(
+            "not_encrypted",
+            "this channel is not end-to-end encrypted",
+        ));
+    }
+    let content = validate_content(&req.content)?;
 
     let id = state.ids.next();
     sqlx::query(
@@ -168,10 +231,17 @@ pub async fn edit(
     Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
     Json(req): Json<EditMessageRequest>,
 ) -> ApiResult<Json<Message>> {
-    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let (row, access) = channel_access(&state, channel_id, me).await?;
     let existing = fetch_message(&state, channel_id, message_id).await?;
     if sf(existing.author_id) != me {
         return Err(ApiError::forbidden());
+    }
+    if row.encrypted || existing.mls_kind.is_some() {
+        // Edits of encrypted messages are new encrypted messages.
+        return Err(ApiError::bad_request(
+            "encryption_required",
+            "encrypted messages are edited by sending an edit message",
+        ));
     }
     let content = validate_content(&req.content)?;
     sqlx::query("UPDATE messages SET content = $2, edited_at = now() WHERE id = $1")
@@ -192,6 +262,10 @@ pub async fn delete(
 ) -> ApiResult<StatusCode> {
     let (_, access) = channel_access(&state, channel_id, me).await?;
     let existing = fetch_message(&state, channel_id, message_id).await?;
+    if existing.mls_kind == Some(super::e2ee::MLS_COMMIT) {
+        // Every device needs every commit to keep up with the group.
+        return Err(ApiError::not_found("message"));
+    }
     if sf(existing.author_id) != me {
         // Only moderators may delete other people's messages, never in DMs.
         match &access {

@@ -4,6 +4,7 @@ pub mod account;
 pub mod admin;
 pub(crate) mod auth;
 mod channels;
+pub mod e2ee;
 mod guilds;
 mod invites;
 mod messages;
@@ -127,6 +128,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(invites::preview).post(invites::accept),
         )
         .merge(crate::federation::router())
+        .merge(e2ee::router())
 }
 
 // ------------------------------------------------------------ guild access
@@ -203,13 +205,14 @@ pub struct ChannelRow {
     pub name: Option<String>,
     pub topic: Option<String>,
     pub position: i32,
+    pub encrypted: bool,
 }
 
 pub const KIND_TEXT: i16 = 0;
 pub const KIND_DM: i16 = 1;
 pub const KIND_VOICE: i16 = 2;
 
-pub const CHANNEL_COLUMNS: &str = "id, kind, guild_id, name, topic, position";
+pub const CHANNEL_COLUMNS: &str = "id, kind, guild_id, name, topic, position, encrypted";
 
 /// How the requesting user can access a channel.
 pub enum ChannelAccess {
@@ -338,6 +341,7 @@ pub fn channel_from_row(
         recipients,
         overwrites: overwrites.iter().map(PermissionOverwrite::from).collect(),
         my_permissions,
+        encrypted: row.encrypted,
     }
 }
 
