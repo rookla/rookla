@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/opencom-proto", "crates/opencom-server"]
+# The desktop app has its own build (driven by the Tauri CLI).
+exclude = ["client/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

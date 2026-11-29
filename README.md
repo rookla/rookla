@@ -21,6 +21,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `crates/opencom-proto`  | Shared protocol types                      |
 | `crates/opencom-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
+| `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
 | `docs/`                 | Architecture and protocol specification    |
 
 ## Development
@@ -43,6 +44,14 @@ npm run dev
 Open http://localhost:5173, enter `http://localhost:8080` as server and
 register an account. The UI language can be switched between English and
 German.
+
+Desktop app (needs the [Tauri prerequisites](https://tauri.app/start/prerequisites/)):
+
+```sh
+cd client
+npm run tauri dev               # development window with hot reload
+npm run tauri build             # installers in src-tauri/target/release/bundle
+```
 
 Tests need Postgres from `docker compose up -d postgres`. Use `127.0.0.1`
 rather than `localhost` in `DATABASE_URL`: on Windows, `localhost` tries IPv6
