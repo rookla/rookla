@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { GuildDetail, Message } from "../api/types";
-import { insertMessage, useChat } from "./chat";
+import type { GuildDetail, Message, ServerEvent } from "../api/types";
+import { insertMessage, keyOf, selectedServer, serverOf, useChat } from "./chat";
 
-const user = { id: "1", handle: "@a:x", display_name: "A" };
+const HOME = "home.example";
+const REMOTE = "remote.example:8443";
+
+const user = { id: "1", handle: "@a:home.example", display_name: "A" };
 const msg = (id: string, content = id): Message => ({
   id,
   channel_id: "10",
@@ -13,18 +16,30 @@ const msg = (id: string, content = id): Message => ({
   edited_at: null,
 });
 
-const guild: GuildDetail = {
-  id: "100",
+const guild = (id = "100"): GuildDetail => ({
+  id,
   name: "G",
   owner_id: "1",
   created_at: "2026-01-01T00:00:00Z",
   roles: [],
   my_permissions: "0",
   channels: [
-    { id: "12", kind: "text", guild_id: "100", name: "b", topic: null, position: 1 },
-    { id: "11", kind: "text", guild_id: "100", name: "a", topic: null, position: 0 },
+    { id: "12", kind: "text", guild_id: id, name: "b", topic: null, position: 1 },
+    { id: "11", kind: "text", guild_id: id, name: "a", topic: null, position: 0 },
   ],
-};
+});
+
+const ready = (guilds: GuildDetail[]): ServerEvent => ({
+  t: "READY",
+  d: { user, guilds, dm_channels: [], heartbeat_interval_ms: 30000 },
+});
+
+describe("keys", () => {
+  it("round-trips servers with ports", () => {
+    const key = keyOf(REMOTE, "42");
+    expect(serverOf(key)).toBe(REMOTE);
+  });
+});
 
 describe("insertMessage", () => {
   it("keeps messages sorted by numeric id and replaces duplicates", () => {
@@ -38,36 +53,79 @@ describe("insertMessage", () => {
 });
 
 describe("chat store", () => {
-  beforeEach(() => useChat.getState().reset());
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+  });
 
   it("applies READY and selects the first channel of a guild", () => {
     const { apply, select } = useChat.getState();
-    apply({
-      t: "READY",
-      d: { user, guilds: [guild], dm_channels: [], heartbeat_interval_ms: 30000 },
+    apply(ready([guild()]));
+    select(keyOf(HOME, "100"));
+    expect(useChat.getState().selection).toEqual({
+      guildId: keyOf(HOME, "100"),
+      channelId: keyOf(HOME, "11"),
     });
-    select("100");
-    expect(useChat.getState().selection).toEqual({ guildId: "100", channelId: "11" });
+    expect(useChat.getState().me).toEqual(user);
   });
 
   it("only tracks live messages for loaded channels", () => {
     const { apply, setLoading, prependHistory } = useChat.getState();
     apply({ t: "MESSAGE_CREATE", d: msg("5") });
-    expect(useChat.getState().messages["10"]).toBeUndefined();
+    expect(useChat.getState().messages[keyOf(HOME, "10")]).toBeUndefined();
 
-    setLoading("10", true);
-    prependHistory("10", [msg("4")], false);
+    setLoading(keyOf(HOME, "10"), true);
+    prependHistory(keyOf(HOME, "10"), [msg("4")], false);
     apply({ t: "MESSAGE_CREATE", d: msg("5") });
     apply({ t: "MESSAGE_DELETE", d: { id: "4", channel_id: "10" } });
-    expect(useChat.getState().messages["10"]?.items.map((m) => m.id)).toEqual(["5"]);
+    expect(useChat.getState().messages[keyOf(HOME, "10")]?.items.map((m) => m.id)).toEqual(["5"]);
   });
 
   it("leaves the guild view when the guild is deleted", () => {
     const { apply, select } = useChat.getState();
-    apply({ t: "GUILD_CREATE", d: guild });
-    select("100");
+    apply({ t: "GUILD_CREATE", d: guild() });
+    select(keyOf(HOME, "100"));
     apply({ t: "GUILD_DELETE", d: { id: "100" } });
     expect(useChat.getState().selection.guildId).toBe("@me");
     expect(useChat.getState().guildOrder).toEqual([]);
+  });
+
+  it("keeps guilds with the same id on different servers apart", () => {
+    const { apply, select } = useChat.getState();
+    apply(ready([guild("100")]));
+    apply(ready([guild("100")]), REMOTE);
+    expect(useChat.getState().guildOrder).toEqual([keyOf(HOME, "100"), keyOf(REMOTE, "100")]);
+
+    // A message on the remote server does not land in the home channel.
+    const { setLoading } = useChat.getState();
+    setLoading(keyOf(HOME, "10"), false);
+    setLoading(keyOf(REMOTE, "10"), false);
+    apply({ t: "MESSAGE_CREATE", d: msg("7") }, REMOTE);
+    expect(useChat.getState().messages[keyOf(HOME, "10")]?.items).toEqual([]);
+    expect(useChat.getState().messages[keyOf(REMOTE, "10")]?.items.map((m) => m.id)).toEqual(["7"]);
+
+    // A remote READY only replaces that server's data; me stays the home user.
+    select(keyOf(REMOTE, "100"));
+    expect(selectedServer(useChat.getState())).toBe(REMOTE);
+    apply(ready([]), REMOTE);
+    expect(useChat.getState().guildOrder).toEqual([keyOf(HOME, "100")]);
+    expect(useChat.getState().selection.guildId).toBe("@me");
+  });
+
+  it("forgets a server completely", () => {
+    const { apply, dropServer } = useChat.getState();
+    apply(ready([guild()]));
+    apply(ready([guild("200")]), REMOTE);
+    dropServer(REMOTE);
+    expect(Object.keys(useChat.getState().guilds)).toEqual([keyOf(HOME, "100")]);
+    expect(useChat.getState().meByServer[REMOTE]).toBeUndefined();
+  });
+
+  it("records remote DM announcements once", () => {
+    const { apply } = useChat.getState();
+    const link = { server: REMOTE, channel_id: "5", with: "@b:remote.example:8443", with_display_name: "B" };
+    apply({ t: "REMOTE_DM_CREATE", d: link });
+    apply({ t: "REMOTE_DM_CREATE", d: link });
+    expect(useChat.getState().remoteDms).toEqual([link]);
   });
 });

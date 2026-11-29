@@ -20,6 +20,13 @@ When Alice (home server A) uses a guild on server B:
 3. B fetches `https://A/.well-known/opencom`, caches A's public key and
    verifies the token.
 4. B now treats Alice as `@alice:A` and applies the guild's permissions.
+5. B issues Alice its own access and refresh tokens; from then on her
+   client talks to B directly, with one gateway connection per server.
+
+DMs between users of different servers live on the server of the user who
+started them; that server notifies the other one with a signed S2S request.
+See [PROTOCOL.md](PROTOCOL.md#federation--implemented) for tokens, S2S
+signatures, invite format and the federation policy settings.
 
 Unlike Matrix, rooms are **not** replicated across servers, so there is no
 event DAG and no state resolution. This keeps the protocol small, makes

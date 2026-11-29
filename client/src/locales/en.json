@@ -43,7 +43,8 @@
   "rail": {
     "directMessages": "Direct messages",
     "createGuild": "Create a guild",
-    "joinGuild": "Join a guild"
+    "joinGuild": "Join a guild",
+    "remoteGuild": "{{name}} (on {{server}})"
   },
   "sidebar": {
     "textChannels": "Text channels",
@@ -57,7 +58,8 @@
     "newDm": "New message",
     "noDms": "No conversations yet.",
     "logout": "Log out",
-    "settings": "Guild settings"
+    "settings": "Guild settings",
+    "remoteDm": "Hosted on {{server}}"
   },
   "chat": {
     "noChannel": "Pick a channel or conversation.",
@@ -84,11 +86,13 @@
     },
     "joinGuild": {
       "title": "Join a guild",
-      "code": "Invite code",
-      "placeholder": "e.g. Xy3_aB9-kLq",
+      "code": "Invite",
+      "placeholder": "code@chat.example.org",
       "preview": "{{name}} · {{count}} members",
       "join": "Join",
-      "check": "Check invite"
+      "check": "Check invite",
+      "remote": "on {{server}}",
+      "invalid": "Enter an invite like code@server or an invite link."
     },
     "createChannel": {
       "title": "Create channel",
@@ -98,13 +102,13 @@
     },
     "invite": {
       "title": "Invite people to {{name}}",
-      "hint": "Share this code. It is valid for 7 days.",
+      "hint": "Share this invite. It works from any server and is valid for 7 days.",
       "generate": "Generate invite"
     },
     "newDm": {
       "title": "New direct message",
       "recipient": "User",
-      "placeholder": "@alice:{{server}}",
+      "placeholder": "@alice:{{server}} or @bob:other.server",
       "start": "Start conversation"
     }
   },
@@ -119,9 +123,14 @@
     "invalid_field": "Please check your input.",
     "invalid_content": "Messages must be between 1 and 4000 characters.",
     "invalid_recipient": "You cannot message yourself.",
-    "federation_unsupported": "Users on other servers are not supported yet.",
     "owner_cannot_leave": "As the owner you cannot leave; delete the guild instead.",
-    "unknown_error": "Something went wrong. Please try again."
+    "unknown_error": "Something went wrong. Please try again.",
+    "federation_denied": "This server does not federate with that server.",
+    "federation_unreachable": "The other server could not be reached.",
+    "federation_rejected": "The other server rejected the request.",
+    "invalid_federation_token": "Signing in at the other server failed. Please try again.",
+    "invalid_audience": "Invalid server name.",
+    "remote_user": "Only accounts of this server can do this here."
   },
   "settings": {
     "tabs": {

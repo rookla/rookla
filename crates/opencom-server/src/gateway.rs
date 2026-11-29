@@ -330,6 +330,9 @@ async fn build_ready(
         session.add_guild_channels(id, &detail.channels);
         guilds.push(detail);
     }
+    let remote_dms = crate::federation::list_remote_dms(state, user_id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let dm_channels = list_dms(state, user_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
@@ -339,6 +342,7 @@ async fn build_ready(
             user,
             guilds,
             dm_channels,
+            remote_dms,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

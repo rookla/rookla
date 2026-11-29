@@ -98,6 +98,7 @@ export type ServerEvent =
         user: User;
         guilds: GuildDetail[];
         dm_channels: Channel[];
+        remote_dms?: RemoteDm[];
         heartbeat_interval_ms: number;
       };
     }
@@ -116,7 +117,22 @@ export type ServerEvent =
   | { t: "MEMBER_REMOVE"; d: { guild_id: Id; user_id: Id } }
   | { t: "MESSAGE_CREATE"; d: Message }
   | { t: "MESSAGE_UPDATE"; d: Message }
-  | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } };
+  | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
+  | { t: "REMOTE_DM_CREATE"; d: RemoteDm };
+
+/** A DM with a user of another server, hosted on `server`. */
+export interface RemoteDm {
+  server: string;
+  channel_id: Id;
+  with: string;
+  with_display_name: string;
+}
+
+export interface FederationTokenResponse {
+  token: string;
+  audience: string;
+  expires_in: number;
+}
 
 /** Permission bits, see docs/PROTOCOL.md. */
 export const Permission = {

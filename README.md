@@ -4,7 +4,7 @@ A federated, open-source chat platform with Discord-style communities.
 Run your own server, keep your data, and still talk to everyone on the
 network.
 
-> **Status:** early development (milestone M1: single-server chat).
+> **Status:** early development (milestone M2: federation).
 
 ## Why
 
@@ -69,6 +69,10 @@ Server configuration uses environment variables:
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
 | `OPENCOM_WORKER_ID`   | `0`                    | Id worker, unique per process    |
 | `OPENCOM_REGISTRATION`| `open`                 | `open` or `closed`               |
+| `OPENCOM_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
+| `OPENCOM_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
+| `OPENCOM_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
+| `OPENCOM_FEDERATION_INSECURE_HTTP` | `false`  | Dev only: plain HTTP, private IPs |
 
 Two federated servers plus Postgres and NATS:
 

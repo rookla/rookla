@@ -8,8 +8,10 @@
 
 use std::net::SocketAddr;
 
+use ed25519_dalek::SigningKey;
 use opencom_proto::api::TokenResponse;
 use opencom_server::config::Config;
+use opencom_server::federation::FederationConfig;
 use opencom_server::keys::ServerKey;
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
@@ -19,14 +21,24 @@ use sqlx::PgPool;
 pub struct TestServer {
     pub addr: SocketAddr,
     pub server_name: String,
+    /// The server's signing key, so tests can forge or sign S2S requests.
+    pub signing_key: SigningKey,
     http: reqwest::Client,
 }
 
 pub async fn spawn(db: PgPool) -> TestServer {
+    spawn_with(db, |_| {}).await
+}
+
+/// Spawns a server after letting the test adjust its configuration.
+///
+/// Server names are `127.0.0.1:<port>` and federation runs over plain HTTP
+/// to loopback (insecure dev mode), so two test servers can federate.
+pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server_name = format!("localhost:{}", addr.port());
-    let config = Config {
+    let server_name = format!("127.0.0.1:{}", addr.port());
+    let mut config = Config {
         server_name: server_name.clone(),
         bind_addr: addr,
         public_url: format!("http://{addr}"),
@@ -34,16 +46,50 @@ pub async fn spawn(db: PgPool) -> TestServer {
         database_url: String::new(),
         worker_id: 1,
         registration_open: true,
+        federation: FederationConfig {
+            insecure_http: true,
+            ..FederationConfig::default()
+        },
     };
-    let key = ServerKey::from_signing_key(ServerKey::generate().unwrap());
+    configure(&mut config);
+    let signing_key = ServerKey::generate().unwrap();
+    let key = ServerKey::from_signing_key(signing_key.clone());
     let state = opencom_server::build_state(config, key, db).unwrap();
     let app = opencom_server::routes::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     TestServer {
         addr,
         server_name,
+        signing_key,
         http: reqwest::Client::new(),
     }
+}
+
+/// Creates a second, migrated database next to the one `#[sqlx::test]`
+/// provides, for a second server in federation tests.
+pub async fn second_database(db: &PgPool, suffix: &str) -> PgPool {
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    // Test database names are near the 63-byte identifier limit, so derive
+    // a short, deterministic name (reruns drop the stale copy first).
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    let other = format!("ocfed_{:016x}_{suffix}", hasher.finish());
+    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{other}\" WITH (FORCE)"))
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE DATABASE \"{other}\""))
+        .execute(db)
+        .await
+        .unwrap();
+    let options = (*db.connect_options()).clone().database(&other);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    opencom_server::MIGRATOR.run(&pool).await.unwrap();
+    pool
 }
 
 /// A logged-in test user.

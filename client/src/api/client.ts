@@ -8,6 +8,8 @@ import type {
   Invite,
   Member,
   Message,
+  FederationTokenResponse,
+  RemoteDm,
   TokenResponse,
   User,
 } from "./types";
@@ -27,26 +29,60 @@ export interface StoredSession {
   serverUrl: string;
   apiBaseUrl: string;
   refreshToken: string;
+  /** Server name as published in its discovery document. */
+  serverName?: string;
 }
 
-const SESSION_KEY = "opencom.session";
+/** Storage key of the home session (the account the user logged in with). */
+export const HOME_SESSION_KEY = "opencom.session";
+const REMOTES_KEY = "opencom.remotes";
 
-export function loadSession(): StoredSession | null {
+/** Storage key of the session at another server, opened via federation. */
+export function remoteSessionKey(serverName: string): string {
+  return `opencom.remote:${serverName}`;
+}
+
+export function loadSession(key: string = HOME_SESSION_KEY): StoredSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as StoredSession) : null;
   } catch {
     return null;
   }
 }
 
-function saveSession(session: StoredSession | null) {
+function saveSession(key: string, session: StoredSession | null) {
   try {
-    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else localStorage.removeItem(SESSION_KEY);
+    if (session) localStorage.setItem(key, JSON.stringify(session));
+    else localStorage.removeItem(key);
   } catch {
     // Storage unavailable (private mode): the session lasts for this tab only.
   }
+}
+
+/** Server names with a stored federated session. */
+export function listRemoteServers(): string[] {
+  try {
+    const raw = localStorage.getItem(REMOTES_KEY);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setRemoteServers(servers: string[]) {
+  try {
+    localStorage.setItem(REMOTES_KEY, JSON.stringify([...new Set(servers)]));
+  } catch {
+    // Not important: remote sessions are re-established on demand.
+  }
+}
+
+/** Removes all stored remote sessions (on logout). */
+export function clearRemoteSessions() {
+  for (const server of listRemoteServers()) saveSession(remoteSessionKey(server), null);
+  setRemoteServers([]);
 }
 
 /** Runs `fn` exclusively across tabs if the Web Locks API is available. */
@@ -71,6 +107,10 @@ export class ApiClient {
     public readonly serverUrl: string,
     public readonly apiBaseUrl: string,
     private refreshToken: string | null = null,
+    /** Server name from discovery; used in handles and as store key. */
+    public readonly serverName: string = new URL(apiBaseUrl).host,
+    /** Where this session's refresh token is persisted. */
+    private readonly storageKey: string = HOME_SESSION_KEY,
   ) {}
 
   get isAuthenticated(): boolean {
@@ -82,17 +122,18 @@ export class ApiClient {
     // Refresh one minute early to avoid racing the expiry.
     this.accessExpiresAt = Date.now() + (tokens.expires_in - 60) * 1000;
     this.refreshToken = tokens.refresh_token;
-    saveSession({
+    saveSession(this.storageKey, {
       serverUrl: this.serverUrl,
       apiBaseUrl: this.apiBaseUrl,
       refreshToken: tokens.refresh_token,
+      serverName: this.serverName,
     });
   }
 
   private clearSession() {
     this.accessToken = null;
     this.refreshToken = null;
-    saveSession(null);
+    saveSession(this.storageKey, null);
     this.onSessionLost();
   }
 
@@ -107,9 +148,9 @@ export class ApiClient {
   private refresh(): Promise<void> {
     // One refresh at a time per tab, and across tabs via a lock, because
     // refresh tokens are single use: reusing one revokes the session.
-    this.refreshing ??= withLock("opencom.refresh", async () => {
+    this.refreshing ??= withLock(`opencom.refresh:${this.storageKey}`, async () => {
       // Another tab may have rotated the token meanwhile.
-      const stored = loadSession();
+      const stored = loadSession(this.storageKey);
       if (stored && stored.apiBaseUrl === this.apiBaseUrl) {
         this.refreshToken = stored.refreshToken;
       }
@@ -190,11 +231,26 @@ export class ApiClient {
     const token = this.refreshToken;
     this.accessToken = null;
     this.refreshToken = null;
-    saveSession(null);
+    saveSession(this.storageKey, null);
     if (token) {
       await this.raw("POST", "/auth/logout", { refresh_token: token }).catch(() => {});
     }
   }
+
+  // ------------------------------------------------------ federation
+
+  /** Home server: a short-lived token proving my identity to `audience`. */
+  federationToken = (audience: string) =>
+    this.request<FederationTokenResponse>("POST", "/federation/token", { audience });
+
+  /** Other server: exchanges a federation token for a session there. */
+  async federatedLogin(token: string): Promise<User> {
+    const tokens = await this.raw<TokenResponse>("POST", "/federation/session", { token });
+    this.acceptTokens(tokens);
+    return tokens.user;
+  }
+
+  remoteDms = () => this.request<RemoteDm[]>("GET", "/users/@me/remote-dms");
 
   // ------------------------------------------------------- resources
 

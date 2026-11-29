@@ -64,19 +64,19 @@ pub async fn create_dm(
     AuthUser(me): AuthUser,
     Json(req): Json<CreateDmRequest>,
 ) -> ApiResult<Json<Channel>> {
-    if req.recipient.server_name() != state.config.server_name {
-        return Err(ApiError::bad_request(
-            "federation_unsupported",
-            "DMs with users on other servers are not supported yet",
-        ));
-    }
-    let other: i64 =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL")
-            .bind(req.recipient.localpart())
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| ApiError::not_found("user"))?;
-    let other = sf(other);
+    // DMs with users of other servers are hosted here; their server is
+    // notified first (and confirms the user exists).
+    let (other, preset_channel) = if req.recipient.server_name() != state.config.server_name {
+        crate::federation::prepare_remote_dm(&state, me, &req.recipient).await?
+    } else {
+        let other: i64 =
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL")
+                .bind(req.recipient.localpart())
+                .fetch_optional(&state.db)
+                .await?
+                .ok_or_else(|| ApiError::not_found("user"))?;
+        (sf(other), None)
+    };
     if other == me {
         return Err(ApiError::bad_request(
             "invalid_recipient",
@@ -95,7 +95,7 @@ pub async fn create_dm(
     let channel_id = match existing {
         Some(id) => id,
         None => {
-            let id = db_id(state.ids.next());
+            let id = preset_channel.unwrap_or_else(|| db_id(state.ids.next()));
             let mut tx = state.db.begin().await?;
             sqlx::query("INSERT INTO channels (id, kind) VALUES ($1, $2)")
                 .bind(id)

@@ -23,6 +23,8 @@ pub struct Config {
     pub worker_id: u16,
     /// Whether anyone may create an account.
     pub registration_open: bool,
+    /// Federation policy (see `OPENCOM_FEDERATION*` variables).
+    pub federation: crate::federation::FederationConfig,
 }
 
 impl Config {
@@ -78,6 +80,7 @@ impl Config {
             database_url,
             worker_id,
             registration_open,
+            federation: crate::federation::FederationConfig::from_env()?,
         })
     }
 }

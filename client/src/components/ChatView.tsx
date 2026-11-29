@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
-import { hasPermission, Permission, type Channel, type Message } from "../api/types";
-import { useChat } from "../store/chat";
+import { hasPermission, Permission, type Message } from "../api/types";
+import { useChat, type ChannelEntry } from "../store/chat";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -13,14 +13,14 @@ const PAGE_SIZE = 50;
 /** Messages from the same author within this window are grouped. */
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
-function useChannel(): { channel: Channel | null; perms: string | null } {
+function useChannel(): { channel: ChannelEntry | null; perms: string | null } {
   const { guildId, channelId } = useChat((s) => s.selection);
   return useChat(
     useShallow((s) => {
       if (!channelId) return { channel: null, perms: null };
       if (guildId === "@me") return { channel: s.dms[channelId] ?? null, perms: null };
       const g = s.guilds[guildId];
-      const channel = g?.channels.find((c) => c.id === channelId) ?? null;
+      const channel = g?.channels.find((c) => c.key === channelId) ?? null;
       return {
         channel,
         perms: channel?.my_permissions ?? g?.my_permissions ?? null,
@@ -31,10 +31,13 @@ function useChannel(): { channel: Channel | null; perms: string | null } {
 
 function MessageItem({
   message,
+  server,
   grouped,
   canModerate,
 }: {
   message: Message;
+  /** Server hosting the channel. */
+  server: string;
   grouped: boolean;
   canModerate: boolean;
 }) {
@@ -43,7 +46,7 @@ function MessageItem({
   const me = useChat((s) => s.me);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
-  const own = me?.id === message.author.id;
+  const own = me?.handle === message.author.handle;
   const time = new Date(message.created_at);
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     dateStyle: "short",
@@ -54,7 +57,7 @@ function MessageItem({
     const content = draft.trim();
     if (!content || content === message.content) return setEditing(false);
     try {
-      useChat.getState().upsertMessage(await api.editMessage(message.channel_id, message.id, content));
+      useChat.getState().upsertMessage(await api.editMessage(message.channel_id, message.id, content), server);
       setEditing(false);
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
@@ -71,7 +74,9 @@ function MessageItem({
     if (!ok) return;
     try {
       await api.deleteMessage(message.channel_id, message.id);
-      useChat.getState().apply({ t: "MESSAGE_DELETE", d: { id: message.id, channel_id: message.channel_id } });
+      useChat
+        .getState()
+        .apply({ t: "MESSAGE_DELETE", d: { id: message.id, channel_id: message.channel_id } }, server);
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
     }
@@ -141,7 +146,7 @@ export function ChatView() {
   const api = useApi();
   const me = useChat((s) => s.me);
   const { channel, perms } = useChannel();
-  const history = useChat((s) => (channel ? s.messages[channel.id] : undefined));
+  const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -156,23 +161,23 @@ export function ChatView() {
   const loadOlder = useCallback(async () => {
     if (!channel) return;
     const state = useChat.getState();
-    const current = state.messages[channel.id];
+    const current = state.messages[channel.key];
     if (current?.loading || current?.hasMore === false) return;
-    state.setLoading(channel.id, true);
+    state.setLoading(channel.key, true);
     prevHeight.current = listRef.current?.scrollHeight ?? 0;
     try {
       const before = current?.items[0]?.id;
       const page = await api.history(channel.id, before, PAGE_SIZE);
-      useChat.getState().prependHistory(channel.id, page, page.length === PAGE_SIZE);
+      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE);
     } catch {
-      useChat.getState().setLoading(channel.id, false);
+      useChat.getState().setLoading(channel.key, false);
     }
   }, [api, channel]);
 
   // Initial load when a channel is opened. The component is keyed by
   // channel id, so local state (draft, errors, scroll) resets per channel.
   useEffect(() => {
-    if (channel && !useChat.getState().messages[channel.id]) void loadOlder();
+    if (channel && !useChat.getState().messages[channel.key]) void loadOlder();
   }, [channel, loadOlder]);
 
   // Keep the view pinned to the bottom for new messages, and keep the
@@ -202,7 +207,9 @@ export function ChatView() {
     setSendError(null);
     stickToBottom.current = true;
     try {
-      useChat.getState().upsertMessage(await api.sendMessage(channel.id, content, crypto.randomUUID()));
+      useChat
+        .getState()
+        .upsertMessage(await api.sendMessage(channel.id, content, crypto.randomUUID()), channel.server);
     } catch (err) {
       setDraft(content);
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
@@ -248,7 +255,7 @@ export function ChatView() {
               !!prev &&
               prev.author.id === m.author.id &&
               new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < GROUP_WINDOW_MS;
-            return <MessageItem key={m.id} message={m} grouped={grouped} canModerate={canModerate} />;
+            return <MessageItem key={m.id} message={m} server={channel.server} grouped={grouped} canModerate={canModerate} />;
           })}
         </ul>
       </div>

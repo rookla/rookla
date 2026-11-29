@@ -9,6 +9,7 @@ export function GuildRail() {
   const { t } = useTranslation();
   const guilds = useChat((s) => s.guilds);
   const order = useChat((s) => s.guildOrder);
+  const homeServer = useChat((s) => s.homeServer);
   const selected = useChat((s) => s.selection.guildId);
   const select = useChat((s) => s.select);
   const [modal, setModal] = useState<"create" | "join" | null>(null);
@@ -25,19 +26,26 @@ export function GuildRail() {
         ✉
       </button>
       <hr />
-      {order.map((id) => {
-        const g = guilds[id];
+      {order.map((key) => {
+        const g = guilds[key];
         if (!g) return null;
+        const remote = g.server !== homeServer;
+        const label = remote ? t("rail.remoteGuild", { name: g.name, server: g.server }) : g.name;
         return (
           <button
-            key={id}
+            key={key}
             type="button"
-            className={`rail-item ${selected === id ? "active" : ""}`}
-            title={g.name}
-            aria-label={g.name}
-            onClick={() => select(id)}
+            className={`rail-item ${selected === key ? "active" : ""}`}
+            title={label}
+            aria-label={label}
+            onClick={() => select(key)}
           >
             {initials(g.name)}
+            {remote && (
+              <span className="server-badge" aria-hidden="true">
+                {g.server.charAt(0).toUpperCase()}
+              </span>
+            )}
           </button>
         );
       })}

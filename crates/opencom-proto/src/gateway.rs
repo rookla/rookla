@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Channel, Guild, GuildDetail, Member, Message, Role, User};
+use crate::federation::RemoteDm;
 use crate::Snowflake;
 
 /// Messages sent by the client.
@@ -27,6 +28,9 @@ pub enum ServerEvent {
         user: User,
         guilds: Vec<GuildDetail>,
         dm_channels: Vec<Channel>,
+        /// DMs with users of other servers that are hosted elsewhere.
+        #[serde(default)]
+        remote_dms: Vec<RemoteDm>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -70,6 +74,9 @@ pub enum ServerEvent {
         id: Snowflake,
         channel_id: Snowflake,
     },
+
+    /// A user on another server opened a DM hosted on that server.
+    RemoteDmCreate(RemoteDm),
 }
 
 #[cfg(test)]
