@@ -30,14 +30,13 @@ pub async fn is_banned(
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<bool> {
-    Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM guild_bans WHERE guild_id = $1 AND user_id = $2",
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM guild_bans WHERE guild_id = $1 AND user_id = $2)",
     )
     .bind(db_id(guild_id))
     .bind(db_id(user_id))
-    .fetch_optional(db)
-    .await?
-    .is_some())
+    .fetch_one(db)
+    .await?)
 }
 
 fn optional_reason(reason: Option<&str>) -> ApiResult<Option<String>> {

@@ -1,0 +1,936 @@
+mod common;
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use opencom_proto::api::{GuildDetail, Invite, Message, Role, TokenResponse};
+use opencom_proto::moderation::{AdminUser, AuditLogEntry, Ban, Report, ReportStatus};
+use opencom_proto::Permissions;
+use opencom_server::ratelimit::Rule;
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+use common::{spawn, spawn_with, Session, TestServer};
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const PASSWORD: &str = "hunter2hunter2";
+
+struct Guild {
+    id: String,
+    general: String,
+    invite: String,
+}
+
+async fn guild_with_members(srv: &TestServer, owner: &Session, members: &[&Session]) -> Guild {
+    let g: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &owner.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let id = g.guild.id.to_string();
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{id}/invites"),
+            &owner.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    for m in members {
+        let _: GuildDetail = srv
+            .ok(
+                Method::POST,
+                &format!("/invites/{}", invite.code),
+                &m.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+    }
+    Guild {
+        id,
+        general: g.channels[0].id.to_string(),
+        invite: invite.code,
+    }
+}
+
+async fn role(
+    srv: &TestServer,
+    owner: &Session,
+    gid: &str,
+    name: &str,
+    perms: Permissions,
+) -> Role {
+    srv.ok(
+        Method::POST,
+        &format!("/guilds/{gid}/roles"),
+        &owner.token,
+        Some(json!({"name": name, "permissions": perms.to_string()})),
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn assign(srv: &TestServer, owner: &Session, gid: &str, user: &Session, role: &Role) {
+    let (s, b) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{gid}/members/{}/roles/{}", user.id, role.id),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+}
+
+async fn send(srv: &TestServer, who: &Session, channel: &str, text: &str) -> Message {
+    srv.ok(
+        Method::POST,
+        &format!("/channels/{channel}/messages"),
+        &who.token,
+        Some(json!({"content": text})),
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn login(srv: &TestServer, username: &str, password: &str) -> (StatusCode, Value) {
+    srv.call(
+        Method::POST,
+        "/auth/login",
+        None,
+        Some(json!({"username": username, "password": password})),
+    )
+    .await
+}
+
+async fn connect(srv: &TestServer, token: &str) -> Socket {
+    let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = next_frame(&mut ws).await;
+    match first {
+        Ws::Text(t) => assert!(t.contains("\"READY\""), "{t}"),
+        other => panic!("expected READY, got {other:?}"),
+    }
+    ws
+}
+
+async fn next_frame(ws: &mut Socket) -> Ws {
+    tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("timed out")
+        .unwrap()
+        .unwrap()
+}
+
+/// Waits for the server to close the connection and returns the code.
+async fn close_code(ws: &mut Socket) -> u16 {
+    loop {
+        match next_frame(ws).await {
+            Ws::Close(Some(frame)) => return u16::from(frame.code),
+            Ws::Close(None) => return 0,
+            _ => continue,
+        }
+    }
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn kick_respects_hierarchy(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let dave = srv.register("dave").await;
+    let g = guild_with_members(&srv, &alice, &[&bob, &carol, &dave]).await;
+
+    // "mod" ends up above "regular" (new roles are inserted at the bottom).
+    let moderator = role(&srv, &alice, &g.id, "mod", Permissions::KICK_MEMBERS).await;
+    let regular = role(&srv, &alice, &g.id, "regular", Permissions::NONE).await;
+    assign(&srv, &alice, &g.id, &bob, &moderator).await;
+    assign(&srv, &alice, &g.id, &dave, &moderator).await;
+    assign(&srv, &alice, &g.id, &carol, &regular).await;
+
+    let kick = |by: &Session, target: &Session| {
+        let path = format!("/guilds/{}/members/{}?reason=spam", g.id, target.id);
+        let token = by.token.clone();
+        let srv = &srv;
+        async move { srv.call(Method::DELETE, &path, Some(&token), None).await.0 }
+    };
+    assert_eq!(
+        kick(&carol, &bob).await,
+        StatusCode::FORBIDDEN,
+        "no permission"
+    );
+    assert_eq!(
+        kick(&bob, &alice).await,
+        StatusCode::FORBIDDEN,
+        "owner is untouchable"
+    );
+    assert_eq!(kick(&bob, &dave).await, StatusCode::FORBIDDEN, "same rank");
+    assert_eq!(kick(&bob, &bob).await, StatusCode::BAD_REQUEST, "use leave");
+    assert_eq!(kick(&bob, &carol).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        kick(&bob, &carol).await,
+        StatusCode::NOT_FOUND,
+        "no longer a member"
+    );
+
+    // Kicked members can rejoin with an invite.
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn ban_purges_blocks_rejoin_and_unban(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    send(&srv, &bob, &g.general, "spam 1").await;
+    send(&srv, &bob, &g.general, "spam 2").await;
+    send(&srv, &alice, &g.general, "hello").await;
+
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{}/bans/{}", g.id, bob.id),
+            Some(&alice.token),
+            Some(json!({"reason":"spam","delete_message_seconds": 3600})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Removed from the guild, messages purged, others untouched.
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{}", g.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let history: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/messages", g.general),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["hello"]
+    );
+
+    // Cannot rejoin.
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("banned"))
+    );
+
+    // Pre-emptive ban of a non-member works too.
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{}/bans/{}", g.id, carol.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            Some(&carol.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let bans: Vec<Ban> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/bans", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(bans.len(), 2);
+    assert!(bans
+        .iter()
+        .any(|b| b.user.id.to_string() == bob.id && b.reason.as_deref() == Some("spam")));
+
+    // Purge window is capped at 7 days.
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{}/bans/{}", g.id, carol.id),
+            Some(&alice.token),
+            Some(json!({"delete_message_seconds": 8 * 24 * 3600})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Unban restores the ability to join.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/bans/{}", g.id, bob.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/bans/{}", g.id, bob.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn audit_log_records_and_is_protected(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let _: Value = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/channels", g.id),
+            &alice.token,
+            Some(json!({"name":"news"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let msg = send(&srv, &bob, &g.general, "bad").await;
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}/messages/{}", g.general, msg.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/{}?reason=bye", g.id, bob.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let log: Vec<AuditLogEntry> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/audit-log", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "member_kick",
+            "message_delete",
+            "channel_create",
+            "invite_create"
+        ]
+    );
+    assert_eq!(
+        log[0].details.get("reason").map(String::as_str),
+        Some("bye")
+    );
+    assert_eq!(log[0].actor.as_ref().unwrap().id.to_string(), alice.id);
+
+    let page: Vec<AuditLogEntry> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/audit-log?limit=2&before={}", g.id, log[0].id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].action, "message_delete");
+
+    // Requires MANAGE_GUILD.
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{}/audit-log", g.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn report_flow_with_escalation(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let bad = send(&srv, &alice, &g.general, "offensive text").await;
+    let mine = send(&srv, &bob, &g.general, "my own").await;
+
+    let report_path = |m: &Message| format!("/channels/{}/messages/{}/report", g.general, m.id);
+    let report: Report = srv
+        .ok(
+            Method::POST,
+            &report_path(&bad),
+            &bob.token,
+            Some(json!({"category":"harassment","reason":"rude"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(report.message_content, "offensive text");
+    assert!(!report.escalated);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &report_path(&bad),
+            Some(&bob.token),
+            Some(json!({"category":"spam"})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::CONFLICT,
+        "one open report per message and reporter"
+    );
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &report_path(&mine),
+            Some(&bob.token),
+            Some(json!({"category":"spam"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "cannot report yourself");
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &report_path(&bad),
+            Some(&carol.token),
+            Some(json!({"category":"spam"})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "non-members cannot see the message"
+    );
+
+    // Moderators see the guild queue; plain members do not.
+    let queue: Vec<Report> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/reports", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(queue.len(), 1);
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{}/reports", g.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Not escalated yet: operators do not see it.
+    let admin_queue: Vec<Report> = srv
+        .ok(
+            Method::GET,
+            "/admin/reports",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(admin_queue.is_empty());
+    let (s, _) = srv
+        .call(Method::GET, "/admin/reports", Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "only operators");
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/admin/reports/{}/resolve", report.id),
+            Some(&admin.token),
+            Some(json!({"status":"dismissed"})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "operators only handle escalated reports"
+    );
+
+    let escalated: Report = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/reports/{}/escalate", g.id, report.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(escalated.escalated);
+    let admin_queue: Vec<Report> = srv
+        .ok(
+            Method::GET,
+            "/admin/reports",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(admin_queue.len(), 1);
+
+    // The operator resolves it and deletes the message.
+    let resolved: Report = srv
+        .ok(
+            Method::POST,
+            &format!("/admin/reports/{}/resolve", report.id),
+            &admin.token,
+            Some(json!({"status":"resolved","resolution":"removed","delete_message":true})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(resolved.status, ReportStatus::Resolved);
+    let history: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/messages", g.general),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(history.iter().all(|m| m.id != bad.id));
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            &format!("/guilds/{}/reports/{}/resolve", g.id, report.id),
+            Some(&alice.token),
+            Some(json!({"status":"dismissed"})),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("already_resolved"))
+    );
+
+    // The reporter can follow the outcome.
+    let my_reports: Vec<Report> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/reports",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(my_reports[0].status, ReportStatus::Resolved);
+    assert_eq!(my_reports[0].resolution.as_deref(), Some("removed"));
+
+    // "illegal" goes straight to the operators.
+    let other = send(&srv, &alice, &g.general, "something illegal").await;
+    let r: Report = srv
+        .ok(
+            Method::POST,
+            &report_path(&other),
+            &bob.token,
+            Some(json!({"category":"illegal"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert!(r.escalated);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn suspension_locks_the_account(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let bob = srv.register("bob").await;
+    let mut ws = connect(&srv, &bob.token).await;
+
+    let found: Vec<AdminUser> = srv
+        .ok(
+            Method::GET,
+            "/admin/users?q=bo",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(found.len(), 1);
+    let (s, _) = srv
+        .call(Method::GET, "/admin/users", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/admin/users/{}/suspension", admin.id),
+            Some(&admin.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "operators cannot be suspended");
+
+    let suspended: AdminUser = srv
+        .ok(
+            Method::PUT,
+            &format!("/admin/users/{}/suspension", bob.id),
+            &admin.token,
+            Some(json!({"reason":"abuse"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(suspended.suspended);
+
+    assert_eq!(close_code(&mut ws).await, 4005, "gateway closed");
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "access token rejected");
+    let (s, b) = login(&srv, "bob", PASSWORD).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("account_suspended"))
+    );
+    let (s, _) = login(&srv, "bob", "wrong-password").await;
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "suspension only revealed with the right password"
+    );
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(json!({"refresh_token": bob.refresh})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "refresh tokens were deleted");
+
+    let _: AdminUser = srv
+        .ok(
+            Method::DELETE,
+            &format!("/admin/users/{}/suspension", bob.id),
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let (s, _) = login(&srv, "bob", PASSWORD).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn rate_limits_return_429(db: PgPool) {
+    let srv = spawn_with(db, |c| {
+        c.limits.auth = Rule::new(3, 60);
+        c.limits.messages = Rule::new(2, 60);
+    })
+    .await;
+    let alice = srv.register("alice").await; // 1st auth request
+    for _ in 0..2 {
+        let (s, _) = login(&srv, "alice", "wrong-password").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    let res = reqwest::Client::new()
+        .post(srv.url("/api/v0/auth/login"))
+        .json(&json!({"username":"alice","password":PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = res.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=20).contains(&retry), "{retry}");
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "rate_limited");
+
+    let g = guild_with_members(&srv, &alice, &[]).await;
+    send(&srv, &alice, &g.general, "1").await;
+    send(&srv, &alice, &g.general, "2").await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/messages", g.general),
+            Some(&alice.token),
+            Some(json!({"content":"3"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn framework_errors_are_json_with_security_headers(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let http = reqwest::Client::new();
+
+    let res = http
+        .post(srv.url("/api/v0/auth/login"))
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "invalid_request");
+    assert!(body["message"].as_str().unwrap().len() > 3);
+
+    let res = http
+        .get(srv.url("/api/v0/does-not-exist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "not_found");
+
+    let res = http
+        .get(srv.url("/api/v0/guilds/not-a-number"))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "invalid_request");
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn logout_closes_the_gateway(db: PgPool) {
+    let srv = spawn(db).await;
+    let bob = srv.register("bob").await;
+    let mut ws = connect(&srv, &bob.token).await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/logout",
+            None,
+            Some(json!({"refresh_token": bob.refresh})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(close_code(&mut ws).await, 4005);
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // A revoked session cannot reconnect.
+    let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":bob.token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    match next_frame(&mut ws).await {
+        Ws::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::from(4005)),
+        other => panic!("expected close, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn password_change_revokes_other_sessions(db: PgPool) {
+    let srv = spawn(db).await;
+    let first = srv.register("bob").await;
+    let (s, b) = login(&srv, "bob", PASSWORD).await;
+    assert_eq!(s, StatusCode::OK);
+    let second: TokenResponse = serde_json::from_value(b).unwrap();
+    let mut ws_second = connect(&srv, &second.access_token).await;
+
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/users/@me/password",
+            Some(&first.token),
+            Some(json!({"current_password":"wrong-password","new_password":"new-password-123"})),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("invalid_credentials"))
+    );
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/users/@me/password",
+            Some(&first.token),
+            Some(json!({"current_password":PASSWORD,"new_password":"new-password-123"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // The other session is gone everywhere...
+    assert_eq!(close_code(&mut ws_second).await, 4005);
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some(&second.access_token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(json!({"refresh_token": second.refresh_token})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // ...while the current one keeps working.
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some(&first.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(json!({"refresh_token": first.refresh})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    assert_eq!(
+        login(&srv, "bob", PASSWORD).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&srv, "bob", "new-password-123").await.0,
+        StatusCode::OK
+    );
+
+    // Display name change.
+    let me: Value = srv
+        .ok(
+            Method::PATCH,
+            "/users/@me",
+            &first.token,
+            Some(json!({"display_name":"Bobby"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(me["display_name"], "Bobby");
+    let account: Value = srv
+        .ok(
+            Method::GET,
+            "/users/@me/account",
+            &first.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(account["is_admin"], false);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn gateway_connection_limit(db: PgPool) {
+    let srv = spawn_with(db, |c| c.limits.gateway_connections = 2).await;
+    let bob = srv.register("bob").await;
+    let _a = connect(&srv, &bob.token).await;
+    let b = connect(&srv, &bob.token).await;
+    let (mut c, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    c.send(Ws::text(
+        json!({"op":"identify","d":{"token":bob.token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(close_code(&mut c).await, 4008);
+    // Closing one frees a slot.
+    drop(b);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _c = connect(&srv, &bob.token).await;
+}
