@@ -167,11 +167,118 @@ optimistic sends.
 Close codes: 4001 invalid payload, 4003 not identified, 4004 invalid
 token, 4009 heartbeat timeout, 4010 client lagged (reconnect and resync).
 
-## Federation (M2, planned)
+## Federation – *implemented*
 
-- **Federation token**: signed by the user's home server, fields `sub`
-  (user id), `aud` (target server name), `iat`, `exp` (max. 5 minutes),
-  `kid` (signing key id). Format: PASETO v4.public.
-- **Server-to-server requests** are signed with the server key (HTTP Message
-  Signatures, RFC 9421) and verified against the sender's discovery document.
-- Target servers cache discovery documents and honor key rotation.
+Every guild and every DM lives on exactly one server. Users act on another
+server with that server's normal access and refresh tokens, which they get
+by presenting a **federation token** from their home server. Servers talk
+to each other only through **signed S2S requests**.
+
+### Server policy
+
+| Variable | Meaning |
+|----------|---------|
+| `OPENCOM_FEDERATION` | `open` (default), `allowlist` or `closed` |
+| `OPENCOM_FEDERATION_ALLOWLIST` | comma-separated server names (mode `allowlist`) |
+| `OPENCOM_FEDERATION_BLOCKLIST` | comma-separated server names, always refused |
+| `OPENCOM_FEDERATION_INSECURE_HTTP` | `true` only for development: allows `http` and private/loopback targets |
+
+The policy applies in both directions: issuing tokens, accepting sessions,
+sending and receiving S2S requests. Denied requests return 403
+`federation_denied`.
+
+Outbound requests (discovery, S2S) only use `https`, refuse private,
+loopback, link-local and other non-public addresses, pin the connection to
+the checked addresses (no DNS rebinding), follow no redirects, time out
+after 10 s and accept at most 256 KiB.
+
+### Discovery and keys
+
+A server fetches `https://{server}/.well-known/opencom` and caches it for
+10 minutes. The document's `server_name` must equal the requested server.
+Keys are looked up by `kid`; an unknown `kid` triggers one refetch (key
+rotation), at most every 30 s per server.
+
+### Federation token
+
+`POST /federation/token` `{audience}` (authenticated, local users only) on
+the home server returns `{token, audience, expires_in}`.
+
+PASETO `v4.public`, signed with the home server key, implicit assertion
+`opencom:federation:v1` (access tokens use `opencom:access:v1`, so neither
+can stand in for the other). Claims:
+
+| Claim | Value |
+|-------|-------|
+| `iss` | home server name |
+| `aud` | target server name |
+| `sub` | user handle, `@name:home` (its server must equal `iss`) |
+| `iat`, `nbf`, `exp` | `exp` at most 5 minutes after issue |
+| `jti` | random id, single use |
+| `display_name` | the user's display name |
+| `kid` | id of the signing key in the issuer's discovery document |
+
+### Federated session
+
+`POST /federation/session` `{token}` on the target server verifies the token
+(signature via the issuer's discovery document, `aud`, `exp`, `iss` ≠ self,
+policy), rejects reused `jti`s and returns a normal `TokenResponse`. The user
+gets a local record (`home_server` set, no password); password login and
+registration never apply to it. Everything else (REST, gateway, permissions)
+works as for local users. Remote users cannot request federation tokens from
+a server they only visit (403 `remote_user`).
+
+### Invites across servers
+
+Canonical invite reference: `code@server`, e.g. `Xy3_aB9-kLq@chat.example.org`.
+Clients also accept a bare code (home server) and links of the form
+`https://server/invite/code`. Joining a remote guild: discover the server,
+get a federation token from the home server, open a session, then
+`POST /invites/{code}` there.
+
+### Direct messages across servers
+
+A DM lives on the server of the user who opens it. When `@alice:A` opens a DM
+with `@bob:B`, A first sends B the signed request `POST {api_base_url}/s2s/dm`:
+
+```json
+{ "channel_id": "…", "from": "@alice:A", "from_display_name": "Alice", "to": "@bob:B" }
+```
+
+B checks that `from` belongs to A and `to` is a local user (404 otherwise),
+stores the link, answers `{ "display_name": "Bob" }` and sends Bob's clients
+`REMOTE_DM_CREATE {server, channel_id, with, with_display_name}`. `READY`
+contains these links as `remote_dms`; `GET /users/@me/remote-dms` lists them.
+Bob's client then opens a federated session at A, where the DM appears as a
+normal DM channel.
+
+### Signed S2S requests
+
+Headers:
+
+| Header | Content |
+|--------|---------|
+| `OpenCom-Origin` | sending server name |
+| `OpenCom-Destination` | receiving server name |
+| `OpenCom-Timestamp` | Unix seconds |
+| `OpenCom-Request-Id` | random id, at most 128 characters |
+| `OpenCom-Key-Id` | `kid` of the signing key |
+| `OpenCom-Signature` | Ed25519 signature, base64url without padding |
+
+The signature covers these lines, joined with `\n`:
+
+```text
+opencom-s2s-v1
+<METHOD>
+<request path>
+<origin>
+<destination>
+<timestamp>
+<request id>
+<base64url(SHA-256(body)) without padding>
+```
+
+The receiver checks that the destination is itself, the origin is allowed and
+not itself, the timestamp is within ±5 minutes, the signature verifies with
+the origin's published key, and the request id was not seen before (ids are
+kept for 10 minutes). Failures return 401 `invalid_signature`.
