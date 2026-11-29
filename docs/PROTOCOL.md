@@ -45,23 +45,107 @@ No authentication; CORS allowed from any origin without credentials.
 
 `GET /health` returns `{"status":"ok","version":"<server version>"}`.
 
-## Client API (M1, planned)
+## Client API – *implemented*
 
-Base: `{api_base_url}`. Authenticated with `Authorization: Bearer <token>`.
+Base: `{api_base_url}` (e.g. `https://chat.example.org/api/v0`).
+Authenticated endpoints need `Authorization: Bearer <access_token>`.
+Request bodies are JSON, at most 64 KiB. Payload types are defined in
+`crates/opencom-proto/src/api.rs`.
 
-| Method | Path                                   | Purpose                 |
-|--------|----------------------------------------|-------------------------|
-| POST   | `/auth/register`                       | Create account          |
-| POST   | `/auth/login`                          | Obtain tokens           |
-| POST   | `/auth/refresh`                        | Rotate refresh token    |
-| POST   | `/guilds`                              | Create guild            |
-| GET    | `/guilds/{guild_id}`                   | Guild with channels     |
-| POST   | `/guilds/{guild_id}/channels`          | Create channel          |
-| GET    | `/channels/{channel_id}/messages`      | History (`before`, `limit`) |
-| POST   | `/channels/{channel_id}/messages`      | Send message            |
-| PATCH  | `/channels/{channel_id}/messages/{id}` | Edit message            |
-| DELETE | `/channels/{channel_id}/messages/{id}` | Delete message          |
-| GET    | `/gateway` (WebSocket)                 | Real-time events        |
+Errors always look like `{"code": "missing_permissions", "message": "..."}`.
+Resources the caller may not see return **404**, never 403, so their
+existence is not revealed.
+
+### Authentication
+
+| Method | Path             | Body                                     | Result |
+|--------|------------------|------------------------------------------|--------|
+| POST   | `/auth/register` | `username`, `password`, `display_name?` | 201 `TokenResponse` |
+| POST   | `/auth/login`    | `username`, `password`                   | `TokenResponse` |
+| POST   | `/auth/refresh`  | `refresh_token`                          | `TokenResponse` |
+| POST   | `/auth/logout`   | `refresh_token`                          | 204 |
+
+- Passwords: 8–256 characters, stored as Argon2id hashes.
+- Access tokens: PASETO `v4.public`, signed with the server key, valid
+  15 minutes, bound to their purpose with an implicit assertion.
+- Refresh tokens: random 256-bit values, only the SHA-256 hash is stored,
+  valid 30 days, **single use**. Each refresh returns a new pair. Presenting
+  an already used refresh token revokes the whole token family (theft
+  detection), forcing a new login.
+- Registration can be disabled with `OPENCOM_REGISTRATION=closed`.
+
+### Resources
+
+| Method | Path | Permission |
+|--------|------|------------|
+| GET    | `/users/@me` | – |
+| GET    | `/users/@me/guilds` | – |
+| GET    | `/users/@me/channels` | – (DM channels) |
+| POST   | `/users/@me/channels` `{recipient}` | – (opens or returns DM) |
+| POST   | `/guilds` `{name}` | – |
+| GET    | `/guilds/{id}` | member |
+| PATCH  | `/guilds/{id}` `{name?}` | MANAGE_GUILD |
+| DELETE | `/guilds/{id}` | owner |
+| GET    | `/guilds/{id}/members` | member |
+| DELETE | `/guilds/{id}/members/@me` | member (not owner) |
+| POST   | `/guilds/{id}/roles` `{name, permissions?}` | MANAGE_ROLES |
+| PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?}` | MANAGE_ROLES |
+| DELETE | `/guilds/{id}/roles/{role}` | MANAGE_ROLES |
+| PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
+| POST   | `/guilds/{id}/channels` `{name, topic?}` | MANAGE_CHANNELS |
+| PATCH  | `/channels/{id}` `{name?, topic?, position?}` | MANAGE_CHANNELS |
+| DELETE | `/channels/{id}` | MANAGE_CHANNELS |
+| GET    | `/channels/{id}/messages?before=&limit=` | READ_HISTORY |
+| POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES |
+| PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
+| DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
+| POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
+| GET    | `/invites/{code}` | logged in |
+| POST   | `/invites/{code}` | logged in (joins the guild) |
+
+History is returned newest first; page with `before=<oldest id>`
+(`limit` 1–100, default 50). Messages are 1–4000 characters.
+
+### Permissions
+
+Bit flags, serialized as decimal strings:
+
+| Bit | Name | Bit | Name |
+|-----|------|-----|------|
+| 0 | VIEW_CHANNELS   | 6  | MANAGE_GUILD  |
+| 1 | SEND_MESSAGES   | 7  | CREATE_INVITE |
+| 2 | READ_HISTORY    | 8  | KICK_MEMBERS  |
+| 3 | MANAGE_MESSAGES | 9  | BAN_MEMBERS   |
+| 4 | MANAGE_CHANNELS | 31 | ADMINISTRATOR |
+| 5 | MANAGE_ROLES    |    |               |
+
+Effective permissions = union of the `@everyone` role (id = guild id) and
+all assigned roles. The owner and ADMINISTRATOR have everything. Role
+hierarchy: members can only edit, delete or assign roles below their own
+highest role, and cannot grant permissions they lack. Channel-level
+permission overrides are planned.
+
+## Gateway – *implemented*
+
+WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
+
+1. Client sends `{"op":"identify","d":{"token":"<access token>"}}` within
+   10 s. The token is never put in the URL, so it does not end up in logs.
+2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
+   heartbeat_interval_ms}}`.
+3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
+   server answers `HEARTBEAT_ACK` and closes the connection after 45 s
+   without a heartbeat.
+
+Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
+`CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
+`ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
+`MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`.
+`MESSAGE_CREATE` echoes the sender's `nonce` so clients can match
+optimistic sends.
+
+Close codes: 4001 invalid payload, 4003 not identified, 4004 invalid
+token, 4009 heartbeat timeout, 4010 client lagged (reconnect and resync).
 
 ## Federation (M2, planned)
 

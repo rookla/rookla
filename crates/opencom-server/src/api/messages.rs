@@ -1,0 +1,203 @@
+//! Messages in guild channels and DMs.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::{DateTime, Utc};
+use opencom_proto::api::{limits, EditMessageRequest, HistoryQuery, Message, SendMessageRequest};
+use opencom_proto::gateway::ServerEvent;
+use opencom_proto::{Permissions, Snowflake};
+
+use super::{channel_access, ChannelAccess};
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::events::Topic;
+use crate::state::{db_id, sf, AppState, UserRow};
+
+const NONCE_MAX: usize = 64;
+
+#[derive(sqlx::FromRow)]
+struct MessageRow {
+    id: i64,
+    channel_id: i64,
+    content: String,
+    created_at: DateTime<Utc>,
+    edited_at: Option<DateTime<Utc>>,
+    author_id: i64,
+    username: String,
+    home_server: Option<String>,
+    display_name: String,
+}
+
+const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
+            u.id AS author_id, u.username, u.home_server, u.display_name
+     FROM messages m JOIN users u ON u.id = m.author_id";
+
+fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Message {
+    Message {
+        id: sf(row.id),
+        channel_id: sf(row.channel_id),
+        author: state.user_from_row(UserRow {
+            id: row.author_id,
+            username: row.username,
+            home_server: row.home_server,
+            display_name: row.display_name,
+        }),
+        content: row.content,
+        created_at: row.created_at,
+        edited_at: row.edited_at,
+        nonce,
+    }
+}
+
+/// Publishes an event to everyone who can see the channel.
+fn publish(state: &AppState, access: &ChannelAccess, event: ServerEvent) {
+    match access {
+        ChannelAccess::Guild { guild_id, .. } => state.bus.publish(Topic::Guild(*guild_id), event),
+        ChannelAccess::Dm { participants } => {
+            for user in participants {
+                state.bus.publish(Topic::User(*user), event.clone());
+            }
+        }
+    }
+}
+
+fn validate_content(content: &str) -> ApiResult<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > limits::MESSAGE_MAX {
+        return Err(ApiError::bad_request(
+            "invalid_content",
+            format!("message must be 1-{} characters", limits::MESSAGE_MAX),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn fetch_message(
+    state: &AppState,
+    channel_id: Snowflake,
+    message_id: Snowflake,
+) -> ApiResult<MessageRow> {
+    sqlx::query_as(&format!(
+        "{MESSAGE_SELECT} WHERE m.id = $1 AND m.channel_id = $2"
+    ))
+    .bind(db_id(message_id))
+    .bind(db_id(channel_id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("message"))
+}
+
+pub async fn history(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<Json<Vec<Message>>> {
+    let (_, access) = channel_access(&state, channel_id, me).await?;
+    access.require(Permissions::READ_HISTORY)?;
+    let limit = query
+        .limit
+        .unwrap_or(limits::HISTORY_LIMIT_DEFAULT)
+        .clamp(1, limits::HISTORY_LIMIT_MAX);
+    let before = query.before.map(db_id).unwrap_or(i64::MAX);
+
+    let rows: Vec<MessageRow> = sqlx::query_as(&format!(
+        "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id < $2 ORDER BY m.id DESC LIMIT $3"
+    ))
+    .bind(db_id(channel_id))
+    .bind(before)
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| to_message(&state, r, None))
+            .collect(),
+    ))
+}
+
+pub async fn send(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Json(req): Json<SendMessageRequest>,
+) -> ApiResult<(StatusCode, Json<Message>)> {
+    let (_, access) = channel_access(&state, channel_id, me).await?;
+    access.require(Permissions::SEND_MESSAGES)?;
+    let content = validate_content(&req.content)?;
+    if req.nonce.as_ref().is_some_and(|n| n.len() > NONCE_MAX) {
+        return Err(ApiError::bad_request("invalid_nonce", "nonce is too long"));
+    }
+
+    let id = state.ids.next();
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, author_id, content) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(db_id(id))
+    .bind(db_id(channel_id))
+    .bind(db_id(me))
+    .bind(&content)
+    .execute(&state.db)
+    .await?;
+    let row = fetch_message(&state, channel_id, id).await?;
+    let message = to_message(&state, row, req.nonce);
+    publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+pub async fn edit(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+    Json(req): Json<EditMessageRequest>,
+) -> ApiResult<Json<Message>> {
+    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let existing = fetch_message(&state, channel_id, message_id).await?;
+    if sf(existing.author_id) != me {
+        return Err(ApiError::forbidden());
+    }
+    let content = validate_content(&req.content)?;
+    sqlx::query("UPDATE messages SET content = $2, edited_at = now() WHERE id = $1")
+        .bind(db_id(message_id))
+        .bind(&content)
+        .execute(&state.db)
+        .await?;
+    let row = fetch_message(&state, channel_id, message_id).await?;
+    let message = to_message(&state, row, None);
+    publish(&state, &access, ServerEvent::MessageUpdate(message.clone()));
+    Ok(Json(message))
+}
+
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+) -> ApiResult<StatusCode> {
+    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let existing = fetch_message(&state, channel_id, message_id).await?;
+    if sf(existing.author_id) != me {
+        // Only moderators may delete other people's messages, never in DMs.
+        match &access {
+            ChannelAccess::Guild { access, .. } => {
+                access.require(Permissions::MANAGE_MESSAGES)?;
+            }
+            ChannelAccess::Dm { .. } => return Err(ApiError::forbidden()),
+        }
+    }
+    sqlx::query("DELETE FROM messages WHERE id = $1")
+        .bind(db_id(message_id))
+        .execute(&state.db)
+        .await?;
+    publish(
+        &state,
+        &access,
+        ServerEvent::MessageDelete {
+            id: message_id,
+            channel_id,
+        },
+    );
+    Ok(StatusCode::NO_CONTENT)
+}

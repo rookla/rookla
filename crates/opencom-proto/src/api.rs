@@ -1,0 +1,225 @@
+//! Client API payloads (`/api/v0`).
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::{Permissions, Snowflake, UserId};
+
+/// Limits enforced by servers. Clients should validate the same way.
+pub mod limits {
+    pub const PASSWORD_MIN: usize = 8;
+    pub const PASSWORD_MAX: usize = 256;
+    pub const DISPLAY_NAME_MAX: usize = 64;
+    pub const GUILD_NAME_MAX: usize = 100;
+    pub const CHANNEL_NAME_MAX: usize = 100;
+    pub const CHANNEL_TOPIC_MAX: usize = 1024;
+    pub const ROLE_NAME_MAX: usize = 100;
+    pub const MESSAGE_MAX: usize = 4000;
+    pub const HISTORY_LIMIT_DEFAULT: u32 = 50;
+    pub const HISTORY_LIMIT_MAX: u32 = 100;
+}
+
+// ---------------------------------------------------------------- models
+
+/// Public profile of a user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    /// Server-local id.
+    pub id: Snowflake,
+    /// Global, federated id, e.g. `@alice:chat.example.org`.
+    pub handle: UserId,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guild {
+    pub id: Snowflake,
+    pub name: String,
+    pub owner_id: Snowflake,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A guild with everything a member needs to render it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildDetail {
+    #[serde(flatten)]
+    pub guild: Guild,
+    pub channels: Vec<Channel>,
+    pub roles: Vec<Role>,
+    /// Effective permissions of the requesting user in this guild.
+    pub my_permissions: Permissions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    /// Text channel inside a guild.
+    Text,
+    /// Direct message channel between users.
+    Dm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: Snowflake,
+    pub kind: ChannelKind,
+    /// Set for guild channels, `None` for DMs.
+    pub guild_id: Option<Snowflake>,
+    /// Set for guild channels, `None` for DMs.
+    pub name: Option<String>,
+    pub topic: Option<String>,
+    pub position: i32,
+    /// Participants of a DM channel; empty for guild channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<User>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    pub id: Snowflake,
+    pub guild_id: Snowflake,
+    pub name: String,
+    pub permissions: Permissions,
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub user: User,
+    /// Role ids, not including the implicit `@everyone` role.
+    pub roles: Vec<Snowflake>,
+    pub joined_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: Snowflake,
+    pub channel_id: Snowflake,
+    pub author: User,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
+    /// Echo of the client-provided nonce, to match optimistic sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invite {
+    pub code: String,
+    pub guild_id: Snowflake,
+    pub guild_name: String,
+    pub member_count: i64,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub max_uses: Option<i32>,
+    pub uses: i32,
+}
+
+// -------------------------------------------------------------- requests
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterRequest {
+    pub username: String,
+    pub password: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenResponse {
+    /// Short-lived bearer token for API and gateway requests.
+    pub access_token: String,
+    /// Single-use token to obtain a new token pair.
+    pub refresh_token: String,
+    /// Lifetime of the access token in seconds.
+    pub expires_in: u64,
+    pub user: User,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGuildRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGuildRequest {
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateChannelRequest {
+    pub name: String,
+    pub topic: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateChannelRequest {
+    pub name: Option<String>,
+    pub topic: Option<String>,
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRoleRequest {
+    pub name: String,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateRoleRequest {
+    pub name: Option<String>,
+    pub permissions: Option<Permissions>,
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateInviteRequest {
+    /// Lifetime in seconds; `None` means the invite never expires.
+    pub max_age_secs: Option<u32>,
+    /// Maximum number of uses; `None` means unlimited.
+    pub max_uses: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageRequest {
+    pub content: String,
+    pub nonce: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditMessageRequest {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDmRequest {
+    pub recipient: UserId,
+}
+
+/// Query for paginated message history, newest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HistoryQuery {
+    /// Only messages with an id smaller than this.
+    pub before: Option<Snowflake>,
+    pub limit: Option<u32>,
+}
+
+/// Error body returned with every non-2xx response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// Stable machine-readable code, e.g. `invalid_credentials`.
+    pub code: String,
+    /// Human-readable description (English).
+    pub message: String,
+}

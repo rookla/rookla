@@ -3,6 +3,7 @@ FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY migrations ./migrations
 RUN cargo build --release --locked -p opencom-server
 
 FROM gcr.io/distroless/cc-debian12:nonroot

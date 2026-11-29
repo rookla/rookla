@@ -1,0 +1,54 @@
+//! OpenCom server library. The binary in `main.rs` only wires it up, which
+//! lets integration tests build the full application in-process.
+
+pub mod api;
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod events;
+pub mod gateway;
+pub mod ids;
+pub mod keys;
+pub mod routes;
+pub mod state;
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+
+use crate::auth::tokens::TokenService;
+use crate::config::Config;
+use crate::events::EventBus;
+use crate::ids::IdGenerator;
+use crate::keys::ServerKey;
+use crate::state::AppState;
+
+/// Embedded database migrations from `/migrations`.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+/// Connects to the database, runs migrations and builds the state.
+pub async fn init(config: Config) -> Result<Arc<AppState>> {
+    let key = ServerKey::load_or_generate(&config.data_dir)?;
+    let db = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&config.database_url)
+        .await
+        .context("connecting to database")?;
+    MIGRATOR.run(&db).await.context("running migrations")?;
+    build_state(config, key, db)
+}
+
+/// Builds the state from already prepared parts (used by tests).
+pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<AppState>> {
+    let tokens = TokenService::new(key.signing_key(), &config.server_name)?;
+    Ok(Arc::new(AppState {
+        ids: IdGenerator::new(config.worker_id),
+        config,
+        key,
+        db,
+        tokens,
+        bus: EventBus::new(),
+    }))
+}

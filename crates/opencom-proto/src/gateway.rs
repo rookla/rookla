@@ -1,0 +1,93 @@
+//! Real-time gateway (WebSocket) messages.
+//!
+//! Flow: client connects to `{api_base_url}/gateway`, sends
+//! [`ClientOp::Identify`] within 10 seconds, receives [`ServerEvent::Ready`],
+//! then receives events. The client sends [`ClientOp::Heartbeat`] at the
+//! interval announced in `Ready`; the connection is closed if heartbeats
+//! stop. Tokens are never put into the URL so they do not end up in logs.
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{Channel, Guild, GuildDetail, Member, Message, Role, User};
+use crate::Snowflake;
+
+/// Messages sent by the client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", content = "d", rename_all = "snake_case")]
+pub enum ClientOp {
+    Identify { token: String },
+    Heartbeat,
+}
+
+/// Messages sent by the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", content = "d", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ServerEvent {
+    Ready {
+        user: User,
+        guilds: Vec<GuildDetail>,
+        dm_channels: Vec<Channel>,
+        heartbeat_interval_ms: u64,
+    },
+    HeartbeatAck,
+
+    GuildCreate(GuildDetail),
+    GuildUpdate(Guild),
+    GuildDelete {
+        id: Snowflake,
+    },
+
+    ChannelCreate(Channel),
+    ChannelUpdate(Channel),
+    ChannelDelete {
+        id: Snowflake,
+        guild_id: Option<Snowflake>,
+    },
+
+    RoleCreate(Role),
+    RoleUpdate(Role),
+    RoleDelete {
+        id: Snowflake,
+        guild_id: Snowflake,
+    },
+
+    MemberAdd {
+        guild_id: Snowflake,
+        member: Member,
+    },
+    MemberUpdate {
+        guild_id: Snowflake,
+        member: Member,
+    },
+    MemberRemove {
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    },
+
+    MessageCreate(Message),
+    MessageUpdate(Message),
+    MessageDelete {
+        id: Snowflake,
+        channel_id: Snowflake,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_format() {
+        let op: ClientOp = serde_json::from_str(r#"{"op":"identify","d":{"token":"x"}}"#).unwrap();
+        assert!(matches!(op, ClientOp::Identify { token } if token == "x"));
+
+        let op: ClientOp = serde_json::from_str(r#"{"op":"heartbeat"}"#).unwrap();
+        assert!(matches!(op, ClientOp::Heartbeat));
+
+        let ev = ServerEvent::GuildDelete { id: Snowflake(5) };
+        assert_eq!(
+            serde_json::to_string(&ev).unwrap(),
+            r#"{"t":"GUILD_DELETE","d":{"id":"5"}}"#
+        );
+    }
+}

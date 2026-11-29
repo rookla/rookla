@@ -11,6 +11,20 @@ permissions:
 jobs:
   server:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: opencom
+          POSTGRES_PASSWORD: opencom-ci
+          POSTGRES_DB: opencom
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U opencom"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgres://opencom:opencom-ci@127.0.0.1:5432/opencom
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

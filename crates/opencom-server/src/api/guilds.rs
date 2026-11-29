@@ -1,0 +1,175 @@
+//! Guild lifecycle and membership.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use opencom_proto::api::{
+    limits, CreateGuildRequest, Guild, GuildDetail, Member, UpdateGuildRequest,
+};
+use opencom_proto::gateway::ServerEvent;
+use opencom_proto::{Permissions, Snowflake};
+
+use super::{
+    guild_access, load_guild_detail, GuildRow, MemberRow, KIND_TEXT, MEMBER_GROUP, MEMBER_SELECT,
+};
+use crate::auth::AuthUser;
+use crate::error::{validate_text, ApiError, ApiResult};
+use crate::events::Topic;
+use crate::state::{db_id, AppState};
+
+/// Maximum number of members returned by the member list (paging in M3).
+const MEMBER_LIST_LIMIT: i64 = 1000;
+
+pub async fn create(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<CreateGuildRequest>,
+) -> ApiResult<(StatusCode, Json<GuildDetail>)> {
+    let name = validate_text(&req.name, limits::GUILD_NAME_MAX, "name")?;
+    let guild_id = state.ids.next();
+    let channel_id = state.ids.next();
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("INSERT INTO guilds (id, name, owner_id) VALUES ($1, $2, $3)")
+        .bind(db_id(guild_id))
+        .bind(&name)
+        .bind(db_id(me))
+        .execute(&mut *tx)
+        .await?;
+    // The @everyone role shares the guild's id.
+    sqlx::query(
+        "INSERT INTO roles (id, guild_id, name, permissions, position) VALUES ($1, $1, '@everyone', $2, 0)",
+    )
+    .bind(db_id(guild_id))
+    .bind(Permissions::DEFAULT_EVERYONE.0 as i64)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO members (guild_id, user_id) VALUES ($1, $2)")
+        .bind(db_id(guild_id))
+        .bind(db_id(me))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO channels (id, kind, guild_id, name, position) VALUES ($1, $2, $3, 'general', 0)",
+    )
+    .bind(db_id(channel_id))
+    .bind(KIND_TEXT)
+    .bind(db_id(guild_id))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let detail = load_guild_detail(&state, guild_id, me).await?;
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::GuildCreate(detail.clone()));
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+pub async fn get(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<Json<GuildDetail>> {
+    Ok(Json(load_guild_detail(&state, guild_id, me).await?))
+}
+
+pub async fn update(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+    Json(req): Json<UpdateGuildRequest>,
+) -> ApiResult<Json<Guild>> {
+    guild_access(&state.db, guild_id, me)
+        .await?
+        .require(Permissions::MANAGE_GUILD)?;
+    let name = req
+        .name
+        .as_deref()
+        .map(|n| validate_text(n, limits::GUILD_NAME_MAX, "name"))
+        .transpose()?;
+    let row: GuildRow = sqlx::query_as(
+        "UPDATE guilds SET name = COALESCE($2, name) WHERE id = $1
+         RETURNING id, name, owner_id, created_at",
+    )
+    .bind(db_id(guild_id))
+    .bind(name)
+    .fetch_one(&state.db)
+    .await?;
+    let guild = Guild::from(row);
+    state.bus.publish(
+        Topic::Guild(guild_id),
+        ServerEvent::GuildUpdate(guild.clone()),
+    );
+    Ok(Json(guild))
+}
+
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    let access = guild_access(&state.db, guild_id, me).await?;
+    if access.owner_id != me {
+        return Err(ApiError::forbidden());
+    }
+    sqlx::query("DELETE FROM guilds WHERE id = $1")
+        .bind(db_id(guild_id))
+        .execute(&state.db)
+        .await?;
+    state.bus.publish(
+        Topic::Guild(guild_id),
+        ServerEvent::GuildDelete { id: guild_id },
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn members(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<Json<Vec<Member>>> {
+    guild_access(&state.db, guild_id, me).await?;
+    let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+        "{MEMBER_SELECT} WHERE m.guild_id = $1 {MEMBER_GROUP} ORDER BY m.joined_at LIMIT $2"
+    ))
+    .bind(db_id(guild_id))
+    .bind(MEMBER_LIST_LIMIT)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(|r| state.member_from_row(r)).collect(),
+    ))
+}
+
+pub async fn leave(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    let access = guild_access(&state.db, guild_id, me).await?;
+    if access.owner_id == me {
+        return Err(ApiError::bad_request(
+            "owner_cannot_leave",
+            "the owner cannot leave the guild; delete it instead",
+        ));
+    }
+    sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
+        .bind(db_id(guild_id))
+        .bind(db_id(me))
+        .execute(&state.db)
+        .await?;
+    state.bus.publish(
+        Topic::Guild(guild_id),
+        ServerEvent::MemberRemove {
+            guild_id,
+            user_id: me,
+        },
+    );
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::GuildDelete { id: guild_id });
+    Ok(StatusCode::NO_CONTENT)
+}

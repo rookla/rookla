@@ -61,6 +61,10 @@ impl ServerKey {
         Ok(SigningKey::from_bytes(&seed))
     }
 
+    pub fn signing_key(&self) -> &SigningKey {
+        &self.signing_key
+    }
+
     pub fn key_id(&self) -> &str {
         &self.key_id
     }

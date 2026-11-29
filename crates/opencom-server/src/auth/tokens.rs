@@ -1,0 +1,128 @@
+//! Access and refresh tokens.
+//!
+//! - **Access tokens** are PASETO `v4.public` tokens signed with the server
+//!   key. They are verified without a database lookup, which keeps API and
+//!   gateway nodes stateless. Lifetime: [`ACCESS_TOKEN_TTL`].
+//! - **Refresh tokens** are random opaque strings. Only their SHA-256 hash is
+//!   stored. Each one can be used once; using it returns a new pair. Reusing
+//!   an already used refresh token revokes its whole token family, because
+//!   that indicates the token was stolen.
+
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ed25519_dalek::SigningKey;
+use opencom_proto::Snowflake;
+use pasetors::claims::{Claims, ClaimsValidationRules};
+use pasetors::keys::{AsymmetricPublicKey, AsymmetricSecretKey};
+use pasetors::token::UntrustedToken;
+use pasetors::version4::V4;
+use pasetors::{public, Public};
+use sha2::{Digest, Sha256};
+
+pub const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(15 * 60);
+pub const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Implicit assertion binding a token to its purpose, so tokens issued for
+/// other purposes (e.g. federation) can never be used as access tokens.
+const ACCESS_PURPOSE: &[u8] = b"opencom:access:v1";
+
+pub struct TokenService {
+    secret: AsymmetricSecretKey<V4>,
+    public: AsymmetricPublicKey<V4>,
+    server_name: String,
+}
+
+impl TokenService {
+    pub fn new(signing_key: &SigningKey, server_name: &str) -> Result<Self> {
+        let secret = AsymmetricSecretKey::<V4>::from(&signing_key.to_keypair_bytes())
+            .map_err(|e| anyhow!("invalid secret key: {e}"))?;
+        let public = AsymmetricPublicKey::<V4>::from(signing_key.verifying_key().as_bytes())
+            .map_err(|e| anyhow!("invalid public key: {e}"))?;
+        Ok(Self {
+            secret,
+            public,
+            server_name: server_name.to_owned(),
+        })
+    }
+
+    /// Issues an access token for a local user.
+    pub fn issue_access(&self, user_id: Snowflake) -> Result<String> {
+        let mut claims =
+            Claims::new_expires_in(&ACCESS_TOKEN_TTL).map_err(|e| anyhow!("claims: {e}"))?;
+        claims
+            .issuer(&self.server_name)
+            .and_then(|()| claims.audience(&self.server_name))
+            .and_then(|()| claims.subject(&user_id.to_string()))
+            .map_err(|e| anyhow!("claims: {e}"))?;
+        public::sign(&self.secret, &claims, None, Some(ACCESS_PURPOSE))
+            .map_err(|e| anyhow!("signing failed: {e}"))
+    }
+
+    /// Verifies an access token and returns the user id, or `None`.
+    pub fn verify_access(&self, token: &str) -> Option<Snowflake> {
+        let untrusted = UntrustedToken::<Public, V4>::try_from(token).ok()?;
+        let mut rules = ClaimsValidationRules::new();
+        rules.validate_issuer_with(&self.server_name);
+        rules.validate_audience_with(&self.server_name);
+        let trusted =
+            public::verify(&self.public, &untrusted, &rules, None, Some(ACCESS_PURPOSE)).ok()?;
+        trusted
+            .payload_claims()?
+            .get_claim("sub")?
+            .as_str()?
+            .parse()
+            .ok()
+    }
+}
+
+/// A new random refresh token and the hash to store for it.
+pub fn new_refresh_token() -> Result<(String, Vec<u8>)> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
+    let token = URL_SAFE_NO_PAD.encode(bytes);
+    let hash = hash_refresh_token(&token);
+    Ok((token, hash))
+}
+
+pub fn hash_refresh_token(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::ServerKey;
+
+    fn service(name: &str) -> TokenService {
+        TokenService::new(&ServerKey::generate().unwrap(), name).unwrap()
+    }
+
+    #[test]
+    fn roundtrip() {
+        let svc = service("a.example");
+        let token = svc.issue_access(Snowflake(42)).unwrap();
+        assert!(token.starts_with("v4.public."));
+        assert_eq!(svc.verify_access(&token), Some(Snowflake(42)));
+    }
+
+    #[test]
+    fn rejects_foreign_and_garbage_tokens() {
+        let a = service("a.example");
+        let b = service("b.example");
+        let token = a.issue_access(Snowflake(1)).unwrap();
+        assert_eq!(b.verify_access(&token), None);
+        assert_eq!(a.verify_access("v4.public.garbage"), None);
+        assert_eq!(a.verify_access(""), None);
+    }
+
+    #[test]
+    fn refresh_tokens_are_unique() {
+        let (t1, h1) = new_refresh_token().unwrap();
+        let (t2, _) = new_refresh_token().unwrap();
+        assert_ne!(t1, t2);
+        assert_eq!(hash_refresh_token(&t1), h1);
+    }
+}

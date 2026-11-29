@@ -1,0 +1,619 @@
+mod common;
+
+use opencom_proto::api::{Channel, GuildDetail, Invite, Member, Message, Role, TokenResponse};
+use opencom_proto::{Permissions, WellKnown};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+
+use common::spawn;
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn discovery_and_health(db: PgPool) {
+    let srv = spawn(db).await;
+    let doc: WellKnown = reqwest::get(srv.url("/.well-known/opencom"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(doc.server_name, srv.server_name);
+    assert_eq!(doc.signing_keys.len(), 1);
+
+    let res = reqwest::get(srv.url("/health")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn auth_lifecycle(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    assert_eq!(alice.handle, format!("@alice:{}", srv.server_name));
+
+    // Duplicate username, invalid username, short password.
+    let reg = |u: &str, p: &str| json!({ "username": u, "password": p });
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(reg("alice", "longenough1")),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("username_taken"))
+    );
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(reg("Alice!", "longenough1")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(reg("bob", "short")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Login: wrong password and unknown user look the same.
+    let (s1, b1) = srv
+        .call(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({"username":"alice","password":"wrongwrong"})),
+        )
+        .await;
+    let (s2, b2) = srv
+        .call(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({"username":"nobody","password":"wrongwrong"})),
+        )
+        .await;
+    assert_eq!(s1, StatusCode::UNAUTHORIZED);
+    assert_eq!((s1, &b1), (s2, &b2));
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({"username":"alice","password":"hunter2hunter2"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Protected endpoint.
+    let (s, _) = srv.call(Method::GET, "/users/@me", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some("v4.public.bogus"), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let me: Value = srv
+        .ok(
+            Method::GET,
+            "/users/@me",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(me["id"], alice.id.as_str());
+
+    // Refresh rotation and reuse detection.
+    let refresh = |t: &str| json!({ "refresh_token": t });
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&alice.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let rotated: TokenResponse = serde_json::from_value(b).unwrap();
+    // Reusing the old token fails and revokes the family...
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&alice.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // ...so the newly rotated token is dead too.
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&rotated.refresh_token)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Logout revokes the refresh token.
+    let bob = srv.register("bob").await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/logout",
+            None,
+            Some(refresh(&bob.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&bob.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn guild_invite_and_messages(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"Rustaceans"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild.guild.id.to_string();
+    assert_eq!(guild.channels.len(), 1);
+    assert_eq!(guild.channels[0].name.as_deref(), Some("general"));
+    assert_eq!(guild.my_permissions, Permissions::ALL);
+    let general = guild.channels[0].id.to_string();
+
+    // Non-members cannot see the guild or its channel.
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/channels/{general}/messages"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Invite with one use.
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &alice.token,
+            Some(json!({"max_uses":1})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let joined: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(joined.my_permissions, Permissions::DEFAULT_EVERYONE);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            Some(&carol.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "used-up invite must not work");
+
+    // Messages and pagination.
+    for i in 0..5 {
+        let _: Message = srv
+            .ok(
+                Method::POST,
+                &format!("/channels/{general}/messages"),
+                &bob.token,
+                Some(json!({"content": format!("msg {i}")})),
+                StatusCode::CREATED,
+            )
+            .await;
+    }
+    let page: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{general}/messages?limit=3"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        page.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
+        ["msg 4", "msg 3", "msg 2"]
+    );
+    let older: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{general}/messages?before={}", page[2].id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(older.len(), 2);
+
+    // Empty and oversized messages are rejected.
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{general}/messages"),
+            Some(&bob.token),
+            Some(json!({"content":"   "})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{general}/messages"),
+            Some(&bob.token),
+            Some(json!({"content":"x".repeat(4001)})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Only the author edits; others may delete only with MANAGE_MESSAGES.
+    let bob_msg = &page[0];
+    let path = format!("/channels/{general}/messages/{}", bob_msg.id);
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&alice.token),
+            Some(json!({"content":"hacked"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let edited: Message = srv
+        .ok(
+            Method::PATCH,
+            &path,
+            &bob.token,
+            Some(json!({"content":"edited"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(edited.edited_at.is_some());
+    let alice_msg: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{general}/messages"),
+            &alice.token,
+            Some(json!({"content":"mine"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{general}/messages/{}", alice_msg.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = srv
+        .call(Method::DELETE, &path, Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "owner can moderate");
+
+    // Members list.
+    let members: Vec<Member> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}/members"),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(members.len(), 2);
+
+    // Leaving removes access; the owner cannot leave.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}/members/@me"),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}/members/@me"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn roles_and_permissions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild.guild.id.to_string();
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+
+    // Bob cannot manage channels or roles yet.
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            Some(&bob.token),
+            Some(json!({"name":"x"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/guilds/{gid}/roles"),
+            Some(&bob.token),
+            Some(json!({"name":"x"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Alice makes two roles: "admin-ish" above "mod".
+    let manage = Permissions::MANAGE_CHANNELS | Permissions::MANAGE_ROLES;
+    let moder: Role = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/roles"),
+            &alice.token,
+            Some(json!({"name":"mod","permissions": manage.to_string()})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let low: Role = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/roles"),
+            &alice.token,
+            Some(json!({"name":"low"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    // "low" was inserted at the bottom, so "mod" moved up.
+    assert_eq!(low.position, 1);
+    let detail: GuildDetail = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let mod_pos = detail
+        .roles
+        .iter()
+        .find(|r| r.id == moder.id)
+        .unwrap()
+        .position;
+    assert_eq!(mod_pos, 2);
+
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{gid}/members/{}/roles/{}", bob.id, moder.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Now Bob can create channels...
+    let channel: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &bob.token,
+            Some(json!({"name":"Off Topic"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(channel.name.as_deref(), Some("off-topic"));
+
+    // ...and manage roles below his own, but cannot escalate.
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}/roles/{}", low.id),
+            Some(&bob.token),
+            Some(json!({"name":"renamed"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}/roles/{}", low.id),
+            Some(&bob.token),
+            Some(json!({"permissions": Permissions::ADMINISTRATOR.to_string()})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "cannot grant permissions he lacks"
+    );
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}/roles/{}", moder.id),
+            Some(&bob.token),
+            Some(json!({"name":"x"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "cannot edit his own top role");
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "only the owner deletes a guild");
+
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}"),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "opencom_server::MIGRATOR")]
+async fn direct_messages(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(dm.recipients.len(), 2);
+    // Opening again (from either side) returns the same channel.
+    let again: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &bob.token,
+            Some(json!({"recipient": alice.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(dm.id, again.id);
+
+    let path = format!("/channels/{}/messages", dm.id);
+    let _: Message = srv
+        .ok(
+            Method::POST,
+            &path,
+            &bob.token,
+            Some(json!({"content":"hi"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let msgs: Vec<Message> = srv
+        .ok(Method::GET, &path, &alice.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(msgs.len(), 1);
+
+    let (s, _) = srv.call(Method::GET, &path, Some(&carol.token), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/users/@me/channels",
+            Some(&alice.token),
+            Some(json!({"recipient": alice.handle})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let list: Vec<Channel> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/channels",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list.len(), 1);
+}

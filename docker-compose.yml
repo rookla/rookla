@@ -1,5 +1,5 @@
 # Local development: two independent OpenCom servers for federation testing,
-# plus the backing services they will use from milestone M1 on.
+# plus Postgres and NATS (NATS is used once clustering lands).
 services:
   postgres:
     image: postgres:17-alpine
@@ -8,7 +8,13 @@ services:
       POSTGRES_PASSWORD: opencom-dev-only
       POSTGRES_DB: opencom
     ports: ["127.0.0.1:5432:5432"]
-    volumes: [postgres-data:/var/lib/postgresql/data]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "opencom"]
+      interval: 2s
+      retries: 15
 
   nats:
     image: nats:2-alpine
@@ -19,6 +25,9 @@ services:
     environment:
       OPENCOM_SERVER_NAME: server-a.localhost:8081
       OPENCOM_PUBLIC_URL: http://server-a.localhost:8081
+      DATABASE_URL: postgres://opencom:opencom-dev-only@postgres:5432/opencom_a
+    depends_on:
+      postgres: { condition: service_healthy }
     ports: ["127.0.0.1:8081:8080"]
     volumes: [server-a-data:/data]
 
@@ -27,6 +36,9 @@ services:
     environment:
       OPENCOM_SERVER_NAME: server-b.localhost:8082
       OPENCOM_PUBLIC_URL: http://server-b.localhost:8082
+      DATABASE_URL: postgres://opencom:opencom-dev-only@postgres:5432/opencom_b
+    depends_on:
+      postgres: { condition: service_healthy }
     ports: ["127.0.0.1:8082:8080"]
     volumes: [server-b-data:/data]
 

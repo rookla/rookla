@@ -4,7 +4,7 @@ A federated, open-source chat platform with Discord-style communities.
 Run your own server, keep your data, and still talk to everyone on the
 network.
 
-> **Status:** early development (milestone M0). Not usable for chatting yet.
+> **Status:** early development (milestone M1: single-server chat).
 
 ## Why
 
@@ -28,7 +28,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Requirements: Rust (stable), Node.js 24+, optionally Docker.
 
 ```sh
-# Server on http://localhost:8080
+# Postgres (and NATS) for development
+docker compose up -d postgres
+
+# Server on http://localhost:8080 (runs migrations on start)
 cargo run -p opencom-server
 
 # Client on http://localhost:5173
@@ -37,8 +40,13 @@ npm install
 npm run dev
 ```
 
-In the client, connect to `http://localhost:8080` to check discovery. The UI
-language can be switched between English and German in the top bar.
+Open http://localhost:5173, enter `http://localhost:8080` as server and
+register an account. The UI language can be switched between English and
+German.
+
+Tests need Postgres from `docker compose up -d postgres`. Use `127.0.0.1`
+rather than `localhost` in `DATABASE_URL`: on Windows, `localhost` tries IPv6
+first and every new connection stalls for seconds.
 
 Server configuration uses environment variables:
 
@@ -48,6 +56,9 @@ Server configuration uses environment variables:
 | `OPENCOM_BIND`        | `127.0.0.1:8080`       | Listen address                   |
 | `OPENCOM_PUBLIC_URL`  | `http://<server_name>` | Public base URL                  |
 | `OPENCOM_DATA_DIR`    | `./data`               | Signing key and other data       |
+| `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
+| `OPENCOM_WORKER_ID`   | `0`                    | Id worker, unique per process    |
+| `OPENCOM_REGISTRATION`| `open`                 | `open` or `closed`               |
 
 Two federated servers plus Postgres and NATS:
 
@@ -62,7 +73,7 @@ Checks (same as CI):
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+DATABASE_URL=postgres://opencom:opencom-dev-only@127.0.0.1:5432/opencom cargo test
 cd client && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
