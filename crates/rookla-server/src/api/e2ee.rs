@@ -243,6 +243,10 @@ async fn register_device(
         ));
     }
     let row = my_device(&state, me, id).await?;
+    // Other devices of the account check for devices they don't know.
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::DevicesUpdate);
     Ok((StatusCode::CREATED, Json(to_device(row)?)))
 }
 
@@ -259,6 +263,9 @@ async fn delete_device(
     if deleted.rows_affected() == 0 {
         return Err(ApiError::not_found("device"));
     }
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::DevicesUpdate);
     Ok(StatusCode::NO_CONTENT)
 }
 

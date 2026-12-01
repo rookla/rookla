@@ -15,9 +15,18 @@ import { create } from "zustand";
 import { ApiError, type ApiClient } from "../api/client";
 import { fetchWellKnown } from "../api/discovery";
 import * as rest from "../api/e2ee";
-import type { BackupInfo, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
+import type { BackupInfo, Device, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
 import { decodePayload, encodePayload, type Decrypted, type Payload } from "../e2ee/payload";
 import { verificationStatus } from "../e2ee/safety";
+import {
+  emptyTrust,
+  mergeTrust,
+  parseTrust,
+  sameTrust,
+  TRUST_SLOT,
+  verifiedKeys,
+  type TrustDoc,
+} from "../e2ee/trust";
 import { SecureStore } from "../e2ee/storage";
 import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
 
@@ -86,6 +95,8 @@ interface E2eeState {
   verified: Record<string, string[]>;
   /** Current device signature keys per channel, by user handle. */
   channelKeys: Record<Key, Record<string, string[]>>;
+  /** Devices of my own account that I haven't acknowledged. */
+  ownUnknown: Device[];
 }
 
 const initial: E2eeState = {
@@ -97,6 +108,7 @@ const initial: E2eeState = {
   backup: { info: null, hasKey: false },
   verified: {},
   channelKeys: {},
+  ownUnknown: [],
 };
 
 export const useE2ee = create<E2eeState>(() => initial);
@@ -112,6 +124,8 @@ interface Context {
   me: DeviceRef;
   recoveryKey: string | null;
   release: () => void;
+  /** Verified contacts and acknowledged own devices. */
+  trust: TrustDoc;
 }
 
 let ctx: Context | null = null;
@@ -412,17 +426,22 @@ async function start(home: ApiClient, account: string) {
       recovery = null;
     }
 
-    const verified = Object.fromEntries(
-      (await store.list<{ keys: string[] }>("verified:")).map(([name, v]) => [name.slice("verified:".length), v.keys]),
-    );
+    const storedTrust = parseTrust(await store.get<unknown>("trust"));
+    const trust = storedTrust ?? emptyTrust();
+    // Verifications stored by an earlier version, one entry per contact.
+    for (const [name, v] of await store.list<{ keys: string[]; at?: string }>("verified:")) {
+      trust.verified[name.slice("verified:".length)] = { keys: v.keys, at: v.at ?? new Date().toISOString() };
+      await store.delete(name);
+    }
     const print = await fingerprint(device.signatureKey());
-    ctx = { account, home, wasm, store, device, me, recoveryKey: recovery, release };
+    ctx = { account, home, wasm, store, device, me, recoveryKey: recovery, release, trust };
     useE2ee.setState({
       status: "ready",
       device: { id: me.device_id, name: mine.name, fingerprint: print },
       backup: { info, hasKey: recovery !== null },
-      verified,
+      verified: verifiedKeys(trust),
     });
+    void initTrust(storedTrust === null, devices);
     for (const server of Object.keys(sessionClients())) void processWelcomes(server);
   } catch (err) {
     console.error("[e2ee] start failed", err);
@@ -443,6 +462,10 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   memberCache.clear();
   reconciled.clear();
   keyCache.clear();
+  if (trustTimer) clearInterval(trustTimer);
+  trustTimer = null;
+  for (const timer of keyRefresh.values()) clearTimeout(timer);
+  keyRefresh.clear();
   useE2ee.setState(initial);
   if (!c) return;
   if (removeDevice) {
@@ -565,6 +588,9 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
   } else if (result.kind === "commit" && result.self_removed) {
     await c.store.delete(cursorName(channel.key));
     throw new BrokenGroup();
+  } else if (result.kind === "commit") {
+    // Devices may have joined or left: update the verification view.
+    refreshKeysSoon(channel);
   }
 }
 
@@ -747,6 +773,10 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     return;
   }
   if (!ctx) return;
+  if (event.t === "DEVICES_UPDATE") {
+    if (server === ctx.home.serverName) void refreshOwnDevices();
+    return;
+  }
   if (event.t === "MLS_WELCOME") {
     if (event.d.device_id === ctx.me.device_id) void processWelcomes(server);
     return;
@@ -869,6 +899,7 @@ export async function setupBackup(): Promise<string> {
   c.recoveryKey = recovery;
   useE2ee.setState({ backup: { info, hasKey: true } });
   void backfill();
+  void syncTrust();
   return recovery;
 }
 
@@ -889,6 +920,7 @@ export async function enterRecoveryKey(input: string): Promise<boolean> {
   restored.clear();
   useE2ee.setState({ backup: { info, hasKey: true } });
   void backfill();
+  void syncTrust();
   return true;
 }
 
@@ -921,19 +953,143 @@ function noteDevices(channelKey: Key, devices: PublicDevice[]) {
 export async function markVerified(handle: string, keys: string[]): Promise<void> {
   const c = ctx;
   if (!c) throw new Error("encryption is not running");
-  await c.store.put(`verified:${handle}`, { keys, at: new Date().toISOString() });
-  useE2ee.setState((s) => ({ verified: { ...s.verified, [handle]: keys } }));
+  c.trust = { ...c.trust, verified: { ...c.trust.verified, [handle]: { keys, at: new Date().toISOString() } } };
+  await saveTrust(c);
 }
 
 export async function clearVerification(handle: string): Promise<void> {
   const c = ctx;
   if (!c) throw new Error("encryption is not running");
-  await c.store.delete(`verified:${handle}`);
-  useE2ee.setState((s) => {
-    const { [handle]: _gone, ...verified } = s.verified;
-    void _gone;
-    return { verified };
+  c.trust = { ...c.trust, verified: { ...c.trust.verified, [handle]: { keys: null, at: new Date().toISOString() } } };
+  await saveTrust(c);
+}
+
+const deviceKey = (d: Pick<Device, "certificate">) =>
+  (JSON.parse(d.certificate.payload) as { signature_key: string }).signature_key;
+
+/** Stores the trust document, updates the UI and syncs the backup. */
+async function saveTrust(c: Context): Promise<void> {
+  await c.store.put("trust", c.trust);
+  useE2ee.setState({ verified: verifiedKeys(c.trust) });
+  void syncTrust();
+}
+
+let trustSync: Promise<void> = Promise.resolve();
+let trustTimer: ReturnType<typeof setInterval> | null = null;
+const TRUST_SYNC_MS = 5 * 60_000;
+
+/**
+ * Merges the trust document with the copy in the key backup and uploads
+ * the result if it differs. Runs one at a time.
+ */
+function syncTrust(): Promise<void> {
+  trustSync = trustSync.then(async () => {
+    const c = ctx;
+    const info = useE2ee.getState().backup.info;
+    if (!c?.recoveryKey || !info) return;
+    const server = c.home.serverName;
+    const { channelId, messageId } = TRUST_SLOT;
+    const entry = (await rest.backupEntries(c.home, server, channelId)).find((e) => e.message_id === messageId);
+    let remote: TrustDoc | null = null;
+    if (entry) {
+      try {
+        remote = parseTrust(JSON.parse(c.wasm.backupOpen(c.recoveryKey, server, channelId, messageId, entry.data)));
+      } catch {
+        // Unreadable (e.g. sealed with another key): overwrite it.
+      }
+    }
+    const merged = remote ? mergeTrust(c.trust, remote) : c.trust;
+    if (ctx !== c) return;
+    if (!sameTrust(merged, c.trust)) {
+      c.trust = merged;
+      await c.store.put("trust", merged);
+      useE2ee.setState({ verified: verifiedKeys(merged) });
+      void refreshOwnDevices();
+    }
+    if (!remote || !sameTrust(merged, remote)) {
+      const data = c.device.backupSeal(c.recoveryKey, server, channelId, messageId, JSON.stringify(merged));
+      await rest.uploadBackup(c.home, info.version, [{ server, channel_id: channelId, message_id: messageId, data }]);
+    }
   });
+  trustSync = trustSync.catch((err) => console.warn("[e2ee] trust sync failed", err));
+  return trustSync;
+}
+
+/**
+ * After start: pulls the backup copy, then trusts the account's current
+ * devices on first use (when nothing is known yet) and looks for unknown
+ * ones.
+ */
+async function initTrust(fresh: boolean, devices: Device[]): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  await syncTrust();
+  if (ctx !== c) return;
+  const known = new Set(c.trust.ownDevices);
+  const mine = deviceKey(devices.find((d) => d.id === c.me.device_id)!);
+  const firstUse = fresh && known.size === 0;
+  const add = devices.map(deviceKey).filter((k) => (firstUse || k === mine) && !known.has(k));
+  if (add.length) {
+    c.trust = { ...c.trust, ownDevices: [...known, ...add].sort() };
+    await saveTrust(c);
+  } else if (fresh) {
+    await c.store.put("trust", c.trust);
+  }
+  await refreshOwnDevices(devices);
+  trustTimer ??= setInterval(() => void syncTrust(), TRUST_SYNC_MS);
+}
+
+/** Looks for devices of my account that I haven't acknowledged. */
+export async function refreshOwnDevices(list?: Device[]): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  const devices = list ?? (await rest.listDevices(c.home));
+  if (ctx !== c) return;
+  const known = new Set(c.trust.ownDevices);
+  useE2ee.setState({
+    ownUnknown: devices.filter((d) => d.id !== c.me.device_id && !known.has(deviceKey(d))),
+  });
+}
+
+/** "That was me": trusts a new device of my account. */
+export async function acknowledgeDevice(device: Device): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  c.trust = { ...c.trust, ownDevices: [...new Set([...c.trust.ownDevices, deviceKey(device)])].sort() };
+  await saveTrust(c);
+  await refreshOwnDevices();
+}
+
+/** Removes a device from my account. */
+export async function removeOwnDevice(device: Device): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  await rest.deleteDevice(c.home, device.id);
+  await refreshOwnDevices();
+}
+
+/** Whether a device of my account is one I acknowledged. */
+export function useIsKnownDevice(device: Device): boolean {
+  const unknown = useE2ee((s) => s.ownUnknown);
+  return !unknown.some((d) => d.id === device.id);
+}
+
+const keyRefresh = new Map<Key, ReturnType<typeof setTimeout>>();
+
+/** Reloads a channel's device keys shortly (after commits settle). */
+function refreshKeysSoon(channel: ChannelEntryLike) {
+  if (keyRefresh.has(channel.key)) return;
+  keyRefresh.set(
+    channel.key,
+    setTimeout(() => {
+      keyRefresh.delete(channel.key);
+      if (!ctx) return;
+      rest
+        .channelDevices(clientFor(channel.server), channel.id)
+        .then((devices) => noteDevices(channel.key, devices))
+        .catch(() => {});
+    }, 2000),
+  );
 }
 
 /** Contacts in a channel whose verified devices changed. */

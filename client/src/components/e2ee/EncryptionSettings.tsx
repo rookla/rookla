@@ -181,6 +181,7 @@ function Devices() {
   const { t, i18n } = useTranslation();
   const api = useSession((s) => s.api);
   const current = useE2ee((s) => s.device);
+  const unknown = useE2ee((s) => s.ownUnknown);
   const [devices, setDevices] = useState<Device[] | null>(null);
   const { error, run } = useAction();
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "medium" });
@@ -222,6 +223,7 @@ function Devices() {
             <span>
               {d.name}
               {d.id === current?.id && <span className="muted small"> ({t("e2ee.thisDevice")})</span>}
+              {unknown.some((u) => u.id === d.id) && <span className="badge warn">{t("verify.newDevice")}</span>}
               <br />
               <span className="muted small">{t("e2ee.added", { date: fmt.format(new Date(d.created_at)) })}</span>
             </span>

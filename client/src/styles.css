@@ -1541,3 +1541,21 @@ button.author:hover {
   background: #000000;
   border-radius: 6px;
 }
+
+.own-device-alert {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  width: min(560px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+
+.own-device-alert p {
+  margin: 0 0 8px;
+}

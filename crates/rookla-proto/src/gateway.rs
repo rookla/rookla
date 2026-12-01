@@ -96,6 +96,10 @@ pub enum ServerEvent {
 
     /// The user's DM policy or block list changed (home server only).
     PrivacyUpdate(crate::moderation::PrivacySettings),
+
+    /// An encryption device was added to or removed from the user's
+    /// account (home server only); clients reload `/users/@me/devices`.
+    DevicesUpdate,
 }
 
 #[cfg(test)]

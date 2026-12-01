@@ -209,7 +209,10 @@ payload); `READY` from the home server carries them as `privacy`.
 - **Blocking** closes existing DMs in both directions: sending fails with
   403 `dm_blocked` while any participant blocks; history stays readable.
   The home server marks locally hosted DMs and forwards the block to the
-  hosting server of remote ones (`/s2s/dm/block`, best effort). Hiding a
+  hosting server of remote ones (`/s2s/dm/block`). If that server is
+  unreachable, the notification is queued and retried with backoff (1 min
+  doubling up to 6 h, about two days in total); only the latest state per
+  DM is kept, so a block followed by an unblock sends just the unblock. Hiding a
   blocked user's guild messages is up to the client.
 
 ### Moderation – *implemented*
@@ -427,10 +430,23 @@ smaller handle followed by those of the other user, so both see the same
 number. The QR code carries `rookla-verify:1:<smaller handle>|<other
 handle>:<60 digits>`; a scanning client compares it with its own value.
 
-Verification is stored only on the verifying device (encrypted, like the
-MLS state): the contact's device keys at that time. When the contact
-later has a key that was not verified, the client warns until the user
-verifies again. Nothing is sent to servers.
+A verification stores the contact's device keys at that time. When the
+contact later has a key that was not verified, the client warns until the
+user verifies again (it reloads the keys whenever a commit changes the
+group). Clients also remember which devices of the user's **own** account
+they know and warn about others (`DEVICES_UPDATE`): a home server could
+otherwise add a device to its own user's account unnoticed.
+
+Both lists form a trust document kept in the encrypted local state and,
+when a key backup exists, in the backup so all of the user's devices share
+it: one entry at the reserved coordinates `server` = home server,
+`channel_id` = `0`, `message_id` = `1`, sealed like message entries
+(the AAD binds it to that slot). Content:
+`{"v":1,"verified":{handle:{"keys":[…]|null,"at":iso}},"ownDevices":[key…]}`.
+Clients merge by taking the newer `at` per contact (`keys: null` records a
+removed verification) and the union of own devices, and upload the result
+if it changed. A device without any trust data trusts the account's
+current devices on first use.
 
 ### Key backup (home server)
 
@@ -477,7 +493,9 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
-`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`.
+`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `DEVICES_UPDATE` (no payload: an
+encryption device was added to or removed from the user's account; sent by
+the home server so the user's other devices can check it).
 Channel-scoped events are only delivered for channels the receiver can
 view. If a permission change hides a channel, the client receives
 `CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.

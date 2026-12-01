@@ -24,6 +24,8 @@ pub struct TestServer {
     pub server_name: String,
     /// The server's signing key, so tests can forge or sign S2S requests.
     pub signing_key: SigningKey,
+    /// The server's state, e.g. to run background jobs on demand.
+    pub state: std::sync::Arc<rookla_server::state::AppState>,
     http: reqwest::Client,
 }
 
@@ -67,13 +69,14 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
     let key = ServerKey::from_signing_key(signing_key.clone());
     let state = rookla_server::build_state(config, key, db).unwrap();
     rookla_server::voice::spawn_background(state.clone());
-    let app =
-        rookla_server::routes::router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let app = rookla_server::routes::router(state.clone())
+        .into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     TestServer {
         addr,
         server_name,
         signing_key,
+        state,
         http: reqwest::Client::new(),
     }
 }

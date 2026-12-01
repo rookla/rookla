@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatView } from "./components/ChatView";
 import { DialogHost } from "./components/dialogs";
+import { OwnDeviceAlert } from "./components/e2ee/OwnDeviceAlert";
 import { GuildRail } from "./components/GuildRail";
 import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
@@ -38,6 +39,7 @@ function Shell() {
         <ChatView key={channelId ?? "none"} />
       )}
       {guildId !== "@me" && <MemberList guildId={guildId} />}
+      <OwnDeviceAlert />
     </div>
   );
 }

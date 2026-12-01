@@ -219,7 +219,8 @@ export type ServerEvent =
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
-  | { t: "PRIVACY_UPDATE"; d: PrivacySettings };
+  | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
+  | { t: "DEVICES_UPDATE" };
 
 /** Who may open a new DM with a user. */
 export type DmPolicy = "everyone" | "shared_guilds" | "nobody";

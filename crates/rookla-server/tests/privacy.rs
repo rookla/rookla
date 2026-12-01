@@ -301,3 +301,88 @@ async fn federated_privacy_and_blocking(db: PgPool) {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn dm_blocks_are_retried(db: PgPool) {
+    let db_b = second_database(&db, "b").await;
+    let (a, b) = (spawn(db).await, spawn(db_b).await);
+    let alice = a.register("alice").await;
+    let bob = b.register_open("bob").await;
+
+    // Alice (A) hosts a DM with bob (B).
+    let (s, body) = open_dm(&a, &alice, &bob).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let dm: Channel = serde_json::from_value(body).unwrap();
+    let dm_id = dm.id.to_string();
+
+    // A is "down": point B's link to the DM at an address nobody listens on.
+    let dead = "127.0.0.1:1";
+    sqlx::query("UPDATE remote_dms SET server = $1")
+        .bind(dead)
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    let path = blocks_path(&alice.handle);
+    let block = |method| b.call(method, &path, Some(&bob.token), None);
+    let (s, _) = block(Method::PUT).await;
+    assert_eq!(s, StatusCode::OK, "blocking works while the host is down");
+    let queued: Vec<(String, i32)> =
+        sqlx::query_as("SELECT body, attempts FROM federation_outbox WHERE destination = $1")
+            .bind(dead)
+            .fetch_all(&b.state.db)
+            .await
+            .unwrap();
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].0.contains("\"blocked\":true"));
+
+    // Unblock and block again while down: still one entry, the latest.
+    block(Method::DELETE).await;
+    block(Method::PUT).await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM federation_outbox")
+        .fetch_one(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // Failed retries back off.
+    sqlx::query("UPDATE federation_outbox SET next_attempt_at = now()")
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        rookla_server::federation::outbox::flush(&b.state)
+            .await
+            .unwrap(),
+        0
+    );
+    let (attempts, later): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, next_attempt_at > now() + interval '90 seconds' FROM federation_outbox",
+    )
+    .fetch_one(&b.state.db)
+    .await
+    .unwrap();
+    assert_eq!((attempts, later), (2, true));
+
+    // A is back: the next run delivers the block and empties the queue.
+    sqlx::query("UPDATE federation_outbox SET destination = $1, next_attempt_at = now()")
+        .bind(&a.server_name)
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    let (s, _) = say(&a, &alice, &dm_id).await;
+    assert_eq!(s, StatusCode::CREATED, "not delivered yet");
+    assert_eq!(
+        rookla_server::federation::outbox::flush(&b.state)
+            .await
+            .unwrap(),
+        1
+    );
+    let (s, body) = say(&a, &alice, &dm_id).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "dm_blocked");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM federation_outbox")
+        .fetch_one(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}

@@ -7,6 +7,7 @@
 
 mod discovery;
 mod http;
+pub mod outbox;
 mod policy;
 pub mod s2s;
 pub mod tokens;

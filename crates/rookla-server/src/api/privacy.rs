@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use rookla_proto::federation::{DmBlockNotification, Empty};
+use rookla_proto::federation::DmBlockNotification;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{DmPolicy, PrivacySettings, UpdatePrivacyRequest};
 use rookla_proto::{Snowflake, UserId};
@@ -183,13 +183,17 @@ async fn set_dm_block(
             user: my_handle.clone(),
             blocked,
         };
-        // Best effort: the block list itself is stored, and new DMs are
-        // refused here regardless of the other server.
-        if let Err(err) =
-            crate::federation::s2s::post::<_, Empty>(state, &server, "/s2s/dm/block", &note).await
-        {
-            tracing::warn!(%server, channel_id, code = err.code, "could not forward DM block");
-        }
+        // Retried in the background while the hosting server is down; only
+        // the latest state per DM is sent.
+        let body = serde_json::to_string(&note).map_err(anyhow::Error::from)?;
+        crate::federation::outbox::deliver(
+            state,
+            &server,
+            "/s2s/dm/block",
+            &format!("dm-block:{channel_id}:{my_handle}"),
+            body,
+        )
+        .await?;
     }
     Ok(())
 }

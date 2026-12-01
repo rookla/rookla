@@ -536,5 +536,11 @@
       "verified": "Verifiziert",
       "changed": "Neues Gerät"
     }
+  },
+  "ownDevice": {
+    "title": "Neues Gerät in deinem Konto.",
+    "text": "„{{name}}“ wurde am {{date}} hinzugefügt und kann ab jetzt deine verschlüsselten Gespräche lesen. Wenn du das nicht warst, entferne es und ändere dein Passwort.",
+    "wasMe": "Das war ich",
+    "removeConfirm": "„{{name}}“ aus deinem Konto entfernen? Es kann dann keine neuen verschlüsselten Nachrichten mehr lesen."
   }
 }

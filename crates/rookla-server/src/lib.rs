@@ -52,6 +52,7 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .guard
         .load_suspended(suspended.into_iter().map(state::sf));
     voice::spawn_background(state.clone());
+    federation::outbox::spawn_background(state.clone());
     Ok(state)
 }
 

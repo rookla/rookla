@@ -536,5 +536,11 @@
       "verified": "Verified",
       "changed": "New device"
     }
+  },
+  "ownDevice": {
+    "title": "New device on your account.",
+    "text": "“{{name}}” was added on {{date}} and can read your encrypted conversations from now on. If that wasn't you, remove it and change your password.",
+    "wasMe": "That was me",
+    "removeConfirm": "Remove “{{name}}” from your account? It can no longer read new encrypted messages."
   }
 }
