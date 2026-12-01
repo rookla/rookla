@@ -295,8 +295,38 @@ export function parseBlocks(src: string, depth = 0): Block[] {
   return blocks;
 }
 
+/**
+ * Bidi embedding, override and isolate controls can make text read
+ * differently than it is written (e.g. "exe.txt" shown as "txt.exe");
+ * they are dropped. Paragraphs are rendered with their own direction
+ * instead, so right-to-left text still displays correctly.
+ */
+const BIDI_OVERRIDES = /[\u202a-\u202e\u2066-\u2069]/g;
+
 export function parseMarkdown(src: string): Block[] {
-  return parseBlocks(src);
+  return parseBlocks(src.replace(BIDI_OVERRIDES, ""));
+}
+
+/** Users and roles mentioned outside code and escapes. */
+export function mentionedIds(src: string): { users: Set<string>; roles: Set<string> } {
+  const users = new Set<string>();
+  const roles = new Set<string>();
+  const visit = (nodes: Inline[]) => {
+    for (const n of nodes) {
+      if (n.t === "user") users.add(n.id);
+      else if (n.t === "role") roles.add(n.id);
+      else if ("c" in n && n.c) visit(n.c);
+    }
+  };
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      if (b.t === "p" || b.t === "h") visit(b.c);
+      else if (b.t === "quote") walk(b.c);
+      else if (b.t === "list") b.items.forEach(visit);
+    }
+  };
+  walk(parseMarkdown(src));
+  return { users, roles };
 }
 
 function inlineText(nodes: Inline[]): string {

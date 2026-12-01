@@ -1,7 +1,8 @@
-import { useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Message } from "../api/types";
+import { shortcutMarker, toggleMarker } from "../formatting";
 import type { Block } from "../markdown";
 import {
   activeMention,
@@ -30,6 +31,7 @@ export function MentionTextarea({
   context,
   onKeyDown,
   className,
+  trailing,
   ...rest
 }: TextareaProps & {
   value: string;
@@ -38,6 +40,8 @@ export function MentionTextarea({
   targets: MentionTarget[];
   /** Everyone mentionable, to pick unambiguous typed names. */
   context: MentionContext;
+  /** Rendered next to the textarea (e.g. a help button). */
+  trailing?: ReactNode;
 }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -68,6 +72,18 @@ export function MentionTextarea({
   }
 
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const marker = shortcutMarker(e);
+    const el = ref.current;
+    if (marker && el) {
+      e.preventDefault();
+      const next = toggleMarker(
+        { value, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd },
+        marker,
+      );
+      onValueChange(next.value);
+      requestAnimationFrame(() => el.setSelectionRange(next.selectionStart, next.selectionEnd));
+      return;
+    }
     if (open) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -135,6 +151,7 @@ export function MentionTextarea({
         className={className}
         ref={ref}
         value={value}
+        dir="auto"
         aria-autocomplete="list"
         aria-expanded={open}
         onChange={(e) => {
@@ -145,6 +162,7 @@ export function MentionTextarea({
         onBlur={() => setMention(null)}
         onKeyDown={keyDown}
       />
+      {trailing}
     </div>
   );
 }

@@ -592,7 +592,9 @@
     "spoiler": "Spoiler, click to show",
     "leaveTitle": "Open external link?",
     "leaveMessage": "This link leads to:\n{{url}}\n\nOnly continue if you trust this site.",
-    "open": "Open link"
+    "open": "Open link",
+    "copy": "Copy",
+    "copied": "Copied"
   },
   "previews": {
     "title": "Link previews",
@@ -600,5 +602,20 @@
     "encrypted": "Also in encrypted conversations",
     "encryptedHint": "your home server then sees which links are shared there",
     "hint": "Previews are fetched by your home server, so linked sites never see your IP address. Set per browser or device."
+  },
+  "formatting": {
+    "title": "Formatting help",
+    "youType": "You type",
+    "youGet": "You get",
+    "mentions": "Type @ to mention people, roles, @everyone or @here. Links get a preview unless written as <url>.",
+    "shortcuts": "Keyboard shortcuts",
+    "newLine": "New line",
+    "examples": {
+      "bold": "Bold",
+      "italic": "Italic",
+      "underline": "Underline",
+      "strike": "Strikethrough",
+      "code": "Inline code"
+    }
   }
 }

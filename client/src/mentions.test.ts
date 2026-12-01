@@ -23,6 +23,11 @@ describe("mentions", () => {
   it("finds direct mentions", () => {
     expect(mentionsUser("hey <@12>", "12")).toBe(true);
     expect(mentionsUser("hey <@123>", "12")).toBe(false);
+    // Like the server: not inside code or escaped.
+    expect(mentionsUser("`<@12>`", "12")).toBe(false);
+    expect(mentionsUser("```\n<@12>\n```", "12")).toBe(false);
+    expect(mentionsUser("\\<@12>", "12")).toBe(false);
+    expect(mentionsUser("**<@12>**", "12")).toBe(true);
   });
 
   it("knows when a message mentions me", () => {

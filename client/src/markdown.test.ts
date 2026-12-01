@@ -56,7 +56,7 @@ describe("inline markdown", () => {
     });
     expect(parseInline("[x](javascript:alert(1))")).toEqual([text("[x](javascript:alert(1))")]);
     expect(parseInline("<javascript:alert(1)>")).toEqual([text("<javascript:alert(1)>")]);
-    expect(parseInline("https://example.org/‮gnp.exe")[0]).toEqual(text("https://example.org/‮gnp.exe"));
+    expect(parseInline("https://example.org/\u202Egnp.exe")[0]).toEqual(text("https://example.org/\u202Egnp.exe"));
     expect(safeHref("https://user:pw@example.org")).toBeNull();
     expect(safeHref("data:text/html,x")).toBeNull();
   });
@@ -102,6 +102,12 @@ describe("block markdown", () => {
     expect(parseMarkdown(">>> a\nb")).toEqual([{ t: "quote", c: [{ t: "p", c: [text("a"), { t: "br" }, text("b")] }] }]);
     expect(parseMarkdown("```\nnever closed")).toEqual([{ t: "p", c: [text("```"), { t: "br" }, text("never closed")] }]);
     expect(parseMarkdown("#nospace")).toEqual([{ t: "p", c: [text("#nospace")] }]);
+  });
+
+  it("drops bidi overrides", () => {
+    expect(parseMarkdown("my\u202Egnp.exe\u2066x\u2069")).toEqual([{ t: "p", c: [text("mygnp.exex")] }]);
+    // Right-to-left text itself stays.
+    expect(parseMarkdown("שלום")).toEqual([{ t: "p", c: [text("שלום")] }]);
   });
 
   it("finds preview links and plain text", () => {

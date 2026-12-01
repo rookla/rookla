@@ -47,7 +47,83 @@ fn has_keyword(content: &str, word: &str) -> bool {
     })
 }
 
+/// Characters a backslash escapes in the client's markdown.
+const ESCAPABLE: &str = "\\`*_~|[]()<>#@-.!>:";
+
+/// Blanks out what the client renders literally: fenced code blocks, code
+/// spans and backslash escapes. Mentions there are shown as plain text, so
+/// they must not notify anyone. Mirrors `client/src/markdown.ts`.
+pub fn outside_code(content: &str) -> String {
+    let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+    // Fenced blocks: a line starting with ``` up to the next ``` on a later
+    // line (or on the same line).
+    let lines: Vec<&str> = content.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut n = 0;
+    while n < lines.len() {
+        let line = lines[n];
+        if let Some(after) = line.strip_prefix("```") {
+            if let Some(close) = after.find("```") {
+                let code_len = 3 + close + 3;
+                out.push(
+                    line.chars()
+                        .take(line[..code_len].chars().count())
+                        .map(blank)
+                        .collect::<String>()
+                        + &line[code_len..],
+                );
+                n += 1;
+                continue;
+            }
+            if let Some(end) = (n + 1..lines.len()).find(|&k| lines[k].contains("```")) {
+                for l in &lines[n..end] {
+                    out.push(l.chars().map(blank).collect());
+                }
+                let closing = lines[end];
+                let cut = closing.find("```").map_or(closing.len(), |i| i + 3);
+                out.push(closing[..cut].chars().map(blank).collect::<String>() + &closing[cut..]);
+                n = end + 1;
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+        n += 1;
+    }
+    let text = out.join("\n");
+
+    // Escapes and code spans.
+    let chars: Vec<char> = text.chars().collect();
+    let mut result = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && chars.get(i + 1).is_some_and(|n| ESCAPABLE.contains(*n)) {
+            result.push_str("  ");
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+            let close = (i + run + 1..=chars.len().saturating_sub(run))
+                .find(|&j| chars[j..j + run].iter().all(|&c| c == '`'));
+            if let Some(close) = close {
+                result.extend(chars[i..close + run].iter().map(|&c| blank(c)));
+                i = close + run;
+                continue;
+            }
+            result.extend(&chars[i..i + run]);
+            i += run;
+            continue;
+        }
+        result.push(c);
+        i += 1;
+    }
+    result
+}
+
 pub fn parse_mentions(content: &str) -> Mentions {
+    let scoped = outside_code(content);
+    let content = scoped.as_str();
     let mut users = BTreeSet::new();
     let mut roles = BTreeSet::new();
     let mut rest = content;
@@ -299,6 +375,17 @@ mod tests {
         let many: String = (0..80).map(|i| format!("<@{i}><@&{i}>")).collect();
         let m = parse_mentions(&many);
         assert_eq!((m.users.len(), m.roles.len()), (50, 50));
+    }
+
+    #[test]
+    fn ignores_code_and_escapes() {
+        let m = parse_mentions("`<@1>` ``<@2> ` x`` \\<@3> \\@everyone <@4>");
+        assert_eq!(m.users, vec![4]);
+        assert!(!m.everyone);
+        let m = parse_mentions("```\n@everyone <@5>\n``` <@6>\n```js <@7>```\n`unclosed <@8>");
+        assert_eq!(m.users, vec![6, 8]);
+        assert!(!m.everyone);
+        assert_eq!(parse_mentions("```\nnever closed <@9>").users, vec![9]);
     }
 
     #[test]

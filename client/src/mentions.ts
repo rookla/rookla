@@ -4,12 +4,14 @@
 // ambiguous) and `@Role`; `toWire` converts on send.
 
 import type { Id, Message, Role, User } from "./api/types";
+import { mentionedIds } from "./markdown";
 
 const NOT_WORD = "(?![\\p{L}\\p{N}_])";
 const NO_WORD_BEFORE = "(?<![\\p{L}\\p{N}_])";
 
+/** Whether `content` mentions the user (not inside code or escaped). */
 export function mentionsUser(content: string, userId: Id | undefined): boolean {
-  return !!userId && content.includes(`<@${userId}>`);
+  return !!userId && content.includes(`<@${userId}>`) && mentionedIds(content).users.has(userId);
 }
 
 /**
@@ -40,7 +42,9 @@ export function encryptedMentionsMe(
   roles: Role[],
 ): boolean {
   if (mentionsUser(body, myId)) return true;
-  return roles.some((r) => r.mentionable && myRoles?.includes(r.id) && body.includes(`<@&${r.id}>`));
+  if (!body.includes("<@&")) return false;
+  const ids = mentionedIds(body);
+  return roles.some((r) => r.mentionable && myRoles?.includes(r.id) && ids.roles.has(r.id));
 }
 
 /** Who can be mentioned in a channel. */

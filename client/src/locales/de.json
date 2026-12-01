@@ -592,7 +592,9 @@
     "spoiler": "Spoiler, zum Anzeigen klicken",
     "leaveTitle": "Externen Link öffnen?",
     "leaveMessage": "Dieser Link führt zu:\n{{url}}\n\nFahre nur fort, wenn du dieser Seite vertraust.",
-    "open": "Link öffnen"
+    "open": "Link öffnen",
+    "copy": "Kopieren",
+    "copied": "Kopiert"
   },
   "previews": {
     "title": "Link-Vorschauen",
@@ -600,5 +602,20 @@
     "encrypted": "Auch in verschlüsselten Unterhaltungen",
     "encryptedHint": "dein Heimserver sieht dann, welche Links dort geteilt werden",
     "hint": "Vorschauen lädt dein Heimserver, verlinkte Seiten sehen deine IP-Adresse also nie. Einstellung pro Browser bzw. Gerät."
+  },
+  "formatting": {
+    "title": "Formatierungshilfe",
+    "youType": "Du tippst",
+    "youGet": "Ergebnis",
+    "mentions": "Tippe @, um Personen, Rollen, @everyone oder @here zu erwähnen. Links bekommen eine Vorschau, außer du schreibst sie als <url>.",
+    "shortcuts": "Tastenkürzel",
+    "newLine": "Neue Zeile",
+    "examples": {
+      "bold": "Fett",
+      "italic": "Kursiv",
+      "underline": "Unterstrichen",
+      "strike": "Durchgestrichen",
+      "code": "Inline-Code"
+    }
   }
 }

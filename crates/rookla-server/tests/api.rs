@@ -617,3 +617,44 @@ async fn direct_messages(db: PgPool) {
         .await;
     assert_eq!(list.len(), 1);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn names_lose_bidi_overrides(db: PgPool) {
+    let srv = spawn(db).await;
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(json!({
+                "username": "mallory",
+                "password": "hunter2hunter2",
+                "display_name": "Admin\u{202E}txt.exe"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user"]["display_name"], "Admintxt.exe");
+    let token = body["access_token"].as_str().unwrap().to_owned();
+
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &token,
+            Some(json!({"name": "\u{2067}Guild\u{2069}"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(guild.guild.name, "Guild");
+    // Only bidi controls is no name at all.
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            "/guilds",
+            Some(&token),
+            Some(json!({"name": "\u{202E}\u{202C}"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

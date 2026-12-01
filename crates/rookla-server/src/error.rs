@@ -112,8 +112,21 @@ impl From<anyhow::Error> for ApiError {
 }
 
 /// Trims `value` and checks that it is non-empty and at most `max` chars.
+/// Unicode bidi embedding, override and isolate controls. They can make
+/// text read differently than it is (e.g. `exe.txt` shown as `txt.exe`),
+/// so names and other short texts never keep them.
+pub fn is_bidi_override(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Removes bidi embedding/override/isolate controls.
+pub fn strip_bidi_overrides(value: &str) -> String {
+    value.chars().filter(|c| !is_bidi_override(*c)).collect()
+}
+
 pub fn validate_text(value: &str, max: usize, field: &str) -> ApiResult<String> {
-    let trimmed = value.trim();
+    let cleaned = strip_bidi_overrides(value);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed.chars().count() > max {
         return Err(ApiError::bad_request(
             "invalid_field",

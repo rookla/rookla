@@ -34,6 +34,7 @@ import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
 import { parseMarkdown, previewLinks } from "../markdown";
 import { usePreviewsEnabled } from "../store/previews";
+import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
 import { NotificationSettingsModal } from "./NotificationSettings";
@@ -266,7 +267,7 @@ export function ChatView() {
   const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | null>(null);
+  const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | "formatting" | null>(null);
   const channelMuted = useChat((s) => (channel ? channelPrefs(s, channel.key).muted : false));
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -497,6 +498,7 @@ export function ChatView() {
       )}
       {panel === "devices" && <ChannelEncryptionModal channel={channel} onClose={() => setPanel(null)} />}
       {panel === "recovery" && <RecoveryKeyModal onClose={() => setPanel(null)} />}
+      {panel === "formatting" && <FormattingHelp onClose={() => setPanel(null)} />}
       {panel === "notifications" && (
         <NotificationSettingsModal targetKey={channel.key} onClose={() => setPanel(null)} />
       )}
@@ -563,6 +565,17 @@ export function ChatView() {
             onValueChange={setDraft}
             targets={targets}
             context={context}
+            trailing={
+              <button
+                type="button"
+                className="icon-button composer-help"
+                title={t("formatting.title")}
+                aria-label={t("formatting.title")}
+                onClick={() => setPanel("formatting")}
+              >
+                Aa
+              </button>
+            }
             onKeyDown={onKey}
           />
         ) : (

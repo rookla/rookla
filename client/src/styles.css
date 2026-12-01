@@ -1893,3 +1893,202 @@ button.author:hover {
   max-height: 300px;
   max-width: 400px;
 }
+
+/* Names and message paragraphs never reorder surrounding text. */
+.author,
+.user-name,
+.channel-name,
+.guild-title,
+.mention,
+.md {
+  unicode-bidi: isolate;
+}
+
+/* ---------------------------------------------- code blocks & formatting */
+
+:root {
+  --hl-keyword: #a626a4;
+  --hl-string: #50a14f;
+  --hl-number: #986801;
+  --hl-comment: #8a8f98;
+  --hl-title: #4078f2;
+  --hl-type: #c18401;
+  --hl-attr: #e45649;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hl-keyword: #c678dd;
+    --hl-string: #98c379;
+    --hl-number: #d19a66;
+    --hl-comment: #7f848e;
+    --hl-title: #61afef;
+    --hl-type: #e5c07b;
+    --hl-attr: #e06c75;
+  }
+}
+
+.md-codeblock {
+  position: relative;
+  margin-top: 4px;
+  max-width: 100%;
+}
+
+.md-codeblock .md-pre {
+  margin: 0;
+}
+
+.md-codeblock-bar {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.7rem;
+}
+
+.md-codeblock-lang {
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
+.md-codeblock-copy {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.7rem;
+  opacity: 0;
+}
+
+.md-codeblock:hover .md-codeblock-copy,
+.md-codeblock-copy:focus-visible {
+  opacity: 1;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag {
+  color: var(--hl-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+  color: var(--hl-string);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--hl-number);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-name {
+  color: var(--hl-title);
+}
+
+.hljs-type,
+.hljs-built_in,
+.hljs-class .hljs-title {
+  color: var(--hl-type);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-deletion,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--hl-attr);
+}
+
+.hljs-meta {
+  color: var(--muted);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 700;
+}
+
+.composer-input .composer-help {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 2px 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.composer .composer-input textarea {
+  padding-right: 44px;
+}
+
+.formatting-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.formatting-table th,
+.formatting-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.formatting-table th {
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+}
+
+.formatting-source {
+  white-space: pre-wrap;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.formatting-shortcuts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 16px;
+}
+
+.formatting-shortcuts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { isDesktopApp, openExternal } from "../external";
 import type { Block, Inline } from "../markdown";
 import { usePreviewImage, useLinkPreview } from "../store/previews";
+import { CodeBlock } from "./CodeBlock";
 import { confirmDialog } from "./dialogs";
 
 /** Renders a mention node (user, role, @everyone, @here). */
@@ -91,14 +92,14 @@ function renderBlocks(blocks: Block[], mention: MentionRenderer): ReactNode[] {
     switch (b.t) {
       case "p":
         return (
-          <div key={i} className="md-p">
+          <div key={i} className="md-p" dir="auto">
             {renderInline(b.c, mention)}
           </div>
         );
       case "h": {
         const Tag = (["h3", "h4", "h5"] as const)[b.level - 1]!;
         return (
-          <Tag key={i} className={`md-h md-h${b.level}`}>
+          <Tag key={i} className={`md-h md-h${b.level}`} dir="auto">
             {renderInline(b.c, mention)}
           </Tag>
         );
@@ -110,13 +111,13 @@ function renderBlocks(blocks: Block[], mention: MentionRenderer): ReactNode[] {
           </blockquote>
         );
       case "code":
-        return (
-          <pre key={i} className="md-pre" data-lang={b.lang ?? undefined}>
-            <code>{b.v}</code>
-          </pre>
-        );
+        return <CodeBlock key={i} code={b.v} lang={b.lang} />;
       case "list": {
-        const items = b.items.map((item, k) => <li key={k}>{renderInline(item, mention)}</li>);
+        const items = b.items.map((item, k) => (
+          <li key={k} dir="auto">
+            {renderInline(item, mention)}
+          </li>
+        ));
         return b.ordered ? (
           <ol key={i} className="md-list" start={b.start}>
             {items}

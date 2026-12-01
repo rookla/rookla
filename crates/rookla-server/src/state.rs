@@ -66,7 +66,12 @@ impl AppState {
         User {
             id: Snowflake(row.id as u64),
             handle,
-            display_name: row.display_name,
+            // Names stored before bidi controls were removed on input.
+            display_name: if row.display_name.chars().any(crate::error::is_bidi_override) {
+                crate::error::strip_bidi_overrides(&row.display_name)
+            } else {
+                row.display_name
+            },
         }
     }
 }
