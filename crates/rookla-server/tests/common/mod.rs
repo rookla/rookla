@@ -26,7 +26,7 @@ pub struct TestServer {
     pub signing_key: SigningKey,
     /// The server's state, e.g. to run background jobs on demand.
     pub state: std::sync::Arc<rookla_server::state::AppState>,
-    http: reqwest::Client,
+    pub http: reqwest::Client,
 }
 
 pub async fn spawn(db: PgPool) -> TestServer {
@@ -63,6 +63,10 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
             ..FederationConfig::default()
         },
         voice: None,
+        previews: rookla_server::previews::PreviewConfig {
+            enabled: true,
+            allow_private: true,
+        },
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();

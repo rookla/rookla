@@ -32,6 +32,9 @@ import { alertDialog, confirmDialog } from "./dialogs";
 import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
 import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
+import { parseMarkdown, previewLinks } from "../markdown";
+import { usePreviewsEnabled } from "../store/previews";
+import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
 import { NotificationSettingsModal } from "./NotificationSettings";
 import { dmTitle } from "./Sidebar";
@@ -97,6 +100,9 @@ function MessageItem({
   const [draft, setDraft] = useState("");
   const own = me?.handle === message.author.handle;
   const hidden = useIsBlocked(message.author.handle) && !reveal;
+  const blocks = useMemo(() => parseMarkdown(display.body ?? ""), [display.body]);
+  const previewUrls = useMemo(() => previewLinks(blocks), [blocks]);
+  const previewsOn = usePreviewsEnabled(encrypted || !!channel.encrypted);
   const mentioned = encrypted
     ? encryptedMentionsMe(display.body ?? "", myId, myRoles, context.roles)
     : mentionsMe(message, myId, myRoles, false) || !!message.mention_here;
@@ -214,14 +220,9 @@ function MessageItem({
           </div>
         ) : (
           <div className="content">
-            <MessageText
-              body={display.body ?? ""}
-              message={message}
-              context={context}
-              myId={myId}
-              myRoles={myRoles}
-            />
-            {display.edited && <span className="muted small"> {t("chat.edited")}</span>}
+            <MessageText blocks={blocks} message={message} context={context} myId={myId} myRoles={myRoles} />
+            {display.edited && <span className="muted small edited-mark">{t("chat.edited")}</span>}
+            {previewsOn && <LinkPreviews urls={previewUrls} />}
           </div>
         )}
       </div>

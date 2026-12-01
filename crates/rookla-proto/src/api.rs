@@ -200,6 +200,30 @@ pub struct UpdateNotificationSettingRequest {
     pub muted: bool,
 }
 
+/// Metadata of a web page, fetched by the user's home server so the user's
+/// address is never revealed to the site (`GET /link-preview?url=`).
+/// Images are loaded through `GET /link-preview/image?url=` for the same
+/// reason. All text is plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPreview {
+    /// The requested URL (without fragment).
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
+    /// Absolute image URL, to be loaded through the image proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkPreviewQuery {
+    pub url: String,
+}
+
 /// The user's read position in one channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadState {

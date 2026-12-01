@@ -2,15 +2,16 @@ import { useRef, useState, type KeyboardEvent, type TextareaHTMLAttributes } fro
 import { useTranslation } from "react-i18next";
 
 import type { Message } from "../api/types";
+import type { Block } from "../markdown";
 import {
   activeMention,
   matchCandidates,
-  splitMentions,
   typedTarget,
   type MentionContext,
   type MentionTarget,
 } from "../mentions";
 import { Avatar } from "./common";
+import { Markdown, type MentionRenderer } from "./Markdown";
 
 type TextareaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange">;
 
@@ -149,56 +150,52 @@ export function MentionTextarea({
 }
 
 /**
- * Message text with mentions shown as names. `@everyone`/`@here` are only
- * highlighted if they took effect (`message` flags; encrypted messages
- * have none).
+ * Message text as markdown, with mentions shown as names. `@everyone` and
+ * `@here` are only highlighted if they took effect (`message` flags;
+ * encrypted messages have none).
  */
 export function MessageText({
-  body,
+  blocks,
   message,
   context,
   myId,
   myRoles,
 }: {
-  body: string;
+  blocks: Block[];
   message: Message;
   context: MentionContext;
   myId: string | undefined;
   myRoles: string[] | undefined;
 }) {
   const { t } = useTranslation();
-  return (
-    <>
-      {splitMentions(body).map((part, i) => {
-        if (typeof part === "string") return part;
-        if ("user" in part) {
-          const user = context.users.find((u) => u.id === part.user);
-          return (
-            <span key={i} className={`mention ${part.user === myId ? "me" : ""}`} title={user?.handle}>
-              @{user?.display_name ?? t("chat.unknownUser")}
-            </span>
-          );
-        }
-        if ("role" in part) {
-          const role = context.roles.find((r) => r.id === part.role);
-          if (!role) return `<@&${part.role}>`;
-          const mine = !!myRoles?.includes(role.id) && !!message.mention_roles?.includes(role.id);
-          return (
-            <span key={i} className={`mention ${mine ? "me" : ""}`}>
-              @{role.name}
-            </span>
-          );
-        }
-        const word = "everyone" in part ? "@everyone" : "@here";
-        const active = "everyone" in part ? message.mention_everyone : message.mention_here;
-        return active ? (
-          <span key={i} className="mention me">
-            {word}
-          </span>
-        ) : (
-          word
-        );
-      })}
-    </>
-  );
+  const mention: MentionRenderer = (node, key) => {
+    if (node.t === "user") {
+      const user = context.users.find((u) => u.id === node.id);
+      return (
+        <span key={key} className={`mention ${node.id === myId ? "me" : ""}`} title={user?.handle}>
+          @{user?.display_name ?? t("chat.unknownUser")}
+        </span>
+      );
+    }
+    if (node.t === "role") {
+      const role = context.roles.find((r) => r.id === node.id);
+      if (!role) return `<@&${node.id}>`;
+      const mine = !!myRoles?.includes(role.id) && !!message.mention_roles?.includes(role.id);
+      return (
+        <span key={key} className={`mention ${mine ? "me" : ""}`}>
+          @{role.name}
+        </span>
+      );
+    }
+    const word = `@${node.t}`;
+    const active = node.t === "everyone" ? message.mention_everyone : message.mention_here;
+    return active ? (
+      <span key={key} className="mention me">
+        {word}
+      </span>
+    ) : (
+      word
+    );
+  };
+  return <Markdown blocks={blocks} mention={mention} />;
 }

@@ -206,6 +206,28 @@ channel deleted → removed; SPEAK/VIDEO/mute → publish rights updated),
 disconnects suspended users, and reconciles with LiveKit every 5 minutes.
 Server mutes are guild-wide and survive reconnects and rejoining.
 
+### Link previews – *implemented*
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/link-preview?url=` | `{url, title?, description?, site_name?, image?}`; 404 `no_preview` |
+| GET | `/link-preview/image?url=` | the image of a cached preview (PNG, JPEG, GIF or WebP) |
+
+Clients never contact linked sites: the user's **home server** fetches the
+page (only for its own users, rate limited, `ROOKLA_LINK_PREVIEWS=off`
+disables it) and proxies the preview image, so sites never see users'
+addresses. Every hop (up to 3 redirects) is resolved and checked against
+private and loopback addresses and pinned (no DNS rebinding); pages are
+read up to 512 KiB, images up to 5 MiB and must match an allowed format by
+their magic bytes (never SVG). The image endpoint only serves images that
+appeared in a cached preview. Results are cached for 24 h (failures 1 h).
+Clients only request previews for bare links (not `<url>`, masked links or
+spoilers), at most 3 per message, and by default not in end-to-end
+encrypted conversations (the home server would learn the links).
+
+Messages are written in a markdown subset (see `client/src/markdown.ts`);
+clients render it without interpreting HTML and only link http(s) URLs.
+
 ### Account – *implemented*
 
 | Method | Path | Notes |

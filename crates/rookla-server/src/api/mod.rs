@@ -42,6 +42,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/password", post(account::change_password))
         .route("/users/@me/reports", get(reports::mine))
         .route("/users/@me/guilds", get(users::my_guilds))
+        .route("/link-preview", get(crate::previews::preview))
+        .route("/link-preview/image", get(crate::previews::image))
         .route(
             "/users/@me/notification-settings/{target_id}",
             put(notification_settings::update),

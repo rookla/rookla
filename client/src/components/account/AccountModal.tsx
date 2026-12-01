@@ -11,6 +11,7 @@ import {
   setNotificationsEnabled,
   useNotifications,
 } from "../../store/notifications";
+import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
 import { Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
@@ -58,6 +59,33 @@ function Notifications() {
   );
 }
 
+function LinkPreviewSettings() {
+  const { t } = useTranslation();
+  const { enabled, encrypted } = usePreviewPrefs();
+  return (
+    <div className="stack">
+      <h3 className="section-title">{t("previews.title")}</h3>
+      <label className="check-row">
+        <input type="checkbox" checked={enabled} onChange={(e) => setPreviewPrefs({ enabled: e.target.checked })} />
+        <span>{t("previews.enable")}</span>
+      </label>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={enabled && encrypted}
+          disabled={!enabled}
+          onChange={(e) => setPreviewPrefs({ encrypted: e.target.checked })}
+        />
+        <span>
+          {t("previews.encrypted")}
+          <span className="muted small"> — {t("previews.encryptedHint")}</span>
+        </span>
+      </label>
+      <p className="muted small">{t("previews.hint")}</p>
+    </div>
+  );
+}
+
 function Privacy() {
   const { t } = useTranslation();
   const privacy = useChat((s) => s.privacy);
@@ -100,6 +128,7 @@ function Privacy() {
         </ul>
       )}
       <p className="muted small">{t("privacy.blockNote")}</p>
+      <LinkPreviewSettings />
       {error && <p className="error">{error}</p>}
     </div>
   );

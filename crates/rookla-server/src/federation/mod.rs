@@ -6,7 +6,7 @@
 //! Servers talk to each other only through signed S2S requests.
 
 mod discovery;
-mod http;
+pub(crate) mod http;
 pub mod outbox;
 mod policy;
 pub mod s2s;

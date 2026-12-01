@@ -72,8 +72,9 @@ Server configuration uses environment variables:
 | `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `ROOKLA_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `ROOKLA_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS` |
+| `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS`, `PREVIEWS` |
 | `ROOKLA_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
+| `ROOKLA_LINK_PREVIEWS` | `on` | `off` stops fetching link previews for local users |
 | `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |

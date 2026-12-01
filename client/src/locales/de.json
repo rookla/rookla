@@ -587,5 +587,18 @@
     "muteHint": "Keine Ungelesen-Markierung und keine Benachrichtigungen. Erwähnungen werden weiter gezählt.",
     "muted": "Stummgeschaltet",
     "syncHint": "Diese Einstellungen gelten auf allen deinen Geräten."
+  },
+  "markdown": {
+    "spoiler": "Spoiler, zum Anzeigen klicken",
+    "leaveTitle": "Externen Link öffnen?",
+    "leaveMessage": "Dieser Link führt zu:\n{{url}}\n\nFahre nur fort, wenn du dieser Seite vertraust.",
+    "open": "Link öffnen"
+  },
+  "previews": {
+    "title": "Link-Vorschauen",
+    "enable": "Vorschauen von Links anzeigen",
+    "encrypted": "Auch in verschlüsselten Unterhaltungen",
+    "encryptedHint": "dein Heimserver sieht dann, welche Links dort geteilt werden",
+    "hint": "Vorschauen lädt dein Heimserver, verlinkte Seiten sehen deine IP-Adresse also nie. Einstellung pro Browser bzw. Gerät."
   }
 }

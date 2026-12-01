@@ -9,7 +9,8 @@ import { create } from "zustand";
 import type { Id, Message } from "../api/types";
 import type { Payload } from "../e2ee/payload";
 import i18n from "../i18n";
-import { encryptedMentionsMe, mentionsMe, splitMentions, type MentionContext } from "../mentions";
+import { parseMarkdown, toPlainText } from "../markdown";
+import { encryptedMentionsMe, mentionsMe, type MentionContext } from "../mentions";
 import {
   channelPrefs,
   guildOfChannel,
@@ -100,14 +101,13 @@ function contextOf(key: Key): MentionContext {
 }
 
 function displayText(content: string, ctx: MentionContext): string {
-  const text = splitMentions(content)
-    .map((p) => {
-      if (typeof p === "string") return p;
-      if ("user" in p) return `@${ctx.users.find((u) => u.id === p.user)?.display_name ?? i18n.t("chat.unknownUser")}`;
-      if ("role" in p) return `@${ctx.roles.find((r) => r.id === p.role)?.name ?? "?"}`;
-      return "everyone" in p ? "@everyone" : "@here";
-    })
-    .join("");
+  const text = toPlainText(parseMarkdown(content), (n) => {
+    if (n.t === "user") return `@${ctx.users.find((u) => u.id === n.id)?.display_name ?? i18n.t("chat.unknownUser")}`;
+    if (n.t === "role") return `@${ctx.roles.find((r) => r.id === n.id)?.name ?? "?"}`;
+    return "";
+  })
+    .replace(/\s+/g, " ")
+    .trim();
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 }
 

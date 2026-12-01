@@ -587,5 +587,18 @@
     "muteHint": "No unread markers and no notifications. Mention counts stay visible.",
     "muted": "Muted",
     "syncHint": "These settings apply to all your devices."
+  },
+  "markdown": {
+    "spoiler": "Spoiler, click to show",
+    "leaveTitle": "Open external link?",
+    "leaveMessage": "This link leads to:\n{{url}}\n\nOnly continue if you trust this site.",
+    "open": "Open link"
+  },
+  "previews": {
+    "title": "Link previews",
+    "enable": "Show previews of links",
+    "encrypted": "Also in encrypted conversations",
+    "encryptedHint": "your home server then sees which links are shared there",
+    "hint": "Previews are fetched by your home server, so linked sites never see your IP address. Set per browser or device."
   }
 }

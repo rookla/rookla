@@ -7,6 +7,7 @@ import type {
   ErrorBody,
   GuildDetail,
   Invite,
+  LinkPreview,
   Member,
   Message,
   NotificationLevel,
@@ -226,6 +227,22 @@ export class ApiClient {
     }
   }
 
+  /** Authenticated GET of binary data (e.g. proxied images). */
+  async requestBlob(path: string): Promise<Blob> {
+    const get = async (token: string) =>
+      fetch(`${this.apiBaseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: "omit",
+      });
+    let res = await get(await this.getAccessToken());
+    if (res.status === 401) {
+      this.accessToken = null;
+      res = await get(await this.getAccessToken());
+    }
+    if (!res.ok) throw new ApiError(res.status, "request_failed", res.statusText);
+    return res.blob();
+  }
+
   // ------------------------------------------------------------ auth
 
   async register(username: string, password: string, displayName?: string): Promise<User> {
@@ -337,6 +354,11 @@ export class ApiClient {
     this.request<Message>("PATCH", `/channels/${channelId}/messages/${messageId}`, { content });
   deleteMessage = (channelId: string, messageId: string) =>
     this.request<void>("DELETE", `/channels/${channelId}/messages/${messageId}`);
+  /** Metadata of a web page, fetched by this (home) server. */
+  linkPreview = (url: string) =>
+    this.request<LinkPreview>("GET", `/link-preview?url=${encodeURIComponent(url)}`);
+  /** A preview image, proxied by this (home) server. */
+  linkPreviewImage = (url: string) => this.requestBlob(`/link-preview/image?url=${encodeURIComponent(url)}`);
   /** Sets my notification setting for a guild or channel on this server. */
   setNotificationSetting = (targetId: string, level: NotificationLevel | null, muted: boolean) =>
     this.request<NotificationSetting>("PUT", `/users/@me/notification-settings/${targetId}`, { level, muted });

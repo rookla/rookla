@@ -1,12 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal permissions for the main window: core plus notifications. The app exposes no custom commands.",
+  "description": "Minimal permissions for the main window: core, notifications and opening http(s) links in the system browser. The app exposes no custom commands.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
-    "notification:allow-notify"
+    "notification:allow-notify",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+    }
   ]
 }

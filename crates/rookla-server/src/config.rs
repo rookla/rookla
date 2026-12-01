@@ -35,6 +35,8 @@ pub struct Config {
     pub federation: crate::federation::FederationConfig,
     /// LiveKit deployment for voice channels; `None` disables voice.
     pub voice: Option<crate::voice::VoiceConfig>,
+    /// Link previews fetched by this server for its users.
+    pub previews: crate::previews::PreviewConfig,
 }
 
 impl Config {
@@ -58,6 +60,8 @@ impl Config {
     /// | `ROOKLA_LIVEKIT_URL` | none: voice disabled (`wss://` URL clients connect to) |
     /// | `ROOKLA_LIVEKIT_API_URL` | `ROOKLA_LIVEKIT_URL` with `http(s)://` |
     /// | `ROOKLA_LIVEKIT_API_KEY`, `ROOKLA_LIVEKIT_API_SECRET` | required with a URL |
+    /// | `ROOKLA_LINK_PREVIEWS` | `on` or `off` |
+    /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080");
         validate_server_name(&server_name)
@@ -125,6 +129,7 @@ impl Config {
             limits,
             federation: crate::federation::FederationConfig::from_env()?,
             voice: voice_from_env()?,
+            previews: crate::previews::PreviewConfig::from_env()?,
         })
     }
 }
@@ -155,6 +160,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.gateway = rule("GATEWAY", limits.gateway)?;
     limits.voice = rule("VOICE", limits.voice)?;
     limits.keys = rule("KEYS", limits.keys)?;
+    limits.previews = rule("PREVIEWS", limits.previews)?;
     if let Ok(v) = std::env::var("ROOKLA_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()

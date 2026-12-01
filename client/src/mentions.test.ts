@@ -6,7 +6,6 @@ import {
   matchCandidates,
   mentionsMe,
   mentionsUser,
-  splitMentions,
   toWire,
   typedName,
   type MentionTarget,
@@ -21,18 +20,7 @@ const modsUser = { id: "5", handle: "@m:a.example", display_name: "Mods" };
 const ctx = { users: [ann, annLee, bob1, bob2], roles: [mods] };
 
 describe("mentions", () => {
-  it("splits wire text", () => {
-    expect(splitMentions("hi <@1>, <@&22> @everyone!")).toEqual([
-      "hi ",
-      { user: "1" },
-      ", ",
-      { role: "22" },
-      " ",
-      { everyone: true },
-      "!",
-    ]);
-    expect(splitMentions("<@x> mail@here.org @heretic")).toEqual(["<@x> mail@here.org @heretic"]);
-    expect(splitMentions("@here")).toEqual([{ here: true }]);
+  it("finds direct mentions", () => {
     expect(mentionsUser("hey <@12>", "12")).toBe(true);
     expect(mentionsUser("hey <@123>", "12")).toBe(false);
   });

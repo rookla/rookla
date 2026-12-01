@@ -7,25 +7,6 @@ import type { Id, Message, Role, User } from "./api/types";
 
 const NOT_WORD = "(?![\\p{L}\\p{N}_])";
 const NO_WORD_BEFORE = "(?<![\\p{L}\\p{N}_])";
-const WIRE = new RegExp(`<@(&?)(\\d+)>|${NO_WORD_BEFORE}@(everyone|here)${NOT_WORD}`, "gu");
-
-export type MentionPart = string | { user: Id } | { role: Id } | { everyone: true } | { here: true };
-
-/** Splits message text into plain text and mentions. */
-export function splitMentions(content: string): MentionPart[] {
-  const parts: MentionPart[] = [];
-  let last = 0;
-  for (const m of content.matchAll(WIRE)) {
-    if (m.index > last) parts.push(content.slice(last, m.index));
-    if (m[3] === "everyone") parts.push({ everyone: true });
-    else if (m[3] === "here") parts.push({ here: true });
-    else if (m[1]) parts.push({ role: m[2]! });
-    else parts.push({ user: m[2]! });
-    last = m.index + m[0].length;
-  }
-  if (last < content.length) parts.push(content.slice(last));
-  return parts;
-}
 
 export function mentionsUser(content: string, userId: Id | undefined): boolean {
   return !!userId && content.includes(`<@${userId}>`);

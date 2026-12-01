@@ -101,6 +101,16 @@ export interface Message {
   mention_roles?: Id[];
 }
 
+/** Metadata of a web page, fetched by the home server (plain text). */
+export interface LinkPreview {
+  url: string;
+  title?: string;
+  description?: string;
+  site_name?: string;
+  /** Load only through the home server's image proxy. */
+  image?: string;
+}
+
 export type NotificationLevel = "all" | "mentions" | "nothing";
 
 /** My notification setting for a guild or channel (incl. DMs). */
