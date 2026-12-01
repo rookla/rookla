@@ -748,7 +748,7 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
 }
 
 /** Encrypts and sends a text message or an edit. */
-export function sendEncrypted(channel: ChannelEntryLike, payload: Payload): Promise<Message> {
+export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attachments: Id[] = []): Promise<Message> {
   return enqueue(channel.key, async () => {
     const c = ctx;
     if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
@@ -767,6 +767,7 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload): Prom
           c.me.device_id,
           crypto.randomUUID(),
           payload.type === "edit",
+          attachments,
         );
         const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload };
         setDecrypted(channel.key, channel.server, message.id, value);

@@ -165,7 +165,7 @@ export function notifyMessage(server: string, message: Message): void {
   const myId = chat.meByServer[server]?.id;
   const myRoles = guildOfChannel(chat, key)?.my_roles;
   if (prefs.level === "mentions" && !mentionsMe(message, myId, myRoles, true)) return;
-  show(server, message, displayText(message.content, contextOf(key)));
+  show(server, message, displayText(message.content, contextOf(key)) || i18n.t("notifications.attachment"));
 }
 
 // ------------------------------------------------- encrypted channels
@@ -243,7 +243,7 @@ function onDecrypted(channel: { key: Key; server: string }, message: Message, pa
   const prefs = channelPrefs(chat, key);
   if (prefs.muted || prefs.level === "nothing") return;
   if (prefs.level === "mentions" && !mentioned) return;
-  show(channel.server, message, displayText(payload.body, ctx));
+  show(channel.server, message, displayText(payload.body, ctx) || i18n.t("notifications.attachment"));
 }
 
 setDecryptListener(onDecrypted);

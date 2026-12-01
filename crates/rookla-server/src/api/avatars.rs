@@ -1,0 +1,255 @@
+//! Avatars.
+//!
+//! Users upload their avatar to their home server (PNG, JPEG, GIF or WebP,
+//! detected from the bytes). Avatars are public profile data, served under
+//! `GET /avatars/{username}/{hash}` with a long cache lifetime (a new image
+//! gets a new hash). Home servers announce the hash in federation tokens, so
+//! other servers show it for remote users.
+//!
+//! Clients load every avatar from their *own* home server: avatars of
+//! users of other servers through `GET /avatar-proxy?handle=&hash=`, which
+//! fetches and caches them, so other servers never see who looks at them.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rookla_proto::api::User;
+use rookla_proto::UserId;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use super::account::require_local;
+use super::load_user;
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::state::{db_id, AppState};
+
+const HASH_LEN: usize = 16;
+
+pub fn valid_hash(hash: &str) -> bool {
+    hash.len() == HASH_LEN
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn key(user_id: i64, hash: &str) -> String {
+    format!("avatars/{user_id}/{hash}")
+}
+
+fn cache_key(handle: &str, hash: &str) -> String {
+    let digest = Sha256::digest(format!("{handle}|{hash}").as_bytes());
+    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("avatarcache/{hex}")
+}
+
+fn no_avatar() -> ApiError {
+    ApiError::not_found("avatar")
+}
+
+/// `PUT /users/@me/avatar` (body: the image)
+pub async fn upload(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    body: Body,
+) -> ApiResult<Json<User>> {
+    require_local(&state, me).await?;
+    state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    let max = state.config.uploads.avatar_max_bytes;
+    let data = axum::body::to_bytes(body, max as usize)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file_too_large",
+                format!("avatars may be at most {} KB", max / 1024),
+            )
+        })?;
+    if crate::previews::sniff_image(&data).is_none() {
+        return Err(ApiError::bad_request(
+            "invalid_image",
+            "avatars must be PNG, JPEG, GIF or WebP images",
+        ));
+    }
+    let digest = Sha256::digest(&data);
+    let hash: String = digest
+        .iter()
+        .take(HASH_LEN / 2)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let old: Option<String> = sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1")
+        .bind(db_id(me))
+        .fetch_one(&state.db)
+        .await?;
+    state
+        .storage
+        .put(&key(db_id(me), &hash), data, "application/octet-stream")
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "storing avatar failed");
+            ApiError::internal()
+        })?;
+    sqlx::query("UPDATE users SET avatar_hash = $2 WHERE id = $1")
+        .bind(db_id(me))
+        .bind(&hash)
+        .execute(&state.db)
+        .await?;
+    if let Some(old) = old.filter(|o| *o != hash) {
+        let _ = state.storage.delete(&key(db_id(me), &old)).await;
+    }
+    Ok(Json(load_user(&state, me).await?))
+}
+
+/// `DELETE /users/@me/avatar`
+pub async fn remove(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<User>> {
+    require_local(&state, me).await?;
+    let old: Option<String> = sqlx::query_scalar(
+        "UPDATE users u SET avatar_hash = NULL FROM users o
+         WHERE u.id = $1 AND o.id = u.id RETURNING o.avatar_hash",
+    )
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    if let Some(old) = old {
+        let _ = state.storage.delete(&key(db_id(me), &old)).await;
+    }
+    Ok(Json(load_user(&state, me).await?))
+}
+
+fn image_response(bytes: Vec<u8>) -> ApiResult<Response> {
+    let kind = crate::previews::sniff_image(&bytes).ok_or_else(no_avatar)?;
+    let mut response = Body::from(bytes).into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    // Other servers' proxies and browsers on any origin may load it.
+    h.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+    Ok(response)
+}
+
+async fn local_avatar(state: &AppState, username: &str, hash: &str) -> ApiResult<Vec<u8>> {
+    if !valid_hash(hash) {
+        return Err(no_avatar());
+    }
+    let id: i64 = sqlx::query_scalar(
+        "SELECT id FROM users WHERE lower(username) = lower($1) AND home_server IS NULL
+           AND avatar_hash = $2",
+    )
+    .bind(username)
+    .bind(hash)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(no_avatar)?;
+    state
+        .storage
+        .get_bytes(
+            &key(id, hash),
+            state.config.uploads.avatar_max_bytes as usize,
+        )
+        .await
+        .map_err(|_| no_avatar())
+}
+
+/// `GET /avatars/{username}/{hash}` (public): an avatar of a local user.
+pub async fn get(
+    State(state): State<Arc<AppState>>,
+    Path((username, hash)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    image_response(local_avatar(&state, &username, &hash).await?)
+}
+
+#[derive(Deserialize)]
+pub struct ProxyQuery {
+    pub handle: String,
+    pub hash: String,
+}
+
+/// `GET /avatar-proxy?handle=&hash=`: any user's avatar, for local users;
+/// avatars of other servers are fetched and cached here.
+pub async fn proxy(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<ProxyQuery>,
+) -> ApiResult<Response> {
+    require_local(&state, me).await?;
+    let handle: UserId = query.handle.parse().map_err(|_| no_avatar())?;
+    if !valid_hash(&query.hash) {
+        return Err(no_avatar());
+    }
+    let server = handle.server_name();
+    if server == state.config.server_name {
+        return image_response(local_avatar(&state, handle.localpart(), &query.hash).await?);
+    }
+    let max = state.config.uploads.avatar_max_bytes as usize;
+    let cached = cache_key(&handle.to_string(), &query.hash);
+    if let Ok(bytes) = state.storage.get_bytes(&cached, max).await {
+        return image_response(bytes);
+    }
+    state.rate_limit(&format!("avatarproxy:{me}"), state.config.limits.previews)?;
+    state.config.federation.check(server)?;
+    let doc = state
+        .federation
+        .discovery
+        .get(&state.config.federation, server)
+        .await?;
+    let url = format!(
+        "{}/avatars/{}/{}",
+        doc.api_base_url.trim_end_matches('/'),
+        handle.localpart(),
+        query.hash
+    );
+    let (status, bytes) = crate::federation::http::send_limited(
+        state.config.federation.insecure_http,
+        reqwest::Method::GET,
+        &url,
+        HeaderMap::new(),
+        None,
+        max,
+    )
+    .await
+    .map_err(|_| no_avatar())?;
+    if !status.is_success() || crate::previews::sniff_image(&bytes).is_none() {
+        return Err(no_avatar());
+    }
+    let _ = state
+        .storage
+        .put(&cached, bytes.clone().into(), "application/octet-stream")
+        .await;
+    image_response(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_and_keys() {
+        assert!(valid_hash("0123456789abcdef"));
+        assert!(!valid_hash("0123456789ABCDEF"));
+        assert!(!valid_hash("../../etc/passwd"));
+        assert!(!valid_hash("abc"));
+        let k = cache_key("@a:b.example", "0123456789abcdef");
+        assert!(k.starts_with("avatarcache/") && k.len() == "avatarcache/".len() + 32);
+    }
+}

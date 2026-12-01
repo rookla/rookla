@@ -107,7 +107,7 @@ export function VoiceChannelList({
                     key={v.user.id}
                     className={myChannel === c.key && speaking.has(v.user.id) ? "speaking" : ""}
                   >
-                    <Avatar name={v.user.display_name} size={20} />
+                    <Avatar name={v.user.display_name} user={v.user} size={20} />
                     <span className="voice-member-name">{v.user.display_name}</span>
                     {v.server_muted && (
                       <span className="voice-flag" title={t("voice.serverMuted")}>
@@ -358,7 +358,7 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
             <ul className="voice-lobby-list">
               {present.map((v) => (
                 <li key={v.user.id}>
-                  <Avatar name={v.user.display_name} size={48} />
+                  <Avatar name={v.user.display_name} user={v.user} size={48} />
                   <span>{v.user.display_name}</span>
                 </li>
               ))}

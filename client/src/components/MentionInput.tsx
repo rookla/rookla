@@ -120,7 +120,7 @@ export function MentionTextarea({
               >
                 {s.kind === "user" ? (
                   <>
-                    <Avatar name={s.user.display_name} size={20} />
+                    <Avatar name={s.user.display_name} user={s.user} size={20} />
                     <span>{s.user.display_name}</span>
                     <span className="muted small">{s.user.handle}</span>
                   </>

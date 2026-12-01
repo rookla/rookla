@@ -3,6 +3,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { ApiError } from "../api/client";
+import type { User } from "../api/types";
+import { useAvatarUrl } from "../store/files";
 
 /** Translates an API error code, falling back to a generic message. */
 export function errorText(t: TFunction, err: unknown): string {
@@ -90,7 +92,22 @@ export function initials(name: string): string {
   );
 }
 
-export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
+export function Avatar({
+  name,
+  size = 36,
+  user,
+}: {
+  name: string;
+  size?: number;
+  /** Shows the user's avatar image if they have one. */
+  user?: Pick<User, "handle" | "avatar">;
+}) {
+  const url = useAvatarUrl(user);
+  if (url) {
+    return (
+      <img className="avatar avatar-image" src={url} alt="" aria-hidden="true" width={size} height={size} style={{ width: size, height: size }} />
+    );
+  }
   // Stable hue per name so avatars are distinguishable without images.
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0;

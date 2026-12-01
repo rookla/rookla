@@ -206,6 +206,40 @@ channel deleted → removed; SPEAK/VIDEO/mute → publish rights updated),
 disconnects suspended users, and reconciles with LiveKit every 5 minutes.
 Server mutes are guild-wide and survive reconnects and rejoining.
 
+### Attachments and avatars – *implemented*
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/attachments/limits` | `{max_bytes, max_age_secs, avatar_max_bytes}` |
+| POST | `/channels/{id}/attachments?filename=&expires_in=&encrypted=` | body = the file; SEND_MESSAGES + ATTACH_FILES (bit 16) |
+| GET | `/attachments/{id}` | the file; can read the message (or uploader before sending) |
+| PUT / DELETE | `/users/@me/avatar` | body = PNG/JPEG/GIF/WebP, local users |
+| GET | `/avatars/{username}/{hash}` | public, immutable |
+| GET | `/avatar-proxy?handle=&hash=` | any user's avatar via the own home server |
+
+Uploads return an `Attachment {id, filename, size, content_type,
+encrypted, expires_at, expired}`; sending `attachments: [ids]` with a
+message (also allowed with empty `content`; encrypted messages send them in
+`encrypted.attachments`) attaches them, at most 10. Unsent uploads are
+deleted after an hour. Images are recognised by their bytes; everything
+else is served as `application/octet-stream` download with `nosniff` and a
+sandboxing CSP. `expires_in` (seconds) is capped by the operator's
+`ROOKLA_ATTACHMENT_MAX_AGE`, which also applies when none is given;
+expired files are deleted and reported as `expired` (410
+`attachment_expired` on download).
+
+In encrypted channels clients encrypt each file with a fresh AES-256-GCM
+key, upload the ciphertext (`encrypted=true`, name `file`) and put
+`files: [{id, name, type, size, key, iv}]` into the MLS payload.
+
+`User.avatar` is the hash of the current avatar. Home servers announce it
+in federation tokens (`avatar` claim). Clients load avatars only from their
+own home server: its users via `/avatars/...`, everyone else via
+`/avatar-proxy`, which fetches from the user's home server and caches.
+
+Storage is the local disk (`ROOKLA_STORAGE_PATH`) or an S3-compatible
+bucket (`ROOKLA_STORAGE=s3`).
+
 ### Link previews – *implemented*
 
 | Method | Path | Notes |

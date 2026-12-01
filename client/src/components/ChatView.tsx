@@ -34,6 +34,11 @@ import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
 import { parseMarkdown, previewLinks } from "../markdown";
 import { usePreviewsEnabled } from "../store/previews";
+import { uploadAttachment } from "../api/files";
+import { encryptFile } from "../e2ee/files";
+import type { FileRef } from "../e2ee/payload";
+import { formatSize, useUploadLimits } from "../store/files";
+import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
@@ -42,6 +47,8 @@ import { dmTitle } from "./Sidebar";
 import { toggleBlock, UserCard } from "./UserCard";
 
 const PAGE_SIZE = 50;
+/** Files per message (server limit). */
+const FILES_PER_MESSAGE = 10;
 
 /** A DM or guild channel by store key. */
 function findChannelByKey(key: string): ChannelEntry | undefined {
@@ -180,7 +187,7 @@ function MessageItem({
       }`}
     >
       <div className="message-gutter">
-        {!grouped && <Avatar name={message.author.display_name} />}
+        {!grouped && <Avatar name={message.author.display_name} user={message.author} />}
       </div>
       <div className="message-body">
         {!grouped && (
@@ -224,6 +231,7 @@ function MessageItem({
             <MessageText blocks={blocks} message={message} context={context} myId={myId} myRoles={myRoles} />
             {display.edited && <span className="muted small edited-mark">{t("chat.edited")}</span>}
             {previewsOn && <LinkPreviews urls={previewUrls} />}
+            <MessageAttachments api={api} message={message} files={display.files} />
           </div>
         )}
       </div>
@@ -268,6 +276,12 @@ export function ChatView() {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | "formatting" | null>(null);
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  const [sending, setSending] = useState(false);
+  const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const limits = useUploadLimits(api);
   const channelMuted = useChat((s) => (channel ? channelPrefs(s, channel.key).muted : false));
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -276,6 +290,7 @@ export function ChatView() {
   const isDm = channel?.kind === "dm";
   const canSend = isDm || (perms !== null && hasPermission(perms, Permission.SEND_MESSAGES));
   const canModerate = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_MESSAGES);
+  const canAttach = isDm || (perms !== null && hasPermission(perms, Permission.ATTACH_FILES));
   const canManageChannel = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_CHANNELS);
   const title = channel ? (isDm ? dmTitle(channel, me) : (channel.name ?? "")) : "";
   // The other participant of a DM (DMs have exactly two).
@@ -376,21 +391,76 @@ export function ChatView() {
     if (el.scrollTop < 80 && history?.hasMore) void loadOlder();
   }
 
+  function addFiles(list: FileList | File[]) {
+    const files = [...list];
+    if (!files.length) return;
+    setSendError(null);
+    if (!canAttach) return setSendError(t("files.noPermission"));
+    const max = limits?.max_bytes;
+    const tooBig = files.find((f) => max !== undefined && f.size > max);
+    if (tooBig) {
+      return setSendError(t("files.tooLarge", { name: tooBig.name, size: formatSize(max!) }));
+    }
+    setPending((p) => {
+      const next = [...p, ...files.map((file) => ({ key: crypto.randomUUID(), file, progress: null }))];
+      if (next.length > FILES_PER_MESSAGE) setSendError(t("files.tooMany", { count: FILES_PER_MESSAGE }));
+      return next.slice(0, FILES_PER_MESSAGE);
+    });
+  }
+
   async function send() {
     const typed = draft.trim();
-    if (!channel || !typed) return;
+    if (!channel || (!typed && !pending.length) || sending) return;
     const content = toWire(typed, context);
-    setDraft("");
+    const files = pending;
     setSendError(null);
+    setSending(true);
     stickToBottom.current = true;
+    const progress = (key: string, value: number) =>
+      setPending((p) => p.map((f) => (f.key === key ? { ...f, progress: value } : f)));
     try {
+      // Upload first; the message refers to the uploaded files.
+      const ids: string[] = [];
+      const refs: FileRef[] = [];
+      for (const f of files) {
+        progress(f.key, 0);
+        if (channel.encrypted) {
+          const enc = await encryptFile(await f.file.arrayBuffer());
+          const uploaded = await uploadAttachment(api, channel.id, enc.ciphertext, {
+            // The real name stays inside the encrypted message.
+            filename: "file",
+            encrypted: true,
+            expiresIn: expiresIn ?? undefined,
+            onProgress: (v) => progress(f.key, v),
+          });
+          ids.push(uploaded.id);
+          refs.push({ id: uploaded.id, name: f.file.name, type: f.file.type, size: f.file.size, key: enc.key, iv: enc.iv });
+        } else {
+          const uploaded = await uploadAttachment(api, channel.id, f.file, {
+            filename: f.file.name,
+            encrypted: false,
+            contentType: f.file.type,
+            expiresIn: expiresIn ?? undefined,
+            onProgress: (v) => progress(f.key, v),
+          });
+          ids.push(uploaded.id);
+        }
+      }
       const sent = channel.encrypted
-        ? await sendEncrypted(channel, { v: 1, type: "text", body: content })
-        : await api.sendMessage(channel.id, content, crypto.randomUUID());
+        ? await sendEncrypted(
+            channel,
+            refs.length ? { v: 1, type: "text", body: content, files: refs } : { v: 1, type: "text", body: content },
+            ids,
+          )
+        : await api.sendMessage(channel.id, content, crypto.randomUUID(), ids);
       useChat.getState().upsertMessage(sent, channel.server);
+      setDraft("");
+      setPending([]);
     } catch (err) {
-      setDraft(typed);
+      setPending((p) => p.map((f) => ({ ...f, progress: null })));
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
+    } finally {
+      setSending(false);
     }
   }
 
@@ -445,7 +515,23 @@ export function ChatView() {
             ? t("e2ee.settingUp")
             : null;
   return (
-    <main className="chat">
+    <main
+      className={`chat ${dragging ? "dragging" : ""}`}
+      onDragOver={(e) => {
+        if (!canSend || composerBlocked || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        addFiles(e.dataTransfer.files);
+      }}
+    >
       <header className="chat-header">
         <span className="hash" aria-hidden="true">
           {isDm ? "@" : "#"}
@@ -554,6 +640,12 @@ export function ChatView() {
           </p>
         )}
         {sendError && <p className="error small">{sendError}</p>}
+        {pending.length > 0 && (
+          <div className="composer-files">
+            <PendingFiles files={pending} disabled={sending} onRemove={(key) => setPending((p) => p.filter((f) => f.key !== key))} />
+            <ExpirySelect value={expiresIn} onChange={setExpiresIn} maxAge={limits?.max_age_secs ?? null} />
+          </div>
+        )}
         {composerBlocked ? (
           <p className="muted">{composerBlocked}</p>
         ) : canSend ? (
@@ -565,16 +657,49 @@ export function ChatView() {
             onValueChange={setDraft}
             targets={targets}
             context={context}
+            disabled={sending}
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault();
+                addFiles(e.clipboardData.files);
+              }
+            }}
             trailing={
-              <button
-                type="button"
-                className="icon-button composer-help"
-                title={t("formatting.title")}
-                aria-label={t("formatting.title")}
-                onClick={() => setPanel("formatting")}
-              >
-                Aa
-              </button>
+              <>
+                {canAttach && (
+                  <>
+                    <button
+                      type="button"
+                      className="icon-button composer-attach"
+                      title={t("files.attach")}
+                      aria-label={t("files.attach")}
+                      disabled={sending}
+                      onClick={() => fileInput.current?.click()}
+                    >
+                      📎
+                    </button>
+                    <input
+                      ref={fileInput}
+                      type="file"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        if (e.target.files) addFiles(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="icon-button composer-help"
+                  title={t("formatting.title")}
+                  aria-label={t("formatting.title")}
+                  onClick={() => setPanel("formatting")}
+                >
+                  Aa
+                </button>
+              </>
             }
             onKeyDown={onKey}
           />

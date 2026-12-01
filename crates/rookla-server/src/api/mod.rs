@@ -2,7 +2,9 @@
 
 pub mod account;
 pub mod admin;
+pub mod attachments;
 pub(crate) mod auth;
+pub mod avatars;
 mod channels;
 pub mod e2ee;
 mod guilds;
@@ -137,6 +139,18 @@ pub fn router() -> Router<Arc<AppState>> {
             get(messages::history).post(messages::send),
         )
         .route("/channels/{channel_id}/ack", post(read_states::ack))
+        .route(
+            "/channels/{channel_id}/attachments",
+            post(attachments::upload),
+        )
+        .route("/attachments/limits", get(attachments::upload_limits))
+        .route(
+            "/users/@me/avatar",
+            put(avatars::upload).delete(avatars::remove),
+        )
+        .route("/avatars/{username}/{hash}", get(avatars::get))
+        .route("/avatar-proxy", get(avatars::proxy))
+        .route("/attachments/{attachment_id}", get(attachments::download))
         .route(
             "/channels/{channel_id}/messages/{message_id}",
             patch(messages::edit).delete(messages::delete),
@@ -301,7 +315,7 @@ pub async fn channel_access(
 
 // ----------------------------------------------------------------- loaders
 
-pub const USER_COLUMNS: &str = "id, username, home_server, display_name";
+pub const USER_COLUMNS: &str = "id, username, home_server, display_name, avatar_hash";
 
 pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla_proto::api::User> {
     let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
@@ -317,7 +331,7 @@ pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla
 pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channel> {
     let recipients = if row.kind == KIND_DM {
         let users: Vec<UserRow> = sqlx::query_as(
-            "SELECT u.id, u.username, u.home_server, u.display_name
+            "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash
              FROM dm_participants p JOIN users u ON u.id = p.user_id
              WHERE p.channel_id = $1 ORDER BY u.id",
         )
@@ -470,7 +484,7 @@ pub async fn load_guild_detail(
 
 /// Member query; append a WHERE clause on `m.guild_id` / `m.user_id`.
 pub const MEMBER_SELECT: &str =
-    "SELECT u.id, u.username, u.home_server, u.display_name, m.joined_at,
+    "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash, m.joined_at,
             COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}') AS roles
      FROM members m
      JOIN users u ON u.id = m.user_id
@@ -484,6 +498,7 @@ pub struct MemberRow {
     pub username: String,
     pub home_server: Option<String>,
     pub display_name: String,
+    pub avatar_hash: Option<String>,
     pub joined_at: time::OffsetDateTime,
     pub roles: Vec<i64>,
 }
@@ -496,6 +511,7 @@ impl AppState {
                 username: row.username,
                 home_server: row.home_server,
                 display_name: row.display_name,
+                avatar_hash: row.avatar_hash,
             }),
             roles: row.roles.into_iter().map(sf).collect(),
             joined_at: row.joined_at,

@@ -65,16 +65,23 @@ Server configuration uses environment variables:
 | `ROOKLA_SERVER_NAME` | `localhost:8080`       | Name used in user ids            |
 | `ROOKLA_BIND`        | `127.0.0.1:8080`       | Listen address                   |
 | `ROOKLA_PUBLIC_URL`  | `http://<server_name>` | Public base URL                  |
-| `ROOKLA_DATA_DIR`    | `./data`               | Signing key and other data       |
+| `ROOKLA_DATA_DIR`    | `./data`               | Signing key, uploads (local storage) and other data |
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
 | `ROOKLA_WORKER_ID`   | `0`                    | Id worker, unique per process    |
 | `ROOKLA_REGISTRATION`| `open`                 | `open` or `closed`               |
 | `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `ROOKLA_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `ROOKLA_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
-| `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS`, `PREVIEWS` |
+| `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS`, `PREVIEWS`, `UPLOADS` |
 | `ROOKLA_MAX_GATEWAY_CONNECTIONS` | `10`       | Concurrent gateway connections per user |
 | `ROOKLA_LINK_PREVIEWS` | `on` | `off` stops fetching link previews for local users |
+| `ROOKLA_STORAGE` | `local` | Where attachments and avatars live: `local` or `s3` |
+| `ROOKLA_STORAGE_PATH` | `<data dir>/uploads` | Directory for `local` storage |
+| `ROOKLA_S3_BUCKET`, `ROOKLA_S3_ACCESS_KEY_ID`, `ROOKLA_S3_SECRET_ACCESS_KEY` | – | Required for `s3` |
+| `ROOKLA_S3_REGION` / `ROOKLA_S3_ENDPOINT` | `us-east-1` / AWS | Region and endpoint (e.g. `http://minio:9000` for MinIO) |
+| `ROOKLA_S3_PATH_STYLE` | `on` | `off` uses virtual-hosted buckets (`bucket.endpoint`) |
+| `ROOKLA_UPLOAD_MAX_MB` | `25` | Largest attachment |
+| `ROOKLA_ATTACHMENT_MAX_AGE` | none | Files are deleted after this long at the latest, e.g. `1d`, `12h`; senders can choose shorter |
 | `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |

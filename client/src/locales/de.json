@@ -172,7 +172,13 @@
     "dm_not_allowed": "Diese Person nimmt keine Direktnachrichten von dir an.",
     "dm_blocked": "Hier können keine Nachrichten gesendet werden, solange einer von euch den anderen blockiert.",
     "invalid_handle": "Das ist kein gültiger Benutzer-Handle.",
-    "too_many_blocks": "Deine Blockierliste ist voll."
+    "too_many_blocks": "Deine Blockierliste ist voll.",
+    "file_too_large": "Die Datei ist zu groß.",
+    "attachment_expired": "Diese Datei ist abgelaufen.",
+    "invalid_image": "Bitte wähle ein PNG-, JPEG-, GIF- oder WebP-Bild.",
+    "empty_file": "Die Datei ist leer.",
+    "invalid_attachment": "Eine Datei konnte nicht gesendet werden. Bitte versuche es erneut.",
+    "too_many_attachments": "Zu viele Dateien in einer Nachricht."
   },
   "settings": {
     "tabs": {
@@ -284,6 +290,10 @@
     "MENTION_EVERYONE": {
       "name": "Alle erwähnen",
       "description": "@everyone und @here verwenden und Rollen erwähnen, die nicht erwähnbar sind."
+    },
+    "ATTACH_FILES": {
+      "name": "Dateien anhängen",
+      "description": "Dateien und Bilder in Kanälen hochladen."
     }
   },
   "moderation": {
@@ -385,7 +395,10 @@
     "mismatch": "Die neuen Passwörter stimmen nicht überein.",
     "passwordHint": "Wenn du das Passwort änderst, wirst du auf allen anderen Geräten abgemeldet.",
     "passwordChanged": "Passwort geändert. Andere Geräte wurden abgemeldet.",
-    "changePassword": "Passwort ändern"
+    "changePassword": "Passwort ändern",
+    "avatarChange": "Avatar ändern",
+    "avatarRemove": "Entfernen",
+    "avatarHint": "PNG, JPEG, GIF oder WebP, bis 2 MB. Für alle sichtbar, die deine Nachrichten sehen."
   },
   "admin": {
     "open": "Server-Admin",
@@ -586,7 +599,8 @@
     "mute": "Stummschalten",
     "muteHint": "Keine Ungelesen-Markierung und keine Benachrichtigungen. Erwähnungen werden weiter gezählt.",
     "muted": "Stummgeschaltet",
-    "syncHint": "Diese Einstellungen gelten auf allen deinen Geräten."
+    "syncHint": "Diese Einstellungen gelten auf allen deinen Geräten.",
+    "attachment": "Hat eine Datei gesendet"
   },
   "markdown": {
     "spoiler": "Spoiler, zum Anzeigen klicken",
@@ -617,5 +631,25 @@
       "strike": "Durchgestrichen",
       "code": "Inline-Code"
     }
+  },
+  "files": {
+    "attach": "Dateien anhängen",
+    "pending": "Zu sendende Dateien",
+    "uploading": "Wird hochgeladen",
+    "remove": "{{name}} entfernen",
+    "download": "Herunterladen",
+    "view": "{{name}} anzeigen",
+    "expired": "Diese Datei ist abgelaufen.",
+    "availableUntil": "verfügbar bis {{date}}",
+    "availableFor": "Verfügbar für",
+    "forever": "bis zum Löschen",
+    "hours_one": "{{count}} Stunde",
+    "hours_other": "{{count}} Stunden",
+    "days_one": "{{count}} Tag",
+    "days_other": "{{count}} Tage",
+    "tooLarge": "{{name}} ist zu groß (max. {{size}}).",
+    "tooMany": "Höchstens {{count}} Dateien pro Nachricht.",
+    "noPermission": "Du darfst hier keine Dateien anhängen.",
+    "drop": "Dateien hier ablegen, um sie anzuhängen"
   }
 }

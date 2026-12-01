@@ -37,6 +37,69 @@ pub struct Config {
     pub voice: Option<crate::voice::VoiceConfig>,
     /// Link previews fetched by this server for its users.
     pub previews: crate::previews::PreviewConfig,
+    /// Where attachments and avatars are stored.
+    pub storage: crate::storage::StorageConfig,
+    /// Size and lifetime limits for uploads.
+    pub uploads: UploadConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadConfig {
+    /// Largest attachment (`ROOKLA_UPLOAD_MAX_MB`, default 25).
+    pub max_bytes: u64,
+    /// Largest avatar (2 MiB).
+    pub avatar_max_bytes: u64,
+    /// Attachments are deleted after this long at the latest
+    /// (`ROOKLA_ATTACHMENT_MAX_AGE`, e.g. `1d`; default: kept until deleted).
+    pub max_age: Option<std::time::Duration>,
+}
+
+impl Default for UploadConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: 25 * 1024 * 1024,
+            avatar_max_bytes: 2 * 1024 * 1024,
+            max_age: None,
+        }
+    }
+}
+
+/// Parses durations like `90s`, `30m`, `12h`, `7d` (or plain seconds).
+pub fn parse_duration(s: &str) -> Result<std::time::Duration> {
+    let s = s.trim();
+    let (number, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
+        Some(i) => (&s[..i], &s[i..]),
+        None => (s, "s"),
+    };
+    let n: u64 = number.parse().context("expected a number")?;
+    let secs = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        "d" => n * 86_400,
+        other => anyhow::bail!("unknown unit {other:?} (use s, m, h or d)"),
+    };
+    anyhow::ensure!(secs > 0, "duration must be positive");
+    Ok(std::time::Duration::from_secs(secs))
+}
+
+fn uploads_from_env() -> Result<UploadConfig> {
+    let mut config = UploadConfig::default();
+    if let Ok(v) = std::env::var("ROOKLA_UPLOAD_MAX_MB") {
+        let mb: u64 = v
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (1..=4096).contains(n))
+            .context("ROOKLA_UPLOAD_MAX_MB must be 1-4096")?;
+        config.max_bytes = mb * 1024 * 1024;
+    }
+    if let Ok(v) = std::env::var("ROOKLA_ATTACHMENT_MAX_AGE") {
+        if !v.trim().is_empty() && v.trim() != "off" {
+            config.max_age = Some(parse_duration(&v).context("invalid ROOKLA_ATTACHMENT_MAX_AGE")?);
+        }
+    }
+    Ok(config)
 }
 
 impl Config {
@@ -61,6 +124,11 @@ impl Config {
     /// | `ROOKLA_LIVEKIT_API_URL` | `ROOKLA_LIVEKIT_URL` with `http(s)://` |
     /// | `ROOKLA_LIVEKIT_API_KEY`, `ROOKLA_LIVEKIT_API_SECRET` | required with a URL |
     /// | `ROOKLA_LINK_PREVIEWS` | `on` or `off` |
+    /// | `ROOKLA_STORAGE` | `local` (default) or `s3` |
+    /// | `ROOKLA_STORAGE_PATH` | `<data_dir>/uploads` |
+    /// | `ROOKLA_S3_BUCKET`, `ROOKLA_S3_REGION`, `ROOKLA_S3_ENDPOINT`, `ROOKLA_S3_ACCESS_KEY_ID`, `ROOKLA_S3_SECRET_ACCESS_KEY`, `ROOKLA_S3_PATH_STYLE` | for `s3` |
+    /// | `ROOKLA_UPLOAD_MAX_MB` | `25` |
+    /// | `ROOKLA_ATTACHMENT_MAX_AGE` | none (e.g. `1d`) |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080");
@@ -115,6 +183,7 @@ impl Config {
         };
 
         let limits = limits_from_env()?;
+        let storage = crate::storage::StorageConfig::from_env(&data_dir)?;
 
         Ok(Self {
             server_name,
@@ -130,6 +199,8 @@ impl Config {
             federation: crate::federation::FederationConfig::from_env()?,
             voice: voice_from_env()?,
             previews: crate::previews::PreviewConfig::from_env()?,
+            storage,
+            uploads: uploads_from_env()?,
         })
     }
 }
@@ -161,6 +232,7 @@ fn limits_from_env() -> Result<RateLimits> {
     limits.voice = rule("VOICE", limits.voice)?;
     limits.keys = rule("KEYS", limits.keys)?;
     limits.previews = rule("PREVIEWS", limits.previews)?;
+    limits.uploads = rule("UPLOADS", limits.uploads)?;
     if let Ok(v) = std::env::var("ROOKLA_MAX_GATEWAY_CONNECTIONS") {
         limits.gateway_connections = v
             .parse()

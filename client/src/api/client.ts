@@ -348,8 +348,8 @@ export class ApiClient {
     if (before) q.set("before", before);
     return this.request<Message[]>("GET", `/channels/${channelId}/messages?${q}`);
   };
-  sendMessage = (channelId: string, content: string, nonce?: string) =>
-    this.request<Message>("POST", `/channels/${channelId}/messages`, { content, nonce });
+  sendMessage = (channelId: string, content: string, nonce?: string, attachments: string[] = []) =>
+    this.request<Message>("POST", `/channels/${channelId}/messages`, { content, nonce, attachments });
   editMessage = (channelId: string, messageId: string, content: string) =>
     this.request<Message>("PATCH", `/channels/${channelId}/messages/${messageId}`, { content });
   deleteMessage = (channelId: string, messageId: string) =>

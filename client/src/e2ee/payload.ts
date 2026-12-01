@@ -3,9 +3,23 @@
 
 import type { DeviceRef, Id, Message } from "../api/types";
 
+/**
+ * A file sent in an encrypted channel: the server stores the ciphertext
+ * under `id`; name, type and key only travel inside the encrypted message.
+ */
+export interface FileRef {
+  id: Id;
+  name: string;
+  type: string;
+  size: number;
+  /** AES-256-GCM key and IV (base64url). */
+  key: string;
+  iv: string;
+}
+
 /** What travels inside an MLS application message. */
 export type Payload =
-  | { v: 1; type: "text"; body: string }
+  | { v: 1; type: "text"; body: string; files?: FileRef[] }
   /** Replaces the body of an earlier message by the same user. */
   | { v: 1; type: "edit"; target: Id; body: string };
 
@@ -13,6 +27,39 @@ const BODY_MAX = 4000;
 
 export function encodePayload(payload: Payload): string {
   return JSON.stringify(payload);
+}
+
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const FILES_MAX = 10;
+
+/** Validates file references; null if invalid, [] if absent. */
+function decodeFiles(value: unknown): FileRef[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > FILES_MAX) return null;
+  const out: FileRef[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return null;
+    const f = item as Record<string, unknown>;
+    const ok =
+      typeof f.id === "string" &&
+      /^\d{1,20}$/.test(f.id) &&
+      typeof f.name === "string" &&
+      f.name.length <= 200 &&
+      typeof f.type === "string" &&
+      f.type.length <= 100 &&
+      typeof f.size === "number" &&
+      Number.isSafeInteger(f.size) &&
+      f.size >= 0 &&
+      typeof f.key === "string" &&
+      f.key.length === 43 &&
+      B64URL.test(f.key) &&
+      typeof f.iv === "string" &&
+      f.iv.length === 16 &&
+      B64URL.test(f.iv);
+    if (!ok) return null;
+    out.push({ id: f.id as string, name: f.name as string, type: f.type as string, size: f.size as number, key: f.key as string, iv: f.iv as string });
+  }
+  return out;
 }
 
 export function decodePayload(text: string): Payload | null {
@@ -25,7 +72,11 @@ export function decodePayload(text: string): Payload | null {
   if (typeof value !== "object" || value === null) return null;
   const p = value as Record<string, unknown>;
   if (p.v !== 1 || typeof p.body !== "string" || p.body.length > BODY_MAX) return null;
-  if (p.type === "text") return { v: 1, type: "text", body: p.body };
+  if (p.type === "text") {
+    const files = decodeFiles(p.files);
+    if (files === null) return null;
+    return files.length ? { v: 1, type: "text", body: p.body, files } : { v: 1, type: "text", body: p.body };
+  }
   if (p.type === "edit" && typeof p.target === "string" && /^\d+$/.test(p.target)) {
     return { v: 1, type: "edit", target: p.target, body: p.body };
   }
@@ -46,6 +97,8 @@ export interface DisplayMessage {
   message: Message;
   /** Text to show; `null` while undecryptable. */
   body: string | null;
+  /** Files of an encrypted message (keys inside). */
+  files?: FileRef[];
   edited: boolean;
   /** Why `body` is missing: `pending` (not decrypted yet) or an error code. */
   problem?: string;
@@ -98,7 +151,7 @@ export function resolveMessages(
       continue;
     }
     index.set(message.id, out.length);
-    out.push({ message, body: payload.body, edited: false });
+    out.push({ message, body: payload.body, edited: false, files: payload.files });
   }
   return out;
 }

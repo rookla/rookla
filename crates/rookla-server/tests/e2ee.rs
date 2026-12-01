@@ -388,6 +388,39 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
             .await
             .unwrap();
     assert_eq!(unread_edits, 1);
+
+    // Attachments in encrypted channels must be uploaded as ciphertext.
+    let upload = |encrypted: bool| {
+        srv.http
+            .post(srv.url(&format!(
+                "/api/v0/channels/{}/attachments?filename=x&encrypted={encrypted}",
+                dm.id
+            )))
+            .bearer_auth(&alice.token)
+            .body("ciphertext")
+            .send()
+    };
+    assert_eq!(
+        upload(false).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let res = upload(true).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let file: rookla_proto::api::Attachment = res.json().await.unwrap();
+    assert!(file.encrypted);
+    assert_eq!(file.content_type, "application/octet-stream");
+    let out = alice1.mls.encrypt(&group, b"{\"file\":1}").unwrap();
+    let with_file: Message = srv
+        .ok(
+            Method::POST,
+            &messages,
+            &alice.token,
+            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "attachments": [file.id]}})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(with_file.attachments.len(), 1);
+    assert!(with_file.attachments[0].encrypted);
     let (s, _) = srv
         .call(
             Method::PATCH,

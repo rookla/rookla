@@ -65,7 +65,20 @@ function TextChannelButton({
   );
 }
 
-function DmButton({ channelKey, title, active, onSelect }: { channelKey: Key; title: string; active: boolean; onSelect: () => void }) {
+function DmButton({
+  channelKey,
+  title,
+  peer,
+  active,
+  onSelect,
+}: {
+  channelKey: Key;
+  title: string;
+  /** The other participant, for the avatar. */
+  peer?: User;
+  active: boolean;
+  onSelect: () => void;
+}) {
   const { t } = useTranslation();
   const { unread, mentions, muted } = useChannelUnread(channelKey);
   return (
@@ -75,7 +88,7 @@ function DmButton({ channelKey, title, active, onSelect }: { channelKey: Key; ti
       aria-label={unread ? `${title} (${t("unread.unread")})` : undefined}
       onClick={onSelect}
     >
-      <Avatar name={title} size={24} />
+      <Avatar name={title} user={peer} size={24} />
       <span className="channel-name">{title}</span>
       {muted && <MutedIcon />}
       <MentionBadge count={mentions} />
@@ -287,6 +300,7 @@ function DirectMessages() {
                 <DmButton
                   channelKey={c.key}
                   title={title}
+                  peer={c.recipients?.find((u) => u.handle !== me?.handle)}
                   active={c.key === selected}
                   onSelect={() => select("@me", c.key)}
                 />
@@ -330,7 +344,7 @@ export function Sidebar() {
       <footer className="user-panel">
         {me && (
           <div className="user-info">
-            <Avatar name={me.display_name} size={32} />
+            <Avatar name={me.display_name} user={me} size={32} />
             <div>
               <div className="user-name">{me.display_name}</div>
               <div className="user-handle" title={me.handle}>

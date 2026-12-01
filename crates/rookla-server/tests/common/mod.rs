@@ -67,6 +67,10 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
             enabled: true,
             allow_private: true,
         },
+        storage: rookla_server::storage::StorageConfig::Local {
+            dir: std::env::temp_dir().join(format!("rookla-test-uploads-{}", addr.port())),
+        },
+        uploads: rookla_server::config::UploadConfig::default(),
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();

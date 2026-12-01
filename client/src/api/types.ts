@@ -6,6 +6,8 @@ export interface User {
   id: Id;
   handle: string;
   display_name: string;
+  /** Avatar hash; load through the home server. */
+  avatar?: string;
 }
 
 export interface Guild {
@@ -99,6 +101,29 @@ export interface Message {
   mention_here?: boolean;
   /** Roles whose members were mentioned. */
   mention_roles?: Id[];
+  /** Files sent with the message. */
+  attachments?: Attachment[];
+}
+
+/** A file uploaded to a channel and sent with a message. */
+export interface Attachment {
+  id: Id;
+  filename: string;
+  size: number;
+  /** Detected for images; application/octet-stream for encrypted files. */
+  content_type: string;
+  /** Encrypted by the sender; key and real name are in the message. */
+  encrypted?: boolean;
+  expires_at?: string;
+  /** Expired and deleted. */
+  expired?: boolean;
+}
+
+export interface UploadLimits {
+  max_bytes: number;
+  /** Longest availability; null = unlimited. */
+  max_age_secs: number | null;
+  avatar_max_bytes: number;
 }
 
 /** Metadata of a web page, fetched by the home server (plain text). */
@@ -312,6 +337,7 @@ export const Permission = {
   MUTE_MEMBERS: 1n << 13n,
   MOVE_MEMBERS: 1n << 14n,
   MENTION_EVERYONE: 1n << 15n,
+  ATTACH_FILES: 1n << 16n,
   ADMINISTRATOR: 1n << 31n,
 } as const;
 
@@ -325,7 +351,8 @@ export const CHANNEL_SCOPED: bigint =
   Permission.CONNECT |
   Permission.SPEAK |
   Permission.VIDEO |
-  Permission.MENTION_EVERYONE;
+  Permission.MENTION_EVERYONE |
+  Permission.ATTACH_FILES;
 
 export type PermissionName = keyof typeof Permission;
 

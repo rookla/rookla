@@ -83,6 +83,8 @@ pub struct RateLimits {
     pub keys: Rule,
     /// Per user for link previews (pages and images).
     pub previews: Rule,
+    /// Per user for uploading attachments and avatars.
+    pub uploads: Rule,
     /// Concurrent gateway connections per user.
     pub gateway_connections: u32,
 }
@@ -102,6 +104,7 @@ impl Default for RateLimits {
             voice: Rule::new(20, 60),
             keys: Rule::new(120, 60),
             previews: Rule::new(60, 60),
+            uploads: Rule::new(30, 60),
             gateway_connections: 10,
         }
     }

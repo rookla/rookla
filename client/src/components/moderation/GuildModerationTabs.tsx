@@ -80,7 +80,7 @@ export function BansTab({ guild }: { guild: GuildEntry }) {
       <ul className="member-admin">
         {bans.map((b) => (
           <li key={b.user.id}>
-            <Avatar name={b.user.display_name} size={32} />
+            <Avatar name={b.user.display_name} user={b.user} size={32} />
             <div className="member-admin-body">
               <div className="user-name">
                 {b.user.display_name} <span className="muted small">{b.user.handle}</span>

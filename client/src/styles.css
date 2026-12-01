@@ -2092,3 +2092,165 @@ kbd {
   font-size: 0.75rem;
   white-space: nowrap;
 }
+
+/* --------------------------------------------------------- attachments */
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  white-space: normal;
+}
+
+.attachment-image {
+  margin: 0;
+  max-width: 100%;
+}
+
+.attachment-image-button {
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: zoom-in;
+}
+
+.attachment-image img {
+  display: block;
+  max-width: min(400px, 100%);
+  max-height: 320px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.attachment-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 200px;
+  height: 120px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.attachment-full {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+}
+
+.attachment-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, 100%);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.attachment-file.expired {
+  opacity: 0.7;
+}
+
+.attachment-icon {
+  font-size: 1.4rem;
+  flex-shrink: 0;
+}
+
+.attachment-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+.composer-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.pending-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pending-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.pending-file .attachment-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.upload-progress {
+  width: 90px;
+}
+
+.expiry-select {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.expiry-select select {
+  width: auto;
+}
+
+.composer-input .composer-attach {
+  position: absolute;
+  right: 40px;
+  bottom: 6px;
+  padding: 2px 6px;
+}
+
+.composer .composer-input textarea {
+  padding-right: 80px;
+}
+
+.chat.dragging {
+  outline: 3px dashed var(--accent);
+  outline-offset: -8px;
+}
+
+.avatar-image {
+  display: inline-block;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.avatar-editor {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.actions.start {
+  justify-content: flex-start;
+}

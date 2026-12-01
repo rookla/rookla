@@ -16,6 +16,7 @@ pub mod previews;
 pub mod ratelimit;
 pub mod routes;
 pub mod state;
+pub mod storage;
 pub mod voice;
 
 use std::sync::Arc;
@@ -54,6 +55,7 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .load_suspended(suspended.into_iter().map(state::sf));
     voice::spawn_background(state.clone());
     federation::outbox::spawn_background(state.clone());
+    api::attachments::spawn_background(state.clone());
     Ok(state)
 }
 
@@ -61,6 +63,7 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
 pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<AppState>> {
     let tokens = TokenService::new(key.signing_key(), &config.server_name)?;
     let voice = config.voice.clone().map(voice::Voice::new);
+    let config_storage = config.storage.clone();
     Ok(Arc::new(AppState {
         ids: IdGenerator::new(config.worker_id),
         config,
@@ -72,5 +75,6 @@ pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<App
         limiter: Box::new(ratelimit::MemoryLimiter::default()),
         federation: federation::Federation::new(),
         voice,
+        storage: storage::Storage::new(&config_storage)?,
     }))
 }

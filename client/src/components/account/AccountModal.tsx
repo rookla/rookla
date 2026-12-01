@@ -1,11 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { changePassword, myReports, updateMe, type Report } from "../../api/moderation";
 import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
-import type { DmPolicy } from "../../api/types";
+import { removeAvatar, setAvatar } from "../../api/files";
+import type { DmPolicy, User } from "../../api/types";
 import {
   refreshNotificationPermission,
   setNotificationsEnabled,
@@ -13,7 +14,7 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
-import { Modal } from "../common";
+import { Avatar, Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
@@ -141,6 +142,52 @@ function useHomeApi(): ApiClient {
   return api;
 }
 
+function AvatarEditor() {
+  const { t } = useTranslation();
+  const api = useHomeApi();
+  const me = useChat((s) => s.me);
+  const input = useRef<HTMLInputElement>(null);
+  const { error, busy, run } = useAction();
+
+  const apply = (user: User) =>
+    useChat.setState((s) => ({
+      me: user,
+      meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
+    }));
+
+  if (!me) return null;
+  return (
+    <div className="avatar-editor">
+      <Avatar name={me.display_name} user={me} size={64} />
+      <div className="stack">
+        <div className="actions start">
+          <button type="button" className="secondary" disabled={busy} onClick={() => input.current?.click()}>
+            {t("account.avatarChange")}
+          </button>
+          {me.avatar && (
+            <button type="button" className="secondary" disabled={busy} onClick={() => void run(async () => apply(await removeAvatar(api)))}>
+              {t("account.avatarRemove")}
+            </button>
+          )}
+        </div>
+        <p className="muted small">{t("account.avatarHint")}</p>
+        {error && <p className="error small">{error}</p>}
+      </div>
+      <input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void run(async () => apply(await setAvatar(api, file)));
+        }}
+      />
+    </div>
+  );
+}
+
 function Profile() {
   const { t } = useTranslation();
   const api = useHomeApi();
@@ -164,6 +211,7 @@ function Profile() {
 
   return (
     <form className="stack" onSubmit={onSubmit}>
+      <AvatarEditor />
       <p className="muted small">{me?.handle}</p>
       <label>
         {t("account.displayName")}

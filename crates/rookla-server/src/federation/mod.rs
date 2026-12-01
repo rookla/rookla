@@ -80,35 +80,43 @@ pub async fn consume_nonce(
 }
 
 /// Creates or updates the local record of a user from another server.
+/// `avatar`: `Some` replaces the stored avatar hash (from a federation
+/// token), `None` keeps it.
 pub async fn upsert_remote_user(
     state: &AppState,
     handle: &UserId,
     display_name: &str,
+    avatar: Option<Option<&str>>,
 ) -> ApiResult<Snowflake> {
     let display_name = validate_text(display_name, limits::DISPLAY_NAME_MAX, "display_name")
         .unwrap_or_else(|_| handle.localpart().to_owned());
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (id, username, home_server, display_name)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO users (id, username, home_server, display_name, avatar_hash)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT ON CONSTRAINT users_handle_unique
-         DO UPDATE SET display_name = EXCLUDED.display_name
+         DO UPDATE SET display_name = EXCLUDED.display_name,
+                       avatar_hash = CASE WHEN $6 THEN EXCLUDED.avatar_hash
+                                          ELSE users.avatar_hash END
          RETURNING id",
     )
     .bind(db_id(state.ids.next()))
     .bind(handle.localpart())
     .bind(handle.server_name())
     .bind(display_name)
+    .bind(avatar.flatten())
+    .bind(avatar.is_some())
     .fetch_one(&state.db)
     .await?;
     Ok(sf(id))
 }
 
 async fn local_user_row(state: &AppState, user_id: Snowflake) -> ApiResult<UserRow> {
-    let row: UserRow =
-        sqlx::query_as("SELECT id, username, home_server, display_name FROM users WHERE id = $1")
-            .bind(db_id(user_id))
-            .fetch_one(&state.db)
-            .await?;
+    let row: UserRow = sqlx::query_as(
+        "SELECT id, username, home_server, display_name, avatar_hash FROM users WHERE id = $1",
+    )
+    .bind(db_id(user_id))
+    .fetch_one(&state.db)
+    .await?;
     if row.home_server.is_some() {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -139,7 +147,13 @@ async fn issue_token(
     }
     state.config.federation.check(&audience)?;
     let handle = state.user_from_row(row.clone()).handle;
-    let token = tokens::issue(&state, &handle, &row.display_name, &audience)?;
+    let token = tokens::issue(
+        &state,
+        &handle,
+        &row.display_name,
+        row.avatar_hash.as_deref(),
+        &audience,
+    )?;
     Ok(Json(FederationTokenResponse {
         token,
         audience,
@@ -165,7 +179,13 @@ async fn open_session(
             "token was already used",
         ));
     }
-    let user_id = upsert_remote_user(&state, &verified.handle, &verified.display_name).await?;
+    let user_id = upsert_remote_user(
+        &state,
+        &verified.handle,
+        &verified.display_name,
+        Some(verified.avatar.as_deref()),
+    )
+    .await?;
     // Operators can suspend remote users on this server too.
     if state.guard.is_suspended(user_id) {
         return Err(crate::api::auth::account_suspended());
@@ -387,6 +407,6 @@ pub async fn prepare_remote_dm(
         },
     )
     .await?;
-    let other = upsert_remote_user(state, recipient, &response.display_name).await?;
+    let other = upsert_remote_user(state, recipient, &response.display_name, None).await?;
     Ok((other, Some(db_id(channel_id))))
 }

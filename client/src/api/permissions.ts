@@ -4,6 +4,7 @@ import { CHANNEL_SCOPED, Permission, type PermissionName } from "./types";
 export const ROLE_PERMISSIONS: PermissionName[] = [
   "VIEW_CHANNELS",
   "SEND_MESSAGES",
+  "ATTACH_FILES",
   "READ_HISTORY",
   "CREATE_INVITE",
   "MENTION_EVERYONE",

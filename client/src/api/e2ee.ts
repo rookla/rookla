@@ -88,9 +88,11 @@ export const sendEncrypted = (
   nonce: string,
   /** Tells the server this only edits an earlier message (not unread). */
   edit = false,
+  /** Encrypted attachments referenced by the message. */
+  attachments: Id[] = [],
 ) =>
   api.request<Message>("POST", `/channels/${channelId}/messages`, {
-    encrypted: { data, device_id: deviceId, edit },
+    encrypted: { data, device_id: deviceId, edit, attachments },
     nonce,
   });
 

@@ -37,6 +37,8 @@ impl Permissions {
     pub const MOVE_MEMBERS: Self = Self(1 << 14);
     /// Mention `@everyone`, `@here` and roles that aren't mentionable.
     pub const MENTION_EVERYONE: Self = Self(1 << 15);
+    /// Upload files.
+    pub const ATTACH_FILES: Self = Self(1 << 16);
     pub const ADMINISTRATOR: Self = Self(1 << 31);
 
     /// Every defined permission.
@@ -57,6 +59,7 @@ impl Permissions {
             | Self::MUTE_MEMBERS.0
             | Self::MOVE_MEMBERS.0
             | Self::MENTION_EVERYONE.0
+            | Self::ATTACH_FILES.0
             | Self::ADMINISTRATOR.0,
     );
 
@@ -68,7 +71,8 @@ impl Permissions {
             | Self::CREATE_INVITE.0
             | Self::CONNECT.0
             | Self::SPEAK.0
-            | Self::VIDEO.0,
+            | Self::VIDEO.0
+            | Self::ATTACH_FILES.0,
     );
 
     /// Permissions that channel overwrites can change.
@@ -81,7 +85,8 @@ impl Permissions {
             | Self::CONNECT.0
             | Self::SPEAK.0
             | Self::VIDEO.0
-            | Self::MENTION_EVERYONE.0,
+            | Self::MENTION_EVERYONE.0
+            | Self::ATTACH_FILES.0,
     );
 
     /// Drops bits that do not correspond to a defined permission.
@@ -160,6 +165,6 @@ mod tests {
     #[test]
     fn json_is_string() {
         let json = serde_json::to_string(&Permissions::DEFAULT_EVERYONE).unwrap();
-        assert_eq!(json, "\"7303\"");
+        assert_eq!(json, "\"72839\"");
     }
 }

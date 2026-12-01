@@ -91,6 +91,18 @@ pub async fn send(
     headers: HeaderMap,
     body: Option<Vec<u8>>,
 ) -> Result<(StatusCode, Vec<u8>), OutboundError> {
+    send_limited(insecure, method, url, headers, body, MAX_RESPONSE_BYTES).await
+}
+
+/// Like [`send`] with a custom response size limit.
+pub async fn send_limited(
+    insecure: bool,
+    method: Method,
+    url: &str,
+    headers: HeaderMap,
+    body: Option<Vec<u8>>,
+    max_response: usize,
+) -> Result<(StatusCode, Vec<u8>), OutboundError> {
     let url = Url::parse(url).map_err(|_| OutboundError::InvalidUrl)?;
     match url.scheme() {
         "https" => {}
@@ -140,7 +152,7 @@ pub async fn send(
         .map_err(|e| OutboundError::Request(e.to_string()))?;
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
+        .is_some_and(|len| len > max_response as u64)
     {
         return Err(OutboundError::TooLarge);
     }
@@ -150,7 +162,7 @@ pub async fn send(
         .await
         .map_err(|e| OutboundError::Request(e.to_string()))?
     {
-        if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+        if buf.len() + chunk.len() > max_response {
             return Err(OutboundError::TooLarge);
         }
         buf.extend_from_slice(&chunk);

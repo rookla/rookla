@@ -1,0 +1,471 @@
+mod common;
+
+use reqwest::{Method, StatusCode};
+use rookla_proto::api::{Attachment, GuildDetail, Invite, Message, TokenResponse, User};
+use rookla_proto::federation::FederationTokenResponse;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+
+use common::{second_database, spawn, spawn_with, Session, TestServer};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
+
+async fn upload_raw(
+    srv: &TestServer,
+    token: &str,
+    channel: &str,
+    query: &str,
+    body: &'static [u8],
+    content_type: &str,
+) -> reqwest::Response {
+    srv.http
+        .post(srv.url(&format!("/api/v0/channels/{channel}/attachments?{query}")))
+        .bearer_auth(token)
+        .header("content-type", content_type)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn upload(
+    srv: &TestServer,
+    token: &str,
+    channel: &str,
+    name: &str,
+    body: &'static [u8],
+) -> Attachment {
+    let res = upload_raw(
+        srv,
+        token,
+        channel,
+        &format!("filename={name}"),
+        body,
+        "text/plain",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    res.json().await.unwrap()
+}
+
+async fn download(srv: &TestServer, token: &str, id: impl std::fmt::Display) -> reqwest::Response {
+    srv.http
+        .get(srv.url(&format!("/api/v0/attachments/{id}")))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Alice owns a guild that Bob joined; returns its text channel.
+async fn setup(srv: &TestServer) -> (Session, Session, GuildDetail, String) {
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/invites", guild.guild.id),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let channel = guild.channels[0].id.to_string();
+    (alice, bob, guild, channel)
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn upload_send_and_download(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+    let mallory = srv.register("mallory").await;
+
+    let image = upload(&srv, &alice.token, &channel, "pic.png", PNG).await;
+    assert_eq!(image.content_type, "image/png", "detected from the bytes");
+    assert_eq!(image.size, PNG.len() as u64);
+    let page = upload(
+        &srv,
+        &alice.token,
+        &channel,
+        "..%2Fevil%E2%80%AE.html",
+        b"<script>alert(1)</script>",
+    )
+    .await;
+    assert_eq!(page.filename, "_evil.html");
+    // Claimed image types are not trusted.
+    let res = upload_raw(
+        &srv,
+        &alice.token,
+        &channel,
+        "filename=x.svg",
+        b"<svg/>",
+        "image/svg+xml",
+    )
+    .await;
+    let fake: Attachment = res.json().await.unwrap();
+    assert_eq!(fake.content_type, "application/octet-stream");
+
+    // Before sending, only the uploader can fetch the file.
+    assert_eq!(
+        download(&srv, &alice.token, image.id).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        download(&srv, &bob.token, image.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // A message may be only attachments.
+    let message: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content": "", "attachments": [image.id, page.id]})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(message.attachments.len(), 2);
+    let history: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{channel}/messages"),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(history[0].attachments[0].filename, "pic.png");
+
+    // Images are served as images, everything else as a download.
+    let res = download(&srv, &bob.token, image.id).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), PNG);
+    let res = download(&srv, &bob.token, page.id).await;
+    assert_eq!(res.headers()["content-type"], "application/octet-stream");
+    assert!(res.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment"));
+    assert!(res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("sandbox"));
+
+    // Outsiders can't; attachments can't be reused or taken from others.
+    assert_eq!(
+        download(&srv, &mallory.token, image.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            Some(&alice.token),
+            Some(json!({"content": "again", "attachments": [image.id]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_attachment");
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            Some(&bob.token),
+            Some(json!({"content": "mine", "attachments": [fake.id]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Plain channels refuse "encrypted" uploads; empty bodies are refused.
+    let res = upload_raw(
+        &srv,
+        &alice.token,
+        &channel,
+        "filename=x&encrypted=true",
+        b"x",
+        "text/plain",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = upload_raw(
+        &srv,
+        &alice.token,
+        &channel,
+        "filename=x",
+        b"",
+        "text/plain",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = upload_raw(
+        &srv,
+        &mallory.token,
+        &channel,
+        "filename=x",
+        b"x",
+        "text/plain",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn permission_and_size_limits(db: PgPool) {
+    let srv = spawn_with(db, |c| c.uploads.max_bytes = 16).await;
+    let (alice, bob, guild, channel) = setup(&srv).await;
+
+    let res = upload_raw(
+        &srv,
+        &bob.token,
+        &channel,
+        "filename=big",
+        b"0123456789abcdefXYZ",
+        "text/plain",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["code"], "file_too_large");
+
+    // Without ATTACH_FILES on @everyone, Bob may not upload.
+    let everyone = guild.roles.iter().find(|r| r.id == guild.guild.id).unwrap();
+    let without = everyone.permissions.0 & !rookla_proto::Permissions::ATTACH_FILES.0;
+    let _: Value = srv
+        .ok(
+            Method::PATCH,
+            &format!("/guilds/{}/roles/{}", guild.guild.id, everyone.id),
+            &alice.token,
+            Some(json!({"permissions": without.to_string()})),
+            StatusCode::OK,
+        )
+        .await;
+    let res = upload_raw(&srv, &bob.token, &channel, "filename=x", b"x", "text/plain").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn expiry_and_cleanup(db: PgPool) {
+    let srv = spawn_with(db.clone(), |c| {
+        c.uploads.max_age = Some(std::time::Duration::from_secs(86_400));
+    })
+    .await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+
+    // The operator's maximum applies by default and caps longer requests.
+    let a = upload(&srv, &alice.token, &channel, "a.txt", b"a").await;
+    let day = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    assert!(a.expires_at.unwrap() <= day);
+    let res = upload_raw(
+        &srv,
+        &alice.token,
+        &channel,
+        "filename=b.txt&expires_in=3600",
+        b"b",
+        "text/plain",
+    )
+    .await;
+    let b: Attachment = res.json().await.unwrap();
+    assert!(b.expires_at.unwrap() <= time::OffsetDateTime::now_utc() + time::Duration::hours(1));
+    let unsent = upload(&srv, &alice.token, &channel, "c.txt", b"c").await;
+    let deleted = upload(&srv, &alice.token, &channel, "d.txt", b"d").await;
+
+    let message: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content": "files", "attachments": [a.id, b.id]})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gone: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content": "to delete", "attachments": [deleted.id]})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{channel}/messages/{}", gone.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Time passes: one attachment expires, the unsent upload gets old.
+    sqlx::query("UPDATE attachments SET expires_at = now() - interval '1 second' WHERE id = $1")
+        .bind(b.id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attachments SET created_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(unsent.id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    let res = download(&srv, &bob.token, b.id).await;
+    assert_eq!(res.status(), StatusCode::GONE);
+
+    let removed = rookla_server::api::attachments::cleanup_once(&srv.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed, 3,
+        "expired, unsent and deleted-message attachments"
+    );
+    let left: Vec<(i64, bool)> = sqlx::query_as("SELECT id, deleted FROM attachments ORDER BY id")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![(a.id.0 as i64, false), (b.id.0 as i64, true)]);
+
+    let history: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{channel}/messages"),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let files = &history
+        .iter()
+        .find(|m| m.id == message.id)
+        .unwrap()
+        .attachments;
+    assert!(!files[0].expired);
+    assert!(files[1].expired);
+    assert_eq!(
+        download(&srv, &bob.token, a.id).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        download(&srv, &bob.token, b.id).await.status(),
+        StatusCode::GONE
+    );
+}
+
+async fn set_avatar(srv: &TestServer, token: &str, body: &'static [u8]) -> reqwest::Response {
+    srv.http
+        .put(srv.url("/api/v0/users/@me/avatar"))
+        .bearer_auth(token)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn avatars_local_and_federated(db: PgPool) {
+    let db_b = second_database(&db, "b").await;
+    let a = spawn(db).await;
+    let b = spawn(db_b).await;
+    let alice = a.register("alice").await;
+    let bob = b.register("bob").await;
+
+    let res = set_avatar(&a, &alice.token, b"not an image").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = set_avatar(&a, &alice.token, PNG).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let me: User = res.json().await.unwrap();
+    let hash = me.avatar.clone().unwrap();
+
+    // Public, cacheable, only for the current hash.
+    let res = a
+        .http
+        .get(a.url(&format!("/api/v0/avatars/alice/{hash}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert!(res.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("immutable"));
+    let res = a
+        .http
+        .get(a.url("/api/v0/avatars/alice/0000000000000000"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Alice's federated session at B carries her avatar.
+    let token: FederationTokenResponse = a
+        .ok(
+            Method::POST,
+            "/federation/token",
+            &alice.token,
+            Some(json!({ "audience": b.server_name })),
+            StatusCode::OK,
+        )
+        .await;
+    let (status, body) = b
+        .call(
+            Method::POST,
+            "/federation/session",
+            None,
+            Some(json!({ "token": token.token })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let session: TokenResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(session.user.avatar.as_deref(), Some(hash.as_str()));
+
+    // Bob loads it through his own server's proxy (cached afterwards).
+    let proxy = format!(
+        "/api/v0/avatar-proxy?handle={}&hash={hash}",
+        alice.handle.replace(':', "%3A").replace('@', "%40")
+    );
+    for _ in 0..2 {
+        let res = b
+            .http
+            .get(b.url(&proxy))
+            .bearer_auth(&bob.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.bytes().await.unwrap().as_ref(), PNG);
+    }
+    let res = b.http.get(b.url(&proxy)).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Removing the avatar.
+    let res = a
+        .http
+        .delete(a.url("/api/v0/users/@me/avatar"))
+        .bearer_auth(&alice.token)
+        .send()
+        .await
+        .unwrap();
+    let me: User = res.json().await.unwrap();
+    assert!(me.avatar.is_none());
+}

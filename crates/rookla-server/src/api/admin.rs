@@ -101,6 +101,7 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
             username: r.username,
             home_server: r.home_server,
             display_name: r.display_name,
+            avatar_hash: None,
         }),
         is_admin,
         suspended: r.suspended_at.is_some(),

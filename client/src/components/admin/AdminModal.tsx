@@ -64,7 +64,7 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
 
   return (
     <li>
-      <Avatar name={user.user.display_name} size={32} />
+      <Avatar name={user.user.display_name} user={user.user} size={32} />
       <div className="member-admin-body">
         <div className="user-name">
           {user.user.display_name} <span className="muted small">{user.user.handle}</span>

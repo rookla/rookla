@@ -1,0 +1,523 @@
+//! File attachments.
+//!
+//! Flow: the client uploads a file to a channel (`POST
+//! /channels/{id}/attachments`, raw body), gets an [`Attachment`] back and
+//! sends its id with a message. Unsent uploads are removed after an hour.
+//! In encrypted channels the client uploads ciphertext and puts the key into
+//! the encrypted message; the server never sees the file.
+//!
+//! Safety: files are only ever served for download (`Content-Disposition:
+//! attachment`, `application/octet-stream`), except images whose type was
+//! detected from their bytes; always with `nosniff` and a sandboxing CSP,
+//! so an uploaded HTML page can never run as part of the server's origin.
+//!
+//! Lifetime: senders may ask for an expiry and the operator can cap it
+//! (`ROOKLA_ATTACHMENT_MAX_AGE`). A background task deletes expired blobs
+//! (the row stays, marked `expired`) and blobs of deleted messages.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rookla_proto::api::{limits, Attachment, UploadLimits, UploadQuery};
+use rookla_proto::{Permissions, Snowflake};
+use time::OffsetDateTime;
+
+use super::{channel_access, ChannelAccess, KIND_DM, KIND_VOICE};
+use crate::auth::AuthUser;
+use crate::error::{strip_bidi_overrides, ApiError, ApiResult};
+use crate::state::{db_id, sf, AppState};
+
+/// Uploads that are never sent are removed after this long.
+const UNSENT_TTL_SECS: i64 = 3600;
+/// Shortest expiry a sender can ask for.
+const MIN_EXPIRY_SECS: u64 = 60;
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+const CLEANUP_BATCH: i64 = 500;
+
+pub fn key(id: i64) -> String {
+    format!("attachments/{id}")
+}
+
+#[derive(sqlx::FromRow)]
+pub struct AttachmentRow {
+    pub id: i64,
+    pub channel_id: i64,
+    pub uploader_id: i64,
+    pub message_id: Option<i64>,
+    pub linked: bool,
+    pub filename: String,
+    pub size: i64,
+    pub content_type: String,
+    pub encrypted: bool,
+    pub expires_at: Option<OffsetDateTime>,
+    pub deleted: bool,
+}
+
+const COLUMNS: &str = "id, channel_id, uploader_id, message_id, linked, filename, size, \
+                       content_type, encrypted, expires_at, deleted";
+
+impl AttachmentRow {
+    fn expired(&self) -> bool {
+        self.deleted
+            || self
+                .expires_at
+                .is_some_and(|t| t <= OffsetDateTime::now_utc())
+    }
+
+    pub fn to_attachment(&self) -> Attachment {
+        Attachment {
+            id: sf(self.id),
+            filename: self.filename.clone(),
+            size: self.size.max(0) as u64,
+            content_type: self.content_type.clone(),
+            encrypted: self.encrypted,
+            expires_at: self.expires_at,
+            expired: self.expired(),
+        }
+    }
+}
+
+/// Attachments of the given messages, by message id.
+pub async fn load_for_messages(
+    state: &AppState,
+    message_ids: &[i64],
+) -> ApiResult<HashMap<i64, Vec<Attachment>>> {
+    let mut out: HashMap<i64, Vec<Attachment>> = HashMap::new();
+    if message_ids.is_empty() {
+        return Ok(out);
+    }
+    let rows: Vec<AttachmentRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM attachments WHERE message_id = ANY($1) ORDER BY id"
+    ))
+    .bind(message_ids)
+    .fetch_all(&state.db)
+    .await?;
+    for row in rows {
+        if let Some(m) = row.message_id {
+            out.entry(m).or_default().push(row.to_attachment());
+        }
+    }
+    Ok(out)
+}
+
+fn bad(code: &'static str, message: &str) -> ApiError {
+    ApiError::bad_request(code, message.to_owned())
+}
+
+/// Checks that `ids` are unsent uploads of `me` in `channel_id` that fit
+/// the channel (encrypted or not).
+pub async fn check_sendable(
+    state: &AppState,
+    me: Snowflake,
+    channel_id: Snowflake,
+    ids: &[Snowflake],
+    encrypted_channel: bool,
+) -> ApiResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if ids.len() > limits::ATTACHMENTS_PER_MESSAGE {
+        return Err(bad("too_many_attachments", "too many attachments"));
+    }
+    let mut unique: Vec<i64> = ids.iter().copied().map(db_id).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let usable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM attachments
+         WHERE id = ANY($1) AND uploader_id = $2 AND channel_id = $3
+           AND NOT linked AND NOT deleted AND encrypted = $4
+           AND (expires_at IS NULL OR expires_at > now())",
+    )
+    .bind(&unique)
+    .bind(db_id(me))
+    .bind(db_id(channel_id))
+    .bind(encrypted_channel)
+    .fetch_one(&state.db)
+    .await?;
+    if usable != unique.len() as i64 || unique.len() != ids.len() {
+        return Err(bad(
+            "invalid_attachment",
+            "unknown or already sent attachment",
+        ));
+    }
+    Ok(())
+}
+
+/// Attaches checked uploads to a message.
+pub async fn link(state: &AppState, message_id: Snowflake, ids: &[Snowflake]) -> ApiResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = ids.iter().copied().map(db_id).collect();
+    sqlx::query(
+        "UPDATE attachments SET message_id = $1, linked = true WHERE id = ANY($2) AND NOT linked",
+    )
+    .bind(db_id(message_id))
+    .bind(&ids)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+/// Makes a client-supplied file name safe to store and to show.
+pub fn clean_filename(raw: &str) -> String {
+    let cleaned: String = strip_bidi_overrides(raw)
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '"') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.').trim();
+    let name: String = trimmed.chars().take(limits::FILENAME_MAX).collect();
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name
+    }
+}
+
+/// A declared MIME type if it looks like one, else a generic type.
+fn clean_content_type(declared: Option<&str>) -> String {
+    let t = declared
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let valid = t.len() <= 100
+        && t.split_once('/').is_some_and(|(a, b)| {
+            !a.is_empty()
+                && !b.is_empty()
+                && t.bytes().all(|c| c.is_ascii_alphanumeric() || b".+-/".contains(&c))
+        })
+        // Images are only labelled as such when their bytes say so.
+        && !t.starts_with("image/");
+    if valid {
+        t
+    } else {
+        "application/octet-stream".to_owned()
+    }
+}
+
+pub fn expiry(requested: Option<u64>, max: Option<Duration>) -> Option<OffsetDateTime> {
+    let requested = requested.map(|s| s.max(MIN_EXPIRY_SECS));
+    let max = max.map(|d| d.as_secs());
+    let secs = match (requested, max) {
+        (Some(r), Some(m)) => r.min(m),
+        (Some(r), None) => r,
+        (None, Some(m)) => m,
+        (None, None) => return None,
+    };
+    // Clamp absurd values instead of overflowing.
+    Some(OffsetDateTime::now_utc() + Duration::from_secs(secs.min(100 * 365 * 86_400)))
+}
+
+/// `GET /attachments/limits`
+pub async fn upload_limits(
+    State(state): State<Arc<AppState>>,
+    AuthUser(_me): AuthUser,
+) -> Json<UploadLimits> {
+    let c = &state.config.uploads;
+    Json(UploadLimits {
+        max_bytes: c.max_bytes,
+        max_age_secs: c.max_age.map(|d| d.as_secs()),
+        avatar_max_bytes: c.avatar_max_bytes,
+    })
+}
+
+/// `POST /channels/{id}/attachments?filename=&expires_in=&encrypted=`
+pub async fn upload(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<(StatusCode, Json<Attachment>)> {
+    state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    let (row, access) = channel_access(&state, channel_id, me).await?;
+    if row.kind == KIND_VOICE {
+        return Err(bad("invalid_channel", "voice channels have no messages"));
+    }
+    access.require(Permissions::SEND_MESSAGES)?;
+    access.require(Permissions::ATTACH_FILES)?;
+    if row.kind == KIND_DM && super::privacy::dm_blocked(&state, channel_id).await? {
+        return Err(super::privacy::dm_blocked_error());
+    }
+    if row.encrypted != query.encrypted {
+        return Err(if row.encrypted {
+            bad(
+                "encryption_required",
+                "files in this channel must be encrypted",
+            )
+        } else {
+            bad("not_encrypted", "this channel is not end-to-end encrypted")
+        });
+    }
+
+    let max = state.config.uploads.max_bytes;
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > max) {
+        return Err(too_large(max));
+    }
+    let data: Bytes = axum::body::to_bytes(body, max as usize)
+        .await
+        .map_err(|_| too_large(max))?;
+    if data.is_empty() {
+        return Err(bad("empty_file", "the file is empty"));
+    }
+
+    let content_type = if query.encrypted {
+        "application/octet-stream".to_owned()
+    } else if let Some(image) = crate::previews::sniff_image(&data) {
+        image.to_owned()
+    } else {
+        clean_content_type(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+        )
+    };
+    let id = db_id(state.ids.next());
+    let size = data.len() as i64;
+    state
+        .storage
+        .put(&key(id), data, "application/octet-stream")
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "storing attachment failed");
+            ApiError::internal()
+        })?;
+
+    let row: AttachmentRow = sqlx::query_as(&format!(
+        "INSERT INTO attachments (id, channel_id, uploader_id, filename, size, content_type,
+                                  encrypted, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .bind(db_id(channel_id))
+    .bind(db_id(me))
+    .bind(clean_filename(&query.filename))
+    .bind(size)
+    .bind(&content_type)
+    .bind(query.encrypted)
+    .bind(expiry(query.expires_in, state.config.uploads.max_age))
+    .fetch_one(&state.db)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row.to_attachment())))
+}
+
+fn too_large(max: u64) -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "file_too_large",
+        format!("files may be at most {} MB", max / (1024 * 1024)),
+    )
+}
+
+fn content_disposition(kind: &str, filename: &str) -> HeaderValue {
+    let encoded: String = filename
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    HeaderValue::from_str(&format!("{kind}; filename*=UTF-8''{encoded}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+/// `GET /attachments/{id}`: the file, for whoever can read its message
+/// (or, before it is sent, its uploader).
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<Snowflake>,
+) -> ApiResult<Response> {
+    let row: AttachmentRow =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM attachments WHERE id = $1"))
+            .bind(db_id(id))
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("attachment"))?;
+    match (row.message_id, row.linked) {
+        (None, false) if sf(row.uploader_id) == me => {}
+        (Some(_), _) => {
+            let (_, access) = channel_access(&state, sf(row.channel_id), me)
+                .await
+                .map_err(|_| ApiError::not_found("attachment"))?;
+            if let ChannelAccess::Guild { .. } = access {
+                access
+                    .require(Permissions::READ_HISTORY)
+                    .map_err(|_| ApiError::not_found("attachment"))?;
+            }
+        }
+        _ => return Err(ApiError::not_found("attachment")),
+    }
+    if row.expired() {
+        return Err(ApiError::new(
+            StatusCode::GONE,
+            "attachment_expired",
+            "this file has expired",
+        ));
+    }
+    let stream = state.storage.get(&key(row.id)).await.map_err(|e| match e {
+        crate::storage::StorageError::NotFound => ApiError::new(
+            StatusCode::GONE,
+            "attachment_expired",
+            "this file is no longer available",
+        ),
+        other => {
+            tracing::error!(error = %other, "reading attachment failed");
+            ApiError::internal()
+        }
+    })?;
+
+    let image = !row.encrypted && row.content_type.starts_with("image/");
+    let mut response = Body::from_stream(stream).into_response();
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        if image {
+            HeaderValue::from_str(&row.content_type)
+                .unwrap_or(HeaderValue::from_static("application/octet-stream"))
+        } else {
+            HeaderValue::from_static("application/octet-stream")
+        },
+    );
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(row.size.max(0) as u64),
+    );
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        content_disposition(if image { "inline" } else { "attachment" }, &row.filename),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok(response)
+}
+
+/// Deletes expired blobs and blobs of unsent or deleted attachments.
+/// Returns how many were removed.
+pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
+    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, message_id FROM attachments
+         WHERE NOT deleted
+           AND ((expires_at IS NOT NULL AND expires_at <= now())
+                OR (message_id IS NULL
+                    AND (linked OR created_at < now() - make_interval(secs => $1))))
+         LIMIT $2",
+    )
+    .bind(UNSENT_TTL_SECS as f64)
+    .bind(CLEANUP_BATCH)
+    .fetch_all(&state.db)
+    .await?;
+    let mut removed = 0;
+    for (id, message_id) in rows {
+        if let Err(e) = state.storage.delete(&key(id)).await {
+            tracing::warn!(error = %e, attachment = id, "deleting attachment blob failed");
+            continue;
+        }
+        if message_id.is_some() {
+            sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM attachments WHERE id = $1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+pub fn spawn_background(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(CLEANUP_INTERVAL);
+        loop {
+            tick.tick().await;
+            match cleanup_once(&state).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed expired attachments"),
+                Err(e) => tracing::warn!(error = %e, "attachment cleanup failed"),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_filenames() {
+        assert_eq!(clean_filename("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(clean_filename("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(clean_filename("a\u{0}b\nc.txt"), "abc.txt");
+        assert_eq!(clean_filename("  ..hidden "), "hidden");
+        assert_eq!(clean_filename(""), "file");
+        assert_eq!(
+            clean_filename(&"x".repeat(500)).chars().count(),
+            limits::FILENAME_MAX
+        );
+    }
+
+    #[test]
+    fn cleans_content_types() {
+        assert_eq!(
+            clean_content_type(Some("application/pdf")),
+            "application/pdf"
+        );
+        assert_eq!(
+            clean_content_type(Some("Text/Plain; charset=utf-8")),
+            "text/plain"
+        );
+        assert_eq!(
+            clean_content_type(Some("image/svg+xml")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            clean_content_type(Some("text/html\r\nX: y")),
+            "application/octet-stream"
+        );
+        assert_eq!(clean_content_type(None), "application/octet-stream");
+    }
+
+    #[test]
+    fn caps_expiry() {
+        assert!(expiry(None, None).is_none());
+        let day = Duration::from_secs(86_400);
+        let capped = expiry(Some(7 * 86_400), Some(day)).unwrap();
+        assert!(capped <= OffsetDateTime::now_utc() + day);
+        let short = expiry(Some(1), None).unwrap();
+        assert!(short >= OffsetDateTime::now_utc() + Duration::from_secs(MIN_EXPIRY_SECS - 1));
+    }
+}

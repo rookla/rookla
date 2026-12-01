@@ -51,6 +51,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 /// Requests taking longer than this are aborted with 503.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Applies request timeouts, security headers and a uniform JSON error
 /// format for errors produced by the framework itself (malformed JSON,
@@ -58,10 +59,17 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 async fn harden(req: Request, next: Next) -> Response {
     // WebSocket upgrades answer immediately; the connection lives on.
     let is_upgrade = req.headers().contains_key(header::UPGRADE);
+    // Uploads read large bodies from possibly slow connections.
+    let path = req.uri().path();
+    let timeout = if path.ends_with("/attachments") || path.ends_with("/users/@me/avatar") {
+        UPLOAD_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
     let mut response = if is_upgrade {
         next.run(req).await
     } else {
-        match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        match tokio::time::timeout(timeout, next.run(req)).await {
             Ok(response) => response,
             Err(_) => ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,

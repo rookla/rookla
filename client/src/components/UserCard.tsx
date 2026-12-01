@@ -47,7 +47,7 @@ export function UserCard({
     <Modal title={user.display_name} onClose={onClose}>
       <div className="stack">
         <div className="user-card">
-          <Avatar name={user.display_name} size={48} />
+          <Avatar name={user.display_name} user={user} size={48} />
           <div>
             <div className="user-name">{user.display_name}</div>
             <div className="muted small">{user.handle}</div>

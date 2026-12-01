@@ -26,6 +26,8 @@ pub struct AppState {
     pub federation: crate::federation::Federation,
     /// LiveKit connection; `None` when voice is not configured.
     pub voice: Option<crate::voice::Voice>,
+    /// Attachments and avatars.
+    pub storage: crate::storage::Storage,
 }
 
 /// A row of the `users` table as needed to build a public [`User`].
@@ -35,6 +37,9 @@ pub struct UserRow {
     pub username: String,
     pub home_server: Option<String>,
     pub display_name: String,
+    /// Selected where cheap; missing means "no avatar shown".
+    #[sqlx(default)]
+    pub avatar_hash: Option<String>,
 }
 
 impl AppState {
@@ -72,6 +77,7 @@ impl AppState {
             } else {
                 row.display_name
             },
+            avatar: row.avatar_hash,
         }
     }
 }

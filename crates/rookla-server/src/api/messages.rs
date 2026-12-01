@@ -29,6 +29,7 @@ struct MessageRow {
     username: String,
     home_server: Option<String>,
     display_name: String,
+    avatar_hash: Option<String>,
     mls_kind: Option<i16>,
     mls_data: Option<String>,
     mls_epoch: Option<i64>,
@@ -40,7 +41,7 @@ struct MessageRow {
 }
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
-            u.id AS author_id, u.username, u.home_server, u.display_name,
+            u.id AS author_id, u.username, u.home_server, u.display_name, u.avatar_hash,
             m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device, m.mls_edit,
             m.mention_everyone, m.mention_here, m.mention_roles
      FROM messages m JOIN users u ON u.id = m.author_id";
@@ -54,6 +55,7 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
             username: row.username,
             home_server: row.home_server,
             display_name: row.display_name,
+            avatar_hash: row.avatar_hash,
         }),
         content: row.content,
         created_at: row.created_at,
@@ -72,7 +74,26 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
         mention_everyone: row.mention_everyone,
         mention_here: row.mention_here,
         mention_roles: row.mention_roles.into_iter().map(sf).collect(),
+        attachments: Vec::new(),
     }
+}
+
+/// Fills in the attachments of messages.
+async fn with_attachments(state: &AppState, mut messages: Vec<Message>) -> ApiResult<Vec<Message>> {
+    let ids: Vec<i64> = messages.iter().map(|m| db_id(m.id)).collect();
+    let mut found = super::attachments::load_for_messages(state, &ids).await?;
+    for m in &mut messages {
+        if let Some(list) = found.remove(&db_id(m.id)) {
+            m.attachments = list;
+        }
+    }
+    Ok(messages)
+}
+
+/// One message as sent to clients, with its attachments.
+async fn complete(state: &AppState, row: MessageRow, nonce: Option<String>) -> ApiResult<Message> {
+    let mut list = with_attachments(state, vec![to_message(state, row, nonce)]).await?;
+    Ok(list.remove(0))
 }
 
 /// Loads one message as sent to clients.
@@ -82,7 +103,7 @@ pub async fn load_message(
     message_id: Snowflake,
 ) -> ApiResult<Message> {
     let row = fetch_message(state, channel_id, message_id).await?;
-    Ok(to_message(state, row, None))
+    complete(state, row, None).await
 }
 
 /// Publishes an event to everyone who can see the channel.
@@ -172,11 +193,11 @@ pub async fn history(
             .await?
         }
     };
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| to_message(&state, r, None))
-            .collect(),
-    ))
+    let messages = rows
+        .into_iter()
+        .map(|r| to_message(&state, r, None))
+        .collect();
+    Ok(Json(with_attachments(&state, messages).await?))
 }
 
 pub async fn send(
@@ -203,6 +224,8 @@ pub async fn send(
                 "this channel is end-to-end encrypted",
             ));
         };
+        super::attachments::check_sendable(&state, me, channel_id, &encrypted.attachments, true)
+            .await?;
         let id = super::e2ee::store_application_message(
             &state,
             channel_id,
@@ -213,9 +236,10 @@ pub async fn send(
             encrypted.edit,
         )
         .await?;
+        super::attachments::link(&state, id, &encrypted.attachments).await?;
         super::read_states::mark_read(&state, me, channel_id, id).await?;
         let row = fetch_message(&state, channel_id, id).await?;
-        let message = to_message(&state, row, req.nonce);
+        let message = complete(&state, row, req.nonce).await?;
         publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
         return Ok((StatusCode::CREATED, Json(message)));
     }
@@ -225,7 +249,13 @@ pub async fn send(
             "this channel is not end-to-end encrypted",
         ));
     }
-    let content = validate_content(&req.content)?;
+    super::attachments::check_sendable(&state, me, channel_id, &req.attachments, false).await?;
+    // A message may be just files.
+    let content = if !req.attachments.is_empty() && req.content.trim().is_empty() {
+        String::new()
+    } else {
+        validate_content(&req.content)?
+    };
 
     let id = state.ids.next();
     sqlx::query(
@@ -237,11 +267,12 @@ pub async fn send(
     .bind(&content)
     .execute(&state.db)
     .await?;
+    super::attachments::link(&state, id, &req.attachments).await?;
     super::read_states::store_mentions(&state, &access, channel_id, id, me, &content).await?;
     // Writing in a channel means having read it.
     super::read_states::mark_read(&state, me, channel_id, id).await?;
     let row = fetch_message(&state, channel_id, id).await?;
-    let message = to_message(&state, row, req.nonce);
+    let message = complete(&state, row, req.nonce).await?;
     publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -273,7 +304,7 @@ pub async fn edit(
     super::read_states::store_mentions(&state, &access, channel_id, message_id, me, &content)
         .await?;
     let row = fetch_message(&state, channel_id, message_id).await?;
-    let message = to_message(&state, row, None);
+    let message = complete(&state, row, None).await?;
     publish(&state, &access, ServerEvent::MessageUpdate(message.clone()));
     Ok(Json(message))
 }

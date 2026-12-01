@@ -21,6 +21,8 @@ pub mod limits {
     pub const MENTIONS_MAX: usize = 50;
     /// Unread counts (DM messages, mentions) are capped at this value.
     pub const UNREAD_COUNT_MAX: u32 = 99;
+    pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
+    pub const FILENAME_MAX: usize = 200;
 }
 
 // ---------------------------------------------------------------- models
@@ -33,6 +35,10 @@ pub struct User {
     /// Global, federated id, e.g. `@alice:chat.example.org`.
     pub handle: UserId,
     pub display_name: String,
+    /// Hash of the avatar image; load it through the user's own home
+    /// server (`/avatars/...` for its users, `/avatar-proxy` for others).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +171,54 @@ pub struct Message {
     /// Roles whose members were mentioned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mention_roles: Vec<Snowflake>,
+    /// Files sent with the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file uploaded to a channel (`POST /channels/{id}/attachments`) and
+/// sent with a message. Downloaded via `GET /attachments/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: Snowflake,
+    pub filename: String,
+    pub size: u64,
+    /// Detected for images, as declared otherwise; `application/octet-stream`
+    /// for encrypted files.
+    pub content_type: String,
+    /// Encrypted by the sender; the key is in the encrypted message.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
+    /// After this the file is deleted.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<OffsetDateTime>,
+    /// The file has expired and is gone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub expired: bool,
+}
+
+/// Upload limits of a server (`GET /attachments/limits`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadLimits {
+    pub max_bytes: u64,
+    /// Longest time an attachment stays available; `None` = no limit.
+    pub max_age_secs: Option<u64>,
+    pub avatar_max_bytes: u64,
+}
+
+/// Query of `POST /channels/{id}/attachments`; the body is the file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadQuery {
+    pub filename: String,
+    /// Delete the file after this many seconds (capped by the server).
+    pub expires_in: Option<u64>,
+    /// The body is ciphertext (required in encrypted channels).
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 pub(crate) fn is_false(b: &bool) -> bool {
@@ -349,9 +403,13 @@ pub struct CreateInviteRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
-    /// Plaintext; must be empty in encrypted channels.
+    /// Plaintext; must be empty in encrypted channels. May be empty if
+    /// attachments are sent.
     #[serde(default)]
     pub content: String,
+    /// Uploaded attachments to send with the message.
+    #[serde(default)]
+    pub attachments: Vec<Snowflake>,
     pub nonce: Option<String>,
     /// MLS application message; required in encrypted channels.
     #[serde(default)]
@@ -368,6 +426,10 @@ pub struct EncryptedMessageRequest {
     /// unread). Visible to the server.
     #[serde(default)]
     pub edit: bool,
+    /// Encrypted attachments referenced by the message (their keys are
+    /// inside the encrypted content).
+    #[serde(default)]
+    pub attachments: Vec<Snowflake>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

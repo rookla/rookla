@@ -35,6 +35,7 @@ pub fn issue(
     state: &AppState,
     handle: &UserId,
     display_name: &str,
+    avatar: Option<&str>,
     audience: &str,
 ) -> ApiResult<String> {
     let mut jti = [0u8; 16];
@@ -46,6 +47,9 @@ pub fn issue(
         claims.subject(&handle.to_string())?;
         claims.token_identifier(&URL_SAFE_NO_PAD.encode(jti))?;
         claims.add_additional("display_name", display_name)?;
+        if let Some(avatar) = avatar {
+            claims.add_additional("avatar", avatar)?;
+        }
         claims.add_additional("kid", state.key.key_id())?;
         Ok(claims)
     };
@@ -61,6 +65,8 @@ pub struct Verified {
     pub issuer: String,
     pub handle: UserId,
     pub display_name: String,
+    /// Avatar hash announced by the home server, if any.
+    pub avatar: Option<String>,
     pub jti: String,
     pub expires_at: OffsetDateTime,
 }
@@ -138,10 +144,15 @@ pub async fn verify(state: &AppState, token: &str) -> ApiResult<Verified> {
         })
         .unwrap_or_else(|| handle.localpart().to_owned());
 
+    let avatar = str_claim("avatar")
+        .filter(|a| crate::api::avatars::valid_hash(a))
+        .map(str::to_owned);
+
     Ok(Verified {
         issuer,
         handle,
         display_name,
+        avatar,
         jti,
         expires_at,
     })

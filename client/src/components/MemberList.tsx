@@ -35,7 +35,7 @@ export function MemberList({ guildId }: { guildId: string }) {
           return (
             <li key={m.user.id} title={m.user.handle}>
               <button type="button" className="member-open" onClick={() => setCard(m.user)}>
-                <Avatar name={m.user.display_name} size={28} />
+                <Avatar name={m.user.display_name} user={m.user} size={28} />
                 <div>
                   <div className="user-name">
                     {m.user.display_name}

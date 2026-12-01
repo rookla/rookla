@@ -35,6 +35,7 @@ describe("permission helpers", () => {
     expect(CHANNEL_PERMISSIONS).toEqual([
       "VIEW_CHANNELS",
       "SEND_MESSAGES",
+      "ATTACH_FILES",
       "READ_HISTORY",
       "MENTION_EVERYONE",
       "CONNECT",

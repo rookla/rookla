@@ -206,7 +206,7 @@ function Members({ guild }: { guild: GuildEntry }) {
           const missing = assignable.filter((r) => !m.roles.includes(r.id));
           return (
             <li key={m.user.id}>
-              <Avatar name={m.user.display_name} size={32} />
+              <Avatar name={m.user.display_name} user={m.user} size={32} />
               <div className="member-admin-body">
                 <div className="user-name">
                   {m.user.display_name} <span className="muted small">{m.user.handle}</span>
