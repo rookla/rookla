@@ -15,8 +15,9 @@ import { create } from "zustand";
 import { ApiError, type ApiClient } from "../api/client";
 import { fetchWellKnown } from "../api/discovery";
 import * as rest from "../api/e2ee";
-import type { BackupInfo, DeviceRef, Id, Message, ServerEvent, User } from "../api/types";
+import type { BackupInfo, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
 import { decodePayload, encodePayload, type Decrypted, type Payload } from "../e2ee/payload";
+import { verificationStatus } from "../e2ee/safety";
 import { SecureStore } from "../e2ee/storage";
 import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
 
@@ -81,6 +82,10 @@ interface E2eeState {
   /** Setup state of encrypted channels by channel key. */
   channels: Record<Key, { status: ChannelStatus; error?: string; joinedAt?: Id }>;
   backup: { info: BackupInfo | null; hasKey: boolean };
+  /** Signature keys the user verified, by contact handle. */
+  verified: Record<string, string[]>;
+  /** Current device signature keys per channel, by user handle. */
+  channelKeys: Record<Key, Record<string, string[]>>;
 }
 
 const initial: E2eeState = {
@@ -90,6 +95,8 @@ const initial: E2eeState = {
   decrypted: {},
   channels: {},
   backup: { info: null, hasKey: false },
+  verified: {},
+  channelKeys: {},
 };
 
 export const useE2ee = create<E2eeState>(() => initial);
@@ -405,12 +412,16 @@ async function start(home: ApiClient, account: string) {
       recovery = null;
     }
 
+    const verified = Object.fromEntries(
+      (await store.list<{ keys: string[] }>("verified:")).map(([name, v]) => [name.slice("verified:".length), v.keys]),
+    );
     const print = await fingerprint(device.signatureKey());
     ctx = { account, home, wasm, store, device, me, recoveryKey: recovery, release };
     useE2ee.setState({
       status: "ready",
       device: { id: me.device_id, name: mine.name, fingerprint: print },
       backup: { info, hasKey: recovery !== null },
+      verified,
     });
     for (const server of Object.keys(sessionClients())) void processWelcomes(server);
   } catch (err) {
@@ -589,6 +600,7 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const gid = groupIdOf(c.wasm, channel);
   const api = clientFor(channel.server);
   const devices = await rest.channelDevices(api, channel.id);
+  noteDevices(channel.key, devices);
   const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
   const participants = new Set(await participantsOf(channel));
   const users = new Set(devices.map((d) => d.user));
@@ -893,15 +905,57 @@ export async function disableBackup(): Promise<void> {
   useE2ee.setState({ backup: { info: null, hasKey: false } });
 }
 
+// ---------------------------------------------------------- verification
+
+const signatureKeyOf = (d: PublicDevice) =>
+  (JSON.parse(d.certificate.payload) as { signature_key: string }).signature_key;
+
+/** Remembers the current device keys of a channel's users. */
+function noteDevices(channelKey: Key, devices: PublicDevice[]) {
+  const byUser: Record<string, string[]> = {};
+  for (const d of devices) (byUser[d.user] ??= []).push(signatureKeyOf(d));
+  useE2ee.setState((s) => ({ channelKeys: { ...s.channelKeys, [channelKey]: byUser } }));
+}
+
+/** Marks a contact's current device keys as verified (stored encrypted). */
+export async function markVerified(handle: string, keys: string[]): Promise<void> {
+  const c = ctx;
+  if (!c) throw new Error("encryption is not running");
+  await c.store.put(`verified:${handle}`, { keys, at: new Date().toISOString() });
+  useE2ee.setState((s) => ({ verified: { ...s.verified, [handle]: keys } }));
+}
+
+export async function clearVerification(handle: string): Promise<void> {
+  const c = ctx;
+  if (!c) throw new Error("encryption is not running");
+  await c.store.delete(`verified:${handle}`);
+  useE2ee.setState((s) => {
+    const { [handle]: _gone, ...verified } = s.verified;
+    void _gone;
+    return { verified };
+  });
+}
+
+/** Contacts in a channel whose verified devices changed. */
+export function useChangedContacts(channelKey: Key | undefined, me: string | undefined): string[] {
+  const keys = useE2ee((s) => (channelKey ? s.channelKeys[channelKey] : undefined));
+  const verified = useE2ee((s) => s.verified);
+  if (!keys) return [];
+  return Object.entries(keys)
+    .filter(([handle, current]) => handle !== me && verificationStatus(verified[handle], current) === "changed")
+    .map(([handle]) => handle);
+}
+
 /** Devices in a channel's group with their fingerprints. */
 export async function channelDeviceList(
   channel: ChannelEntryLike,
-): Promise<{ user: string; device_id: Id; fingerprint: string }[]> {
+): Promise<{ user: string; device_id: Id; signatureKey: string; fingerprint: string }[]> {
   const devices = await rest.channelDevices(clientFor(channel.server), channel.id);
+  noteDevices(channel.key, devices);
   return Promise.all(
     devices.map(async (d) => {
-      const payload = JSON.parse(d.certificate.payload) as { signature_key: string };
-      return { user: d.user, device_id: d.device_id, fingerprint: await fingerprint(payload.signature_key) };
+      const signatureKey = signatureKeyOf(d);
+      return { user: d.user, device_id: d.device_id, signatureKey, fingerprint: await fingerprint(signatureKey) };
     }),
   );
 }

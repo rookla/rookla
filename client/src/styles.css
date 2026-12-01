@@ -1481,3 +1481,63 @@ button.author:hover {
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
 }
+
+/* ------------------------------------------------------ verification */
+
+.device-list li.device-user {
+  display: block;
+}
+
+.device-user-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.device-user-head button {
+  margin-left: auto;
+}
+
+.device-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.verify-badge.verified,
+.verify-status.verified {
+  color: var(--ok);
+}
+
+.verify-badge.changed,
+.verify-status.changed,
+.verify-warning {
+  color: var(--warn);
+}
+
+.safety-number {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: center;
+  gap: 6px 16px;
+  font-size: 1.1rem;
+}
+
+.qr {
+  display: block;
+  width: 200px;
+  height: 200px;
+  margin: 0 auto;
+  image-rendering: pixelated;
+  background: #ffffff;
+}
+
+.qr-video {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  background: #000000;
+  border-radius: 6px;
+}

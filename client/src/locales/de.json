@@ -469,7 +469,7 @@
     "enableConfirm": "Ab jetzt sind Nachrichten in diesem Gespräch Ende-zu-Ende-verschlüsselt. Das lässt sich nicht rückgängig machen. Frühere Nachrichten bleiben unverschlüsselt.",
     "enable": "Einschalten",
     "channelTitle": "Verschlüsselung",
-    "channelIntro": "Diese Geräte können das Gespräch lesen. Um sicherzugehen, dass niemand mitliest, vergleicht die Fingerabdrücke miteinander, z. B. persönlich oder in einem Anruf.",
+    "channelIntro": "Diese Geräte können das Gespräch lesen. Um sicherzugehen, dass niemand mitliest, verifiziere die Leute, mit denen du schreibst: Vergleicht die Sicherheitsnummer persönlich oder in einem Anruf, oder scannt gegenseitig eure QR-Codes.",
     "verifyHint": "Jedes Gerät hat einen eigenen Fingerabdruck; deinen findest du unter Konto → Verschlüsselung.",
     "decrypting": "Wird entschlüsselt …",
     "undecryptable": "Diese Nachricht kann auf diesem Gerät nicht entschlüsselt werden.",
@@ -505,5 +505,36 @@
     "youBlocked": "Du hast diese Person blockiert. Heb die Blockierung auf, um Nachrichten zu senden.",
     "message": "Nachricht senden",
     "moderate": "Kicken oder bannen…"
+  },
+  "verify": {
+    "title": "{{name}} verifizieren",
+    "intro": "Vergleiche diese Zahlen mit {{name}}, persönlich oder in einem Anruf, dem du vertraust. Stimmen sie auf beiden Bildschirmen überein, kann niemand unbemerkt mitlesen. Persönlich könnt ihr auch gegenseitig eure QR-Codes scannen.",
+    "safetyNumber": "Sicherheitsnummer",
+    "qrLabel": "QR-Code mit deiner Sicherheitsnummer",
+    "noDevices": "Diese Person hat noch keine Verschlüsselungsgeräte.",
+    "scan": "Code scannen",
+    "stopScan": "Scannen beenden",
+    "markVerified": "Zahlen stimmen – als verifiziert markieren",
+    "remove": "Verifizierung entfernen",
+    "verify": "Verifizieren",
+    "view": "Details",
+    "review": "Prüfen",
+    "newDevice": "Neu",
+    "cameraError": "Die Kamera konnte nicht gestartet werden.",
+    "scanMatch": "Die Codes stimmen überein. {{name}} ist verifiziert.",
+    "scan_mismatch": "Die Codes stimmen NICHT überein. Vertrau diesem Gespräch erst, wenn du weißt, warum (z. B. ein neues Gerät von {{name}}).",
+    "scan_other_people": "Dieser Code gehört zu einem anderen Gespräch.",
+    "scan_invalid": "Das ist kein Rookla-Verifizierungscode.",
+    "changedWarning": "Neue, nicht verifizierte Geräte: {{names}}.",
+    "status": {
+      "unverified": "Du hast {{name}} noch nicht verifiziert.",
+      "verified": "Du hast die Geräte von {{name}} verifiziert.",
+      "changed": "{{name}} hat seit deiner Verifizierung ein neues Gerät. Vergleicht die Zahlen noch einmal."
+    },
+    "badge": {
+      "unverified": "Nicht verifiziert",
+      "verified": "Verifiziert",
+      "changed": "Neues Gerät"
+    }
   }
 }

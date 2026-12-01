@@ -408,6 +408,30 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   MLS-authenticated sender and flag messages whose sender differs from the
   author the server claims.
 
+### Verifying contacts (client side)
+
+Device certificates make users trust their contacts' home servers. To
+remove that trust, two users compare a **safety number** (60 digits,
+shown in 12 groups of 5). Per user, with `keys` = the base64url signature
+keys of all their devices (as listed by `/channels/{id}/mls/devices`),
+deduplicated and sorted:
+
+```
+data   = "rookla-safety-v1" 0x00 handle 0x00 join(keys, ",")    (UTF-8)
+h      = SHA-512(data); repeat 5199 times: h = SHA-512(h || data)
+digits = for i in 0..6: (big-endian 40-bit int of h[5i..5i+5]) mod 100000, 5 digits
+```
+
+The safety number is the 30 digits of the user with the lexicographically
+smaller handle followed by those of the other user, so both see the same
+number. The QR code carries `rookla-verify:1:<smaller handle>|<other
+handle>:<60 digits>`; a scanning client compares it with its own value.
+
+Verification is stored only on the verifying device (encrypted, like the
+MLS state): the contact's device keys at that time. When the contact
+later has a key that was not verified, the client warns until the user
+verifies again. Nothing is sent to servers.
+
 ### Key backup (home server)
 
 | Method | Path | Notes |

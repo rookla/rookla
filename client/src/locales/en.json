@@ -469,7 +469,7 @@
     "enableConfirm": "From now on, messages in this conversation are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted.",
     "enable": "Turn on",
     "channelTitle": "Encryption",
-    "channelIntro": "These devices can read this conversation. To make sure nobody is listening in, compare the fingerprints with the other person, e.g. in person or on a call.",
+    "channelIntro": "These devices can read this conversation. To make sure nobody is listening in, verify the people you talk to: compare the safety number in person or on a call, or scan each other's QR code.",
     "verifyHint": "Every device has its own fingerprint; you find yours under Account → Encryption.",
     "decrypting": "Decrypting…",
     "undecryptable": "This message can't be decrypted on this device.",
@@ -505,5 +505,36 @@
     "youBlocked": "You blocked this user. Unblock them to send messages.",
     "message": "Send message",
     "moderate": "Kick or ban…"
+  },
+  "verify": {
+    "title": "Verify {{name}}",
+    "intro": "Compare these numbers with {{name}}, in person or on a call you trust. If they match on both screens, nobody can read along unnoticed. In person you can also scan each other's QR code.",
+    "safetyNumber": "Safety number",
+    "qrLabel": "QR code with your safety number",
+    "noDevices": "This person has no encryption devices yet.",
+    "scan": "Scan their code",
+    "stopScan": "Stop scanning",
+    "markVerified": "Numbers match – mark as verified",
+    "remove": "Remove verification",
+    "verify": "Verify",
+    "view": "Details",
+    "review": "Review",
+    "newDevice": "New",
+    "cameraError": "The camera could not be started.",
+    "scanMatch": "The codes match. {{name}} is verified.",
+    "scan_mismatch": "The codes do NOT match. Don't trust this conversation until you know why (e.g. a new device of {{name}}).",
+    "scan_other_people": "This code belongs to a different conversation.",
+    "scan_invalid": "This is not a Rookla verification code.",
+    "changedWarning": "New unverified devices: {{names}}.",
+    "status": {
+      "unverified": "You haven't verified {{name}} yet.",
+      "verified": "You verified {{name}}'s devices.",
+      "changed": "{{name}} has a new device since you verified them. Compare the numbers again."
+    },
+    "badge": {
+      "unverified": "Not verified",
+      "verified": "Verified",
+      "changed": "New device"
+    }
   }
 }

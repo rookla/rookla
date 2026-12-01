@@ -6,7 +6,14 @@ import { enableEncryption } from "../api/e2ee";
 import { hasPermission, Permission } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
-import { findChannel, openEncryptedChannel, restoreHistory, sendEncrypted, useE2ee } from "../store/e2ee";
+import {
+  findChannel,
+  openEncryptedChannel,
+  restoreHistory,
+  sendEncrypted,
+  useChangedContacts,
+  useE2ee,
+} from "../store/e2ee";
 import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
@@ -235,6 +242,11 @@ export function ChatView() {
   const backupLocked = useE2ee((s) => !!s.backup.info && !s.backup.hasKey);
   const hasBackupKey = useE2ee((s) => s.backup.hasKey);
   const e2eeReady = e2eeStatus === "ready" && channelStatus?.status === "ready";
+  const changed = useChangedContacts(encrypted ? channel?.key : undefined, me?.handle);
+  const guildMembers = useChat((s) => (channel?.guild_id ? s.members[keyOf(channel.server, channel.guild_id)] : undefined));
+  const nameOf = (handle: string) =>
+    [...(channel?.recipients ?? []), ...(guildMembers ?? []).map((m) => m.user)].find((u) => u.handle === handle)
+      ?.display_name ?? handle;
 
   const loadOlder = useCallback(async () => {
     if (!channel) return;
@@ -374,7 +386,7 @@ export function ChatView() {
             title={t("e2ee.encryptedHint")}
             onClick={() => setPanel("devices")}
           >
-            🔒 {t("e2ee.encrypted")}
+            {changed.length ? "⚠" : "🔒"} {t("e2ee.encrypted")}
           </button>
         )}
         {!encrypted && (isDm || canManageChannel) && channel.kind === (isDm ? "dm" : "text") && (
@@ -424,6 +436,15 @@ export function ChatView() {
         </ul>
       </div>
       <footer className="composer">
+        {changed.length > 0 && (
+          <p className="verify-warning small">
+            <span aria-hidden="true">⚠ </span>
+            {t("verify.changedWarning", { names: changed.map(nameOf).join(", "), count: changed.length })}
+            <button type="button" className="link-button" onClick={() => setPanel("devices")}>
+              {t("verify.review")}
+            </button>
+          </p>
+        )}
         {sendError && <p className="error small">{sendError}</p>}
         {composerBlocked ? (
           <p className="muted">{composerBlocked}</p>
