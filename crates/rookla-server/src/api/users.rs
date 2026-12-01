@@ -96,6 +96,12 @@ pub async fn create_dm(
     let channel_id = match existing {
         Some(id) => id,
         None => {
+            if preset_channel.is_none() {
+                // Local recipient: their privacy settings apply here. (A
+                // remote recipient's server checked them in prepare_remote_dm.)
+                let my_handle = load_user(&state, me).await?.handle;
+                super::privacy::check_new_dm(&state, Some(me), &my_handle, other, false).await?;
+            }
             let id = preset_channel.unwrap_or_else(|| db_id(state.ids.next()));
             let mut tx = state.db.begin().await?;
             sqlx::query("INSERT INTO channels (id, kind, encrypted) VALUES ($1, $2, $3)")

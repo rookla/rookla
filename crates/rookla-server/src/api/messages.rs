@@ -177,6 +177,9 @@ pub async fn send(
     let (row, access) = channel_access(&state, channel_id, me).await?;
     reject_voice(&row)?;
     access.require(Permissions::SEND_MESSAGES)?;
+    if row.kind == super::KIND_DM && super::privacy::dm_blocked(&state, channel_id).await? {
+        return Err(super::privacy::dm_blocked_error());
+    }
     if req.nonce.as_ref().is_some_and(|n| n.len() > NONCE_MAX) {
         return Err(ApiError::bad_request("invalid_nonce", "nonce is too long"));
     }

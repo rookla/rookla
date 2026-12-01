@@ -165,6 +165,26 @@ impl TestServer {
         serde_json::from_value(value).unwrap()
     }
 
+    /// Registers a user who accepts DMs from everyone (the default only
+    /// allows users sharing a guild).
+    pub async fn register_open(&self, username: &str) -> Session {
+        let user = self.register(username).await;
+        self.set_dm_policy(&user, "everyone").await;
+        user
+    }
+
+    pub async fn set_dm_policy(&self, user: &Session, policy: &str) {
+        let (status, body) = self
+            .call(
+                Method::PATCH,
+                "/users/@me/privacy",
+                Some(&user.token),
+                Some(json!({ "dm_policy": policy })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
     pub async fn register(&self, username: &str) -> Session {
         let (status, body) = self
             .call(

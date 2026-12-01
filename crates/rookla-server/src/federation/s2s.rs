@@ -116,6 +116,9 @@ pub async fn post<B: Serialize, R: DeserializeOwned>(
     let code = serde_json::from_slice::<rookla_proto::api::ErrorBody>(&response)
         .map(|e| e.code)
         .unwrap_or_default();
+    if code == "dm_not_allowed" {
+        return Err(crate::api::privacy::dm_not_allowed());
+    }
     tracing::warn!(%destination, %status, %code, "S2S request rejected");
     Err(ApiError::new(
         StatusCode::BAD_GATEWAY,

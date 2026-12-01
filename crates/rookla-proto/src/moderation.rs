@@ -27,6 +27,52 @@ pub struct Account {
     pub is_admin: bool,
 }
 
+// ------------------------------------------------------------- privacy
+
+/// Who may open a new DM with a user. Existing DMs are not affected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DmPolicy {
+    Everyone,
+    /// Only users who share a guild with the recipient.
+    #[default]
+    SharedGuilds,
+    Nobody,
+}
+
+impl DmPolicy {
+    pub fn to_db(self) -> i16 {
+        match self {
+            Self::Everyone => 0,
+            Self::SharedGuilds => 1,
+            Self::Nobody => 2,
+        }
+    }
+
+    pub fn from_db(value: i16) -> Self {
+        match value {
+            0 => Self::Everyone,
+            2 => Self::Nobody,
+            _ => Self::SharedGuilds,
+        }
+    }
+}
+
+/// `GET /users/@me/privacy`, also sent as `PRIVACY_UPDATE`. Lives at the
+/// user's home server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacySettings {
+    pub dm_policy: DmPolicy,
+    /// Users this user has blocked, on any server.
+    pub blocked: Vec<crate::UserId>,
+}
+
+/// `PATCH /users/@me/privacy`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePrivacyRequest {
+    pub dm_policy: Option<DmPolicy>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateMeRequest {
     pub display_name: Option<String>,

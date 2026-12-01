@@ -20,8 +20,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rookla_proto::api::{limits, TokenResponse};
 use rookla_proto::federation::{
-    DmNotification, DmNotificationResponse, FederationSessionRequest, FederationTokenRequest,
-    FederationTokenResponse, RemoteDm,
+    DmBlockNotification, DmNotification, DmNotificationResponse, Empty, FederationSessionRequest,
+    FederationTokenRequest, FederationTokenResponse, RemoteDm,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::user_id::validate_server_name;
@@ -55,6 +55,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/federation/token", post(issue_token))
         .route("/federation/session", post(open_session))
         .route("/s2s/dm", post(receive_dm_notification))
+        .route("/s2s/dm/block", post(receive_dm_block))
         .route("/users/@me/remote-dms", get(my_remote_dms))
 }
 
@@ -210,6 +211,20 @@ async fn receive_dm_notification(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("user"))?;
+    let sender_id: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")
+            .bind(note.from.localpart())
+            .bind(&origin)
+            .fetch_optional(&state.db)
+            .await?;
+    crate::api::privacy::check_new_dm(
+        &state,
+        sender_id.map(sf),
+        &note.from,
+        sf(recipient.id),
+        note.shares_guild,
+    )
+    .await?;
 
     let with_display_name = validate_text(
         &note.from_display_name,
@@ -243,6 +258,47 @@ async fn receive_dm_notification(
     Ok(Json(DmNotificationResponse {
         display_name: recipient.display_name,
     }))
+}
+
+/// `POST /s2s/dm/block` (signed): a user of the origin server blocked or
+/// unblocked the other participant of a DM hosted here.
+async fn receive_dm_block(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Empty>> {
+    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
+    let origin = s2s::verify(&state, &method, uri.path(), &headers, &body).await?;
+    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
+    let note: DmBlockNotification = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("invalid_body", "invalid notification"))?;
+    if note.user.server_name() != origin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_sender",
+            "user does not belong to the origin server",
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE dm_participants p SET blocked = $3
+         FROM users u, channels c
+         WHERE p.channel_id = $1 AND p.user_id = u.id AND c.id = p.channel_id
+           AND c.kind = $4 AND u.username = $2 AND u.home_server = $5",
+    )
+    .bind(db_id(note.channel_id))
+    .bind(note.user.localpart())
+    .bind(note.blocked)
+    .bind(crate::api::KIND_DM)
+    .bind(&origin)
+    .execute(&state.db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found("channel"));
+    }
+    Ok(Json(Empty {}))
 }
 
 /// DMs of `user_id` that are hosted on other servers.
@@ -310,6 +366,10 @@ pub async fn prepare_remote_dm(
             return Ok((sf(other), None));
         }
     }
+    let shares_guild = match existing {
+        Some(other) => crate::api::privacy::shares_guild(state, me, sf(other)).await?,
+        None => false,
+    };
 
     let channel_id = state.ids.next();
     let my_handle = state.user_from_row(me_row.clone()).handle;
@@ -322,6 +382,7 @@ pub async fn prepare_remote_dm(
             from: my_handle,
             from_display_name: me_row.display_name,
             to: recipient.clone(),
+            shares_guild,
         },
     )
     .await?;

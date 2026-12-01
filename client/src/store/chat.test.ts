@@ -160,3 +160,26 @@ describe("voice states", () => {
     expect(useChat.getState().selection.channelId).toBe(keyOf(HOME, "11"));
   });
 });
+
+describe("privacy", () => {
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+  });
+
+  it("takes privacy settings only from the home server", () => {
+    const privacy = { dm_policy: "nobody" as const, blocked: ["@x:remote.example:8443"] };
+    useChat.getState().apply({ t: "PRIVACY_UPDATE", d: privacy }, REMOTE);
+    expect(useChat.getState().privacy).toBeNull();
+    useChat.getState().apply({ t: "PRIVACY_UPDATE", d: privacy }, HOME);
+    expect(useChat.getState().privacy).toEqual(privacy);
+
+    // A home READY replaces them; a remote READY leaves them alone.
+    const r = ready([]);
+    if (r.t === "READY") r.d.privacy = { dm_policy: "everyone", blocked: [] };
+    useChat.getState().apply(r, REMOTE);
+    expect(useChat.getState().privacy).toEqual(privacy);
+    useChat.getState().apply(r, HOME);
+    expect(useChat.getState().privacy?.dm_policy).toBe("everyone");
+  });
+});

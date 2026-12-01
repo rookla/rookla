@@ -6,6 +6,7 @@ import type {
   Id,
   Member,
   Message,
+  PrivacySettings,
   RemoteDm,
   ServerEvent,
   User,
@@ -59,6 +60,8 @@ interface ChatState {
   members: Record<Key, Member[]>;
   messages: Record<Key, ChannelMessages>;
   selection: Selection;
+  /** DM policy and blocked handles (from the home server). */
+  privacy: PrivacySettings | null;
 
   reset: () => void;
   setHomeServer: (server: string) => void;
@@ -87,6 +90,7 @@ const initial = {
   members: {},
   messages: {},
   selection: { guildId: "@me", channelId: null } as Selection,
+  privacy: null as PrivacySettings | null,
 };
 
 const byPosition = (a: Channel, b: Channel) =>
@@ -246,7 +250,9 @@ export const useChat = create<ChatState>((set, get) => {
               : sel.guildId in guilds;
           const isHome = server === s.homeServer;
           set({
-            ...(isHome ? { me: event.d.user, remoteDms: event.d.remote_dms ?? [] } : {}),
+            ...(isHome
+              ? { me: event.d.user, remoteDms: event.d.remote_dms ?? [], privacy: event.d.privacy ?? null }
+              : {}),
             meByServer: { ...s.meByServer, [server]: event.d.user },
             guilds,
             guildOrder: [
@@ -359,6 +365,9 @@ export const useChat = create<ChatState>((set, get) => {
           s.upsertGuild({ ...g, voice_states: states }, server);
           return;
         }
+        case "PRIVACY_UPDATE":
+          if (server === s.homeServer) set({ privacy: event.d });
+          return;
         case "HEARTBEAT_ACK":
           return;
       }

@@ -6,6 +6,7 @@ import { useChat } from "../store/chat";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
 import { Avatar } from "./common";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
+import { UserCard } from "./UserCard";
 
 export function MemberList({ guildId }: { guildId: string }) {
   const { t } = useTranslation();
@@ -14,6 +15,8 @@ export function MemberList({ guildId }: { guildId: string }) {
   // My id differs per server, so compare against my id at this guild's server.
   const myId = useMyIdAt(guildId);
   const [target, setTarget] = useState<User | null>(null);
+  const [card, setCard] = useState<User | null>(null);
+  const blocked = useChat((s) => s.privacy?.blocked);
 
   if (!guild) return null;
   const canKick = hasPermission(guild.my_permissions, Permission.KICK_MEMBERS);
@@ -31,14 +34,17 @@ export function MemberList({ guildId }: { guildId: string }) {
           const roles = m.roles.map(roleName).filter(Boolean).join(", ");
           return (
             <li key={m.user.id} title={m.user.handle}>
-              <Avatar name={m.user.display_name} size={28} />
-              <div>
-                <div className="user-name">
-                  {m.user.display_name}
-                  {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
+              <button type="button" className="member-open" onClick={() => setCard(m.user)}>
+                <Avatar name={m.user.display_name} size={28} />
+                <div>
+                  <div className="user-name">
+                    {m.user.display_name}
+                    {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
+                    {blocked?.includes(m.user.handle) && <span className="badge">{t("privacy.blocked")}</span>}
+                  </div>
+                  {roles && <div className="muted small">{roles}</div>}
                 </div>
-                {roles && <div className="muted small">{roles}</div>}
-              </div>
+              </button>
               {moderatable(m.user) && (
                 <button
                   type="button"
@@ -54,6 +60,20 @@ export function MemberList({ guildId }: { guildId: string }) {
           );
         })}
       </ul>
+      {card && (
+        <UserCard
+          user={card}
+          onClose={() => setCard(null)}
+          onModerate={
+            moderatable(card)
+              ? () => {
+                  setTarget(card);
+                  setCard(null);
+                }
+              : undefined
+          }
+        />
+      )}
       {target && (
         <ModerateMemberModal guild={guild} user={target} canKick={canKick} canBan={canBan} onClose={() => setTarget(null)} />
       )}

@@ -401,6 +401,15 @@ async fn build_ready(
     let dm_channels = list_dms(state, user_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
+    let privacy = if user.handle.server_name() == state.config.server_name {
+        Some(
+            crate::api::privacy::load_privacy(state, user_id)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?,
+        )
+    } else {
+        None
+    };
 
     Ok((
         ServerEvent::Ready {
@@ -408,6 +417,7 @@ async fn build_ready(
             guilds,
             dm_channels,
             remote_dms,
+            privacy,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

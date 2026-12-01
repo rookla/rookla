@@ -194,6 +194,8 @@ export type ServerEvent =
         guilds: GuildDetail[];
         dm_channels: Channel[];
         remote_dms?: RemoteDm[];
+        /** Only from the home server. */
+        privacy?: PrivacySettings;
         heartbeat_interval_ms: number;
       };
     }
@@ -216,7 +218,18 @@ export type ServerEvent =
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
-  | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } };
+  | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
+  | { t: "PRIVACY_UPDATE"; d: PrivacySettings };
+
+/** Who may open a new DM with a user. */
+export type DmPolicy = "everyone" | "shared_guilds" | "nobody";
+
+/** DM policy and block list, kept at the home server. */
+export interface PrivacySettings {
+  dm_policy: DmPolicy;
+  /** Handles of blocked users. */
+  blocked: string[];
+}
 
 /** A DM with a user of another server, hosted on `server`. */
 export interface RemoteDm {

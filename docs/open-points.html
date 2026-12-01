@@ -78,7 +78,7 @@
 
 <script>
 // status: "open" | "progress" | "done"; priority: "high" | "normal" | "low"
-const UPDATED = "2026-11-29";
+const UPDATED = "2026-12-01";
 const ITEMS = [
   // ---------------------------------------------------------------- M2 federation (leftovers)
   { area: "Federation (M2)", status: "open", priority: "normal", title: "Federation in docker-compose",
@@ -107,8 +107,12 @@ const ITEMS = [
     note: "Suspensions cache, revoked sessions, gateway connection counts and rate-limit buckets live in memory per process. A cluster needs them in NATS/Redis. Revoked access tokens are valid again for up to 15 min after a restart." },
   { area: "Moderation (M3)", status: "open", priority: "normal", title: "Persistent operator audit log",
     note: "Suspensions and guild deletions by operators are only written to the tracing log." },
-  { area: "Moderation (M3)", status: "open", priority: "high", title: "DM privacy and blocking",
-    note: "Anyone on a server can DM anyone (only rate limited). Needs block lists and DM settings (friends only / shared guilds)." },
+  { area: "Moderation (M3)", status: "done", priority: "high", title: "DM privacy and blocking",
+    note: "Done: DM policy (everyone / shared guilds = default / nobody) checked by the recipient's home server, also over S2S; block list at the home server closes existing DMs (forwarded to the hosting server), hides blocked users' messages in the client, user card in the member list." },
+  { area: "Moderation (M3)", status: "open", priority: "low", title: "Shared guilds on third servers don't count for the DM policy",
+    note: "Only guilds on the recipient's server or the hosting server (vouched via S2S) are seen. Needs a membership list at the home server (see 'Restore remote guilds after re-login')." },
+  { area: "Moderation (M3)", status: "open", priority: "low", title: "Retry forwarding DM blocks",
+    note: "Blocks of remote-hosted DMs are forwarded once (best effort); if the hosting server is down, the DM stays open there until the next block/unblock. Needs a retry queue." },
   { area: "Moderation (M3)", status: "open", priority: "normal", title: "Cap concurrent password hashing",
     note: "Argon2 runs on the blocking pool without a global limit; many IPs could exhaust CPU. Add a semaphore." },
   { area: "Moderation (M3)", status: "open", priority: "normal", title: "Member overwrites survive kick and ban",

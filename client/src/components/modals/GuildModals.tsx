@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { GuildDetail, Invite } from "../../api/types";
 import { formatInvite, parseInvite } from "../../api/invites";
 import { keyOf, serverOf, useChat, type GuildEntry } from "../../store/chat";
+import { openDmWith, toHandle } from "../../store/privacy";
 import { useApiFor, useSession } from "../../store/session";
 import { errorText, Modal } from "../common";
 
@@ -258,29 +259,16 @@ export function CreateChannelModal({
 export function NewDmModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const api = useHomeApi();
-  const connectRemote = useSession((s) => s.connectRemote);
   const [recipient, setRecipient] = useState("");
   const { busy, error, run } = useSubmit();
   const server = api.serverName;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    let handle = recipient.trim();
-    // Allow plain usernames for people on the same server.
-    if (!handle.startsWith("@")) handle = `@${handle}`;
-    if (!handle.includes(":")) handle = `${handle}:${server}`;
+    // Plain usernames mean people on the same server.
+    const handle = toHandle(recipient, server);
     void run(async () => {
-      // Reuse a DM with this person that is hosted on their server.
-      const hosted = useChat.getState().remoteDms.find((d) => d.with === handle);
-      if (hosted) {
-        await connectRemote(hosted.server);
-        useChat.getState().select("@me", keyOf(hosted.server, hosted.channel_id));
-        onClose();
-        return;
-      }
-      const channel = await api.openDm(handle);
-      useChat.getState().upsertDm(channel, server);
-      useChat.getState().select("@me", keyOf(server, channel.id));
+      await openDmWith(handle);
       onClose();
     });
   };

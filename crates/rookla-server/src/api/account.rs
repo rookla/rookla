@@ -15,7 +15,10 @@ use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
 /// Remote users' profile and password live at their home server.
-async fn require_local(state: &AppState, user: rookla_proto::Snowflake) -> ApiResult<()> {
+pub(crate) async fn require_local(
+    state: &AppState,
+    user: rookla_proto::Snowflake,
+) -> ApiResult<()> {
     let home: Option<Option<String>> =
         sqlx::query_scalar("SELECT home_server FROM users WHERE id = $1")
             .bind(db_id(user))

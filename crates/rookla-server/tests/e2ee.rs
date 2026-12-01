@@ -163,8 +163,8 @@ fn decrypt(client: &mut Client, group: &[u8], message: &Message, trust: &Trust) 
 async fn encrypted_dm_lifecycle(db: PgPool) {
     let pool = db.clone();
     let srv = spawn(db).await;
-    let alice = srv.register("alice").await;
-    let bob = srv.register("bob").await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
     let keys = server_keys(&[&srv]).await;
     let mut alice1 = device(&srv, &alice, "Alice laptop").await;
     let mut bob1 = device(&srv, &bob, "Bob phone").await;
@@ -462,7 +462,7 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
     assert_eq!(devices.devices.len(), 3);
 
     // Outsiders see nothing.
-    let carol = srv.register("carol").await;
+    let carol = srv.register_open("carol").await;
     for path in ["mls", "mls/claim", "mls/devices"] {
         let method = if path == "mls" {
             Method::GET
@@ -484,8 +484,8 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn plaintext_dm_can_be_switched_to_encryption(db: PgPool) {
     let srv = spawn(db).await;
-    let alice = srv.register("alice").await;
-    let bob = srv.register("bob").await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
     let dm: Channel = srv
         .ok(
             Method::POST,
@@ -659,8 +659,8 @@ async fn federated_encrypted_dm(db: PgPool) {
     let db_b = second_database(&db, "e2ee").await;
     let a = spawn(db).await;
     let b = spawn(db_b).await;
-    let alice = a.register("alice").await;
-    let bob = b.register("bob").await;
+    let alice = a.register_open("alice").await;
+    let bob = b.register_open("bob").await;
     // Devices live at each user's home server.
     let mut alice1 = device(&a, &alice, "alice").await;
     let mut bob1 = device(&b, &bob, "bob").await;

@@ -163,7 +163,11 @@
     "no_group": "Encryption for this conversation is not set up yet.",
     "backup_version": "The key backup was replaced. Reload the page.",
     "not_connected": "Not connected to the server of this conversation.",
-    "channel_too_large": "This channel has too many members' devices (more than 200) to be encrypted."
+    "channel_too_large": "This channel has too many members' devices (more than 200) to be encrypted.",
+    "dm_not_allowed": "This person doesn't accept direct messages from you.",
+    "dm_blocked": "Messages can't be sent here while one of you blocks the other.",
+    "invalid_handle": "That is not a valid user handle.",
+    "too_many_blocks": "Your block list is full."
   },
   "settings": {
     "tabs": {
@@ -357,8 +361,9 @@
     "tabs": {
       "profile": "Profile",
       "password": "Password",
-      "reports": "My reports",
-      "encryption": "Encryption"
+      "privacy": "Privacy",
+      "encryption": "Encryption",
+      "reports": "My reports"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -473,5 +478,32 @@
     "beforeJoin": "Sent before this device joined the conversation.",
     "thisDeviceLabel": "This device",
     "enableConfirmChannel": "From now on, messages in this channel are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted. Members who join later can only read messages sent after they joined, and the channel is limited to 200 devices."
+  },
+  "privacy": {
+    "dmPolicy": "Who can start a direct message with you?",
+    "policy": {
+      "everyone": "Everyone",
+      "shared_guilds": "People in my guilds",
+      "nobody": "Nobody"
+    },
+    "policyHint": {
+      "everyone": "anyone on any connected server",
+      "shared_guilds": "people who share a guild with you",
+      "nobody": "no new direct messages"
+    },
+    "policyNote": "Existing conversations are not affected.",
+    "blockedUsers": "Blocked users",
+    "noneBlocked": "You haven't blocked anyone.",
+    "blockNote": "Blocked users can't start direct messages with you, existing conversations are closed for both of you, and their messages in guilds are hidden.",
+    "block": "Block",
+    "unblock": "Unblock",
+    "blocked": "Blocked",
+    "blockTitle": "Block {{name}}?",
+    "blockConfirm": "They can't send you direct messages any more and their messages are hidden from you. They are not notified.",
+    "blockedMessage": "Message from a blocked user.",
+    "show": "Show",
+    "youBlocked": "You blocked this user. Unblock them to send messages.",
+    "message": "Send message",
+    "moderate": "Kick or ban…"
   }
 }

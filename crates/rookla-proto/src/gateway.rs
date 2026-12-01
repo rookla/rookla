@@ -32,6 +32,9 @@ pub enum ServerEvent {
         /// DMs with users of other servers that are hosted elsewhere.
         #[serde(default)]
         remote_dms: Vec<RemoteDm>,
+        /// DM policy and block list; only for users of this server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        privacy: Option<crate::moderation::PrivacySettings>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -90,6 +93,9 @@ pub enum ServerEvent {
         channel_id: Snowflake,
         user_id: Snowflake,
     },
+
+    /// The user's DM policy or block list changed (home server only).
+    PrivacyUpdate(crate::moderation::PrivacySettings),
 }
 
 #[cfg(test)]

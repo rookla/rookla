@@ -552,9 +552,9 @@ async fn roles_and_permissions(db: PgPool) {
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn direct_messages(db: PgPool) {
     let srv = spawn(db).await;
-    let alice = srv.register("alice").await;
-    let bob = srv.register("bob").await;
-    let carol = srv.register("carol").await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let carol = srv.register_open("carol").await;
 
     let dm: Channel = srv
         .ok(

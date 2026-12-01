@@ -91,7 +91,24 @@ pub struct DmNotification {
     pub from: UserId,
     pub from_display_name: String,
     pub to: UserId,
+    /// The origin server vouches that sender and recipient share a guild
+    /// hosted there (for the recipient's [`crate::moderation::DmPolicy`]).
+    #[serde(default)]
+    pub shares_guild: bool,
 }
+
+/// `POST /s2s/dm/block`: a user of the origin server blocked (or
+/// unblocked) the other participant of a DM hosted on the receiving server.
+/// While any participant blocks, nobody can send messages in the DM.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DmBlockNotification {
+    pub channel_id: Snowflake,
+    pub user: UserId,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Empty {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DmNotificationResponse {

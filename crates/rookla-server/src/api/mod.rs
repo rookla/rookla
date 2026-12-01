@@ -10,6 +10,7 @@ mod invites;
 mod messages;
 pub mod moderation;
 pub mod perms;
+pub mod privacy;
 pub mod reports;
 mod roles;
 pub mod users;
@@ -39,6 +40,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/password", post(account::change_password))
         .route("/users/@me/reports", get(reports::mine))
         .route("/users/@me/guilds", get(users::my_guilds))
+        .route(
+            "/users/@me/privacy",
+            get(privacy::get).patch(privacy::update),
+        )
+        .route(
+            "/users/@me/blocks/{handle}",
+            put(privacy::block).delete(privacy::unblock),
+        )
         .route(
             "/users/@me/channels",
             get(users::my_dms).post(users::create_dm),

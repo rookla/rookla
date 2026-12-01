@@ -5,12 +5,63 @@ import { changePassword, myReports, updateMe, type Report } from "../../api/mode
 import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
+import type { DmPolicy } from "../../api/types";
+import { setBlocked, setDmPolicy } from "../../store/privacy";
 import { Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "profile" | "password" | "encryption" | "reports";
+type Tab = "profile" | "password" | "privacy" | "encryption" | "reports";
+
+const DM_POLICIES: DmPolicy[] = ["everyone", "shared_guilds", "nobody"];
+
+function Privacy() {
+  const { t } = useTranslation();
+  const privacy = useChat((s) => s.privacy);
+  const { error, busy, run } = useAction();
+
+  if (!privacy) return <p className="muted">{t("common.loading")}</p>;
+  return (
+    <div className="stack">
+      <fieldset className="choice-list" disabled={busy}>
+        <legend>{t("privacy.dmPolicy")}</legend>
+        {DM_POLICIES.map((policy) => (
+          <label key={policy}>
+            <input
+              type="radio"
+              name="dm-policy"
+              checked={privacy.dm_policy === policy}
+              onChange={() => void run(() => setDmPolicy(policy))}
+            />
+            <span>
+              {t(`privacy.policy.${policy}`)}
+              <span className="muted small"> — {t(`privacy.policyHint.${policy}`)}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="muted small">{t("privacy.policyNote")}</p>
+      <h3 className="section-title">{t("privacy.blockedUsers")}</h3>
+      {privacy.blocked.length === 0 ? (
+        <p className="muted">{t("privacy.noneBlocked")}</p>
+      ) : (
+        <ul className="blocked-list">
+          {privacy.blocked.map((handle) => (
+            <li key={handle}>
+              <code>{handle}</code>
+              <button type="button" className="secondary small" disabled={busy} onClick={() => void run(() => setBlocked(handle, false))}>
+                {t("privacy.unblock")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">{t("privacy.blockNote")}</p>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
 
 /** Client of the home server, where the account lives. */
 function useHomeApi(): ApiClient {
@@ -128,7 +179,7 @@ function MyReports() {
 export function AccountModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "encryption", "reports"];
+  const tabs: Tab[] = ["profile", "password", "privacy", "encryption", "reports"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -148,6 +199,7 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
       <div className="stack">
         {tab === "profile" && <Profile />}
         {tab === "password" && <Password />}
+        {tab === "privacy" && <Privacy />}
         {tab === "encryption" && <EncryptionSettings />}
         {tab === "reports" && <MyReports />}
       </div>

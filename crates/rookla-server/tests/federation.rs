@@ -362,8 +362,8 @@ async fn federation_policy_is_enforced(db: PgPool) {
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn federated_direct_messages(db: PgPool) {
     let (a, b) = pair(db).await;
-    let alice = a.register("alice").await;
-    let bob = b.register("bob").await;
+    let alice = a.register_open("alice").await;
+    let bob = b.register_open("bob").await;
     let (mut bob_ws, ready) = connect(&b, &bob.token).await;
     assert_eq!(ready["d"]["remote_dms"].as_array().unwrap().len(), 0);
 
@@ -494,7 +494,7 @@ fn signed_headers(
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn s2s_signatures_are_verified(db: PgPool) {
     let (a, b) = pair(db).await;
-    let _bob = b.register("bob").await;
+    let _bob = b.register_open("bob").await;
     let key_id = format!(
         "ed25519:{}",
         &URL_SAFE_NO_PAD.encode(a.signing_key.verifying_key().as_bytes())[..8]

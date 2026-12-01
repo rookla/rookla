@@ -163,7 +163,11 @@
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
     "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
-    "channel_too_large": "Dieser Kanal hat zu viele Geräte von Mitgliedern (mehr als 200), um verschlüsselt zu werden."
+    "channel_too_large": "Dieser Kanal hat zu viele Geräte von Mitgliedern (mehr als 200), um verschlüsselt zu werden.",
+    "dm_not_allowed": "Diese Person nimmt keine Direktnachrichten von dir an.",
+    "dm_blocked": "Hier können keine Nachrichten gesendet werden, solange einer von euch den anderen blockiert.",
+    "invalid_handle": "Das ist kein gültiger Benutzer-Handle.",
+    "too_many_blocks": "Deine Blockierliste ist voll."
   },
   "settings": {
     "tabs": {
@@ -357,8 +361,9 @@
     "tabs": {
       "profile": "Profil",
       "password": "Passwort",
-      "reports": "Meine Meldungen",
-      "encryption": "Verschlüsselung"
+      "privacy": "Privatsphäre",
+      "encryption": "Verschlüsselung",
+      "reports": "Meine Meldungen"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -473,5 +478,32 @@
     "beforeJoin": "Gesendet, bevor dieses Gerät dem Gespräch beigetreten ist.",
     "thisDeviceLabel": "Dieses Gerät",
     "enableConfirmChannel": "Ab jetzt sind Nachrichten in diesem Kanal Ende-zu-Ende-verschlüsselt. Das lässt sich nicht rückgängig machen. Frühere Nachrichten bleiben unverschlüsselt. Wer später dazukommt, kann nur Nachrichten ab dem eigenen Beitritt lesen, und der Kanal ist auf 200 Geräte begrenzt."
+  },
+  "privacy": {
+    "dmPolicy": "Wer darf dir eine Direktnachricht schreiben?",
+    "policy": {
+      "everyone": "Alle",
+      "shared_guilds": "Leute aus meinen Communities",
+      "nobody": "Niemand"
+    },
+    "policyHint": {
+      "everyone": "jeder auf jedem verbundenen Server",
+      "shared_guilds": "Leute, die mit dir in einer Community sind",
+      "nobody": "keine neuen Direktnachrichten"
+    },
+    "policyNote": "Bestehende Unterhaltungen sind davon nicht betroffen.",
+    "blockedUsers": "Blockierte Benutzer",
+    "noneBlocked": "Du hast niemanden blockiert.",
+    "blockNote": "Blockierte Benutzer können dir keine Direktnachrichten schreiben, bestehende Unterhaltungen werden für euch beide geschlossen und ihre Nachrichten in Communities werden ausgeblendet.",
+    "block": "Blockieren",
+    "unblock": "Blockierung aufheben",
+    "blocked": "Blockiert",
+    "blockTitle": "{{name}} blockieren?",
+    "blockConfirm": "Die Person kann dir keine Direktnachrichten mehr schicken und ihre Nachrichten werden ausgeblendet. Sie wird nicht benachrichtigt.",
+    "blockedMessage": "Nachricht von einem blockierten Benutzer.",
+    "show": "Anzeigen",
+    "youBlocked": "Du hast diese Person blockiert. Heb die Blockierung auf, um Nachrichten zu senden.",
+    "message": "Nachricht senden",
+    "moderate": "Kicken oder bannen…"
   }
 }

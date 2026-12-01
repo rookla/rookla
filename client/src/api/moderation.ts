@@ -2,7 +2,7 @@
 // Mirrors `crates/rookla-proto/src/moderation.rs`.
 
 import type { ApiClient } from "./client";
-import type { Id, User } from "./types";
+import type { DmPolicy, Id, PrivacySettings, User } from "./types";
 
 export interface Account {
   user: User;
@@ -88,6 +88,12 @@ export const changePassword = (api: ApiClient, current: string, next: string) =>
     current_password: current,
     new_password: next,
   });
+export const updatePrivacy = (api: ApiClient, dmPolicy: DmPolicy) =>
+  api.request<PrivacySettings>("PATCH", "/users/@me/privacy", { dm_policy: dmPolicy });
+export const blockUser = (api: ApiClient, handle: string) =>
+  api.request<PrivacySettings>("PUT", `/users/@me/blocks/${encodeURIComponent(handle)}`);
+export const unblockUser = (api: ApiClient, handle: string) =>
+  api.request<PrivacySettings>("DELETE", `/users/@me/blocks/${encodeURIComponent(handle)}`);
 export const myReports = (api: ApiClient) => api.request<Report[]>("GET", "/users/@me/reports");
 
 // ------------------------------------------------------------ moderation

@@ -186,6 +186,32 @@ claim. Logging out, refresh token reuse, a password change or a suspension
 revokes sessions: their access tokens are rejected immediately (even
 before expiry) and their gateway connections are closed with 4005.
 
+### DM privacy and blocking – *implemented*
+
+Kept at the user's home server (remote sessions get 400 `remote_user`).
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET    | `/users/@me/privacy` | `{dm_policy, blocked: [handle]}` |
+| PATCH  | `/users/@me/privacy` `{dm_policy}` | `everyone` \| `shared_guilds` (default) \| `nobody` |
+| PUT    | `/users/@me/blocks/{handle}` | URL-encoded handle; returns the settings; max. 1000 |
+| DELETE | `/users/@me/blocks/{handle}` | returns the settings |
+
+Changes are sent to all of the user's sessions as `PRIVACY_UPDATE` (same
+payload); `READY` from the home server carries them as `privacy`.
+
+- **New DMs** are checked by the recipient's home server: refused with 403
+  `dm_not_allowed` if the recipient blocks the sender, has `nobody`, or has
+  `shared_guilds` and no shared guild is known. A shared guild counts if it
+  is on the recipient's server or the hosting server vouches for one there
+  (`shares_guild` in `/s2s/dm`). Guilds on third servers are not seen.
+  Existing DMs are not affected by the policy.
+- **Blocking** closes existing DMs in both directions: sending fails with
+  403 `dm_blocked` while any participant blocks; history stays readable.
+  The home server marks locally hosted DMs and forwards the block to the
+  hosting server of remote ones (`/s2s/dm/block`, best effort). Hiding a
+  blocked user's guild messages is up to the client.
+
 ### Moderation – *implemented*
 
 | Method | Path | Permission |
@@ -416,7 +442,8 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
 1. Client sends `{"op":"identify","d":{"token":"<access token>"}}` within
    10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
-   heartbeat_interval_ms}}`.
+   remote_dms, privacy?, heartbeat_interval_ms}}` (`privacy` only for
+   users of this server).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
    server answers `HEARTBEAT_ACK` and closes the connection after 45 s
    without a heartbeat.
@@ -425,7 +452,8 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
-`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`.
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
+`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`.
 Channel-scoped events are only delivered for channels the receiver can
 view. If a permission change hides a channel, the client receives
 `CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.
@@ -519,15 +547,23 @@ A DM lives on the server of the user who opens it. When `@alice:A` opens a DM
 with `@bob:B`, A first sends B the signed request `POST {api_base_url}/s2s/dm`:
 
 ```json
-{ "channel_id": "…", "from": "@alice:A", "from_display_name": "Alice", "to": "@bob:B" }
+{ "channel_id": "…", "from": "@alice:A", "from_display_name": "Alice", "to": "@bob:B",
+  "shares_guild": true }
 ```
 
 B checks that `from` belongs to A and `to` is a local user (404 otherwise),
+applies Bob's DM policy and block list (403 `dm_not_allowed`, which A passes
+on to Alice; `shares_guild` is A's claim that both are in a guild on A),
 stores the link, answers `{ "display_name": "Bob" }` and sends Bob's clients
 `REMOTE_DM_CREATE {server, channel_id, with, with_display_name}`. `READY`
 contains these links as `remote_dms`; `GET /users/@me/remote-dms` lists them.
 Bob's client then opens a federated session at A, where the DM appears as a
 normal DM channel.
+
+When Bob blocks or unblocks Alice, B tells A with the signed
+`POST /s2s/dm/block {channel_id, user: "@bob:B", blocked}`; A checks that
+`user` belongs to B and is a participant of that DM and sets or clears the
+block (sending then fails with `dm_blocked`).
 
 ### Signed S2S requests
 

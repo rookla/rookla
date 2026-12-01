@@ -7,6 +7,7 @@ import { hasPermission, Permission } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { findChannel, openEncryptedChannel, restoreHistory, sendEncrypted, useE2ee } from "../store/e2ee";
+import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -14,6 +15,7 @@ import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
 import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
 import { dmTitle } from "./Sidebar";
+import { toggleBlock, UserCard } from "./UserCard";
 
 const PAGE_SIZE = 50;
 
@@ -61,8 +63,11 @@ function MessageItem({
   const encrypted = !!message.encrypted;
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
+  const [card, setCard] = useState(false);
+  const [reveal, setReveal] = useState(false);
   const [draft, setDraft] = useState(display.body ?? "");
   const own = me?.handle === message.author.handle;
+  const hidden = useIsBlocked(message.author.handle) && !reveal;
   const time = new Date(message.created_at);
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     dateStyle: "short",
@@ -133,9 +138,9 @@ function MessageItem({
       <div className="message-body">
         {!grouped && (
           <div className="message-meta">
-            <span className="author" title={message.author.handle}>
+            <button type="button" className="author" title={message.author.handle} onClick={() => setCard(true)}>
               {message.author.display_name}
-            </span>
+            </button>
             <time dateTime={message.created_at}>{fmt.format(time)}</time>
           </div>
         )}
@@ -150,6 +155,13 @@ function MessageItem({
               onKeyDown={onEditKey}
             />
             <div className="muted small">{t("chat.editHint")}</div>
+          </div>
+        ) : hidden ? (
+          <div className="content muted blocked-message">
+            {t("privacy.blockedMessage")}
+            <button type="button" className="link-button" onClick={() => setReveal(true)}>
+              {t("privacy.show")}
+            </button>
           </div>
         ) : problem ? (
           <div className={`content muted ${display.problem === "sender_mismatch" ? "error" : ""}`}>
@@ -182,6 +194,7 @@ function MessageItem({
           )}
         </div>
       )}
+      {card && <UserCard user={message.author} onClose={() => setCard(false)} />}
       {reporting && (
         <ReportModal
           message={message}
@@ -212,6 +225,9 @@ export function ChatView() {
   const canModerate = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_MESSAGES);
   const canManageChannel = !isDm && perms !== null && hasPermission(perms, Permission.MANAGE_CHANNELS);
   const title = channel ? (isDm ? dmTitle(channel, me) : (channel.name ?? "")) : "";
+  // The other participant of a DM (DMs have exactly two).
+  const peer = isDm ? channel?.recipients?.find((u) => u.handle !== me?.handle) : undefined;
+  const peerBlocked = useIsBlocked(peer?.handle);
   const encrypted = !!channel?.encrypted;
   const e2eeStatus = useE2ee((s) => s.status);
   const channelStatus = useE2ee((s) => (channel ? s.channels[channel.key] : undefined));
@@ -330,7 +346,9 @@ export function ChatView() {
   const items = resolveMessages(history?.items ?? [], (id) => decrypted[keyOf(channel.server, id)]).map((d) =>
     d.problem === "pending" && joinedAt && BigInt(d.message.id) < BigInt(joinedAt) ? { ...d, problem: "before_join" } : d,
   );
-  const composerBlocked = !encrypted
+  const composerBlocked = peerBlocked
+    ? t("privacy.youBlocked")
+    : !encrypted
     ? null
     : e2eeStatus === "locked"
       ? t("e2ee.lockedTab")
@@ -362,6 +380,17 @@ export function ChatView() {
         {!encrypted && (isDm || canManageChannel) && channel.kind === (isDm ? "dm" : "text") && (
           <button type="button" className="e2ee-badge off" title={t("e2ee.notEncryptedHint")} onClick={() => void encrypt()}>
             🔓 {t("e2ee.notEncrypted")}
+          </button>
+        )}
+        {peer && (
+          <button
+            type="button"
+            className="secondary small"
+            onClick={() =>
+              void toggleBlock(t, peer, peerBlocked).catch((err) => alertDialog(t("common.error"), errorText(t, err)))
+            }
+          >
+            {peerBlocked ? t("privacy.unblock") : t("privacy.block")}
           </button>
         )}
       </header>
