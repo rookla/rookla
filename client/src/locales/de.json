@@ -74,7 +74,9 @@
     "loadOlder": "Ältere Nachrichten laden",
     "editHint": "Enter zum Speichern · Esc zum Abbrechen",
     "confirmDelete": "Diese Nachricht löschen?",
-    "sendFailed": "Nachricht konnte nicht gesendet werden."
+    "sendFailed": "Nachricht konnte nicht gesendet werden.",
+    "unknownUser": "unbekannte Person",
+    "mentionSuggestions": "Personen zum Erwähnen"
   },
   "members": {
     "title": "Mitglieder — {{count}}",
@@ -363,7 +365,8 @@
       "password": "Passwort",
       "privacy": "Privatsphäre",
       "encryption": "Verschlüsselung",
-      "reports": "Meine Meldungen"
+      "reports": "Meine Meldungen",
+      "notifications": "Benachrichtigungen"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -542,5 +545,22 @@
     "text": "„{{name}}“ wurde am {{date}} hinzugefügt und kann ab jetzt deine verschlüsselten Gespräche lesen. Wenn du das nicht warst, entferne es und ändere dein Passwort.",
     "wasMe": "Das war ich",
     "removeConfirm": "„{{name}}“ aus deinem Konto entfernen? Es kann dann keine neuen verschlüsselten Nachrichten mehr lesen."
+  },
+  "unread": {
+    "unread": "ungelesen",
+    "newMessages": "Neue Nachrichten",
+    "mentions_one": "{{count}} Erwähnung",
+    "mentions_other": "{{count}} Erwähnungen"
+  },
+  "notifications": {
+    "title": "Benachrichtigungen",
+    "encryptedMessage": "Neue verschlüsselte Nachricht",
+    "enable": "Benachrichtigungen für Direktnachrichten und Erwähnungen anzeigen",
+    "hint": "Benachrichtigungen werden pro Browser bzw. Gerät eingestellt.",
+    "denied": "Benachrichtigungen sind für diese Seite blockiert. Erlaube sie in den Website-Einstellungen des Browsers.",
+    "unsupported": "Dieser Browser unterstützt keine Benachrichtigungen.",
+    "test": "Testbenachrichtigung senden",
+    "testTitle": "Rookla",
+    "testBody": "Benachrichtigungen funktionieren."
   }
 }

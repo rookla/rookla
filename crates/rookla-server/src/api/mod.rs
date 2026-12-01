@@ -11,6 +11,7 @@ mod messages;
 pub mod moderation;
 pub mod perms;
 pub mod privacy;
+pub mod read_states;
 pub mod reports;
 mod roles;
 pub mod users;
@@ -128,6 +129,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/channels/{channel_id}/messages",
             get(messages::history).post(messages::send),
         )
+        .route("/channels/{channel_id}/ack", post(read_states::ack))
         .route(
             "/channels/{channel_id}/messages/{message_id}",
             patch(messages::edit).delete(messages::delete),

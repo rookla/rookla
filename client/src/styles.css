@@ -1559,3 +1559,132 @@ button.author:hover {
 .own-device-alert p {
   margin: 0 0 8px;
 }
+
+/* ---------------------------------------------------- unread & mentions */
+
+.mention-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--error);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.rail-item .mention-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  line-height: 14px;
+  border: 2px solid var(--rail);
+  height: 20px;
+  min-width: 20px;
+  border-radius: 10px;
+}
+
+/* Pill left of guilds with unread channels. */
+.rail-item.unread::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 4px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 0 4px 4px 0;
+  background: var(--text);
+}
+
+.channel-list button .channel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-list button.unread {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.new-messages-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 16px;
+  color: var(--error);
+  font-size: 0.75rem;
+  font-weight: 600;
+  list-style: none;
+}
+
+.new-messages-divider::before,
+.new-messages-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--error);
+}
+
+.mention {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--active);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.mention.me {
+  background: rgba(178, 106, 0, 0.18);
+  color: var(--warn);
+}
+
+.message.mentioned {
+  background: rgba(178, 106, 0, 0.08);
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+
+.message.mentioned:hover {
+  background: rgba(178, 106, 0, 0.12);
+}
+
+.composer-input {
+  position: relative;
+}
+
+.mention-suggestions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  z-index: 5;
+}
+
+.mention-suggestions button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.mention-suggestions li[aria-selected="true"] button,
+.mention-suggestions button:hover {
+  background: var(--active);
+}

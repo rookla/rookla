@@ -17,7 +17,7 @@ use axum::extract::ws::{
 };
 use axum::extract::State;
 use axum::response::Response;
-use rookla_proto::api::Channel;
+use rookla_proto::api::{Channel, ChannelKind};
 use rookla_proto::gateway::{ClientOp, ServerEvent};
 use rookla_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
@@ -401,6 +401,17 @@ async fn build_ready(
     let dm_channels = list_dms(state, user_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
+    // Read states of every text channel and DM in the payload.
+    let channel_ids: Vec<Snowflake> = guilds
+        .iter()
+        .flat_map(|g| g.channels.iter())
+        .chain(dm_channels.iter())
+        .filter(|c| c.kind != ChannelKind::Voice)
+        .map(|c| c.id)
+        .collect();
+    let read_states = crate::api::read_states::load_read_states(state, user_id, &channel_ids)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let privacy = if user.handle.server_name() == state.config.server_name {
         Some(
             crate::api::privacy::load_privacy(state, user_id)
@@ -418,6 +429,7 @@ async fn build_ready(
             dm_channels,
             remote_dms,
             privacy,
+            read_states,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

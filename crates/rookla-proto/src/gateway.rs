@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Channel, Guild, GuildDetail, Member, Message, Role, User};
+use crate::api::{Channel, Guild, GuildDetail, Member, Message, ReadState, Role, User};
 use crate::federation::RemoteDm;
 use crate::voice::VoiceState;
 use crate::Snowflake;
@@ -35,6 +35,9 @@ pub enum ServerEvent {
         /// DM policy and block list; only for users of this server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         privacy: Option<crate::moderation::PrivacySettings>,
+        /// Read positions of all text channels and DMs in this payload.
+        #[serde(default)]
+        read_states: Vec<ReadState>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -77,6 +80,12 @@ pub enum ServerEvent {
     MessageDelete {
         id: Snowflake,
         channel_id: Snowflake,
+    },
+
+    /// The user read a channel up to `message_id` (on any device).
+    MessageAck {
+        channel_id: Snowflake,
+        message_id: Snowflake,
     },
 
     /// A user on another server opened a DM hosted on that server.

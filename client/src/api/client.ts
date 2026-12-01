@@ -331,4 +331,7 @@ export class ApiClient {
     this.request<Message>("PATCH", `/channels/${channelId}/messages/${messageId}`, { content });
   deleteMessage = (channelId: string, messageId: string) =>
     this.request<void>("DELETE", `/channels/${channelId}/messages/${messageId}`);
+  /** Marks a channel read up to `messageId`. */
+  ack = (channelId: string, messageId: string) =>
+    this.request<void>("POST", `/channels/${channelId}/ack`, { message_id: messageId });
 }

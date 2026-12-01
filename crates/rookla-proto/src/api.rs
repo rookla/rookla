@@ -17,6 +17,10 @@ pub mod limits {
     pub const MESSAGE_MAX: usize = 4000;
     pub const HISTORY_LIMIT_DEFAULT: u32 = 50;
     pub const HISTORY_LIMIT_MAX: u32 = 100;
+    /// Distinct users one message can mention; more are not notified.
+    pub const MENTIONS_MAX: usize = 50;
+    /// Unread counts (DM messages, mentions) are capped at this value.
+    pub const UNREAD_COUNT_MAX: u32 = 99;
 }
 
 // ---------------------------------------------------------------- models
@@ -127,6 +131,8 @@ pub struct Member {
     pub joined_at: OffsetDateTime,
 }
 
+/// `content` may mention users as `<@id>` (ids local to the hosting
+/// server); clients render them as names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: Snowflake,
@@ -143,6 +149,25 @@ pub struct Message {
     /// Set in encrypted channels; `content` is empty then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<crate::e2ee::EncryptedContent>,
+}
+
+/// The user's read position in one channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadState {
+    pub channel_id: Snowflake,
+    /// Newest message in the channel (MLS commits are not messages here).
+    pub last_message_id: Option<Snowflake>,
+    /// Newest message the user has read; `None` if never opened.
+    pub last_read_id: Option<Snowflake>,
+    /// Unread messages that mention the user; in DMs every unread message
+    /// from someone else counts. Capped at [`limits::UNREAD_COUNT_MAX`].
+    pub mention_count: u32,
+}
+
+/// Marks a channel as read up to (and including) a message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AckRequest {
+    pub message_id: Snowflake,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

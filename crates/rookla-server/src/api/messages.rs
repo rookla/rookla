@@ -200,6 +200,7 @@ pub async fn send(
             row.kind == super::KIND_DM,
         )
         .await?;
+        super::read_states::mark_read(&state, me, channel_id, id).await?;
         let row = fetch_message(&state, channel_id, id).await?;
         let message = to_message(&state, row, req.nonce);
         publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
@@ -223,6 +224,9 @@ pub async fn send(
     .bind(&content)
     .execute(&state.db)
     .await?;
+    super::read_states::store_mentions(&state, &access, channel_id, id, me, &content).await?;
+    // Writing in a channel means having read it.
+    super::read_states::mark_read(&state, me, channel_id, id).await?;
     let row = fetch_message(&state, channel_id, id).await?;
     let message = to_message(&state, row, req.nonce);
     publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
@@ -252,6 +256,8 @@ pub async fn edit(
         .bind(db_id(message_id))
         .bind(&content)
         .execute(&state.db)
+        .await?;
+    super::read_states::store_mentions(&state, &access, channel_id, message_id, me, &content)
         .await?;
     let row = fetch_message(&state, channel_id, message_id).await?;
     let message = to_message(&state, row, None);

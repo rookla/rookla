@@ -74,7 +74,9 @@
     "loadOlder": "Load older messages",
     "editHint": "Enter to save · Esc to cancel",
     "confirmDelete": "Delete this message?",
-    "sendFailed": "Message could not be sent."
+    "sendFailed": "Message could not be sent.",
+    "unknownUser": "unknown user",
+    "mentionSuggestions": "People to mention"
   },
   "members": {
     "title": "Members — {{count}}",
@@ -363,7 +365,8 @@
       "password": "Password",
       "privacy": "Privacy",
       "encryption": "Encryption",
-      "reports": "My reports"
+      "reports": "My reports",
+      "notifications": "Notifications"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -542,5 +545,22 @@
     "text": "“{{name}}” was added on {{date}} and can read your encrypted conversations from now on. If that wasn't you, remove it and change your password.",
     "wasMe": "That was me",
     "removeConfirm": "Remove “{{name}}” from your account? It can no longer read new encrypted messages."
+  },
+  "unread": {
+    "unread": "unread",
+    "newMessages": "New messages",
+    "mentions_one": "{{count}} mention",
+    "mentions_other": "{{count}} mentions"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "encryptedMessage": "New encrypted message",
+    "enable": "Show notifications for direct messages and mentions",
+    "hint": "Notifications are set per browser or device.",
+    "denied": "Notifications are blocked for this site. Allow them in the browser's site settings.",
+    "unsupported": "This browser does not support notifications.",
+    "test": "Send a test notification",
+    "testTitle": "Rookla",
+    "testBody": "Notifications work."
   }
 }

@@ -183,3 +183,55 @@ describe("privacy", () => {
     expect(useChat.getState().privacy?.dm_policy).toBe("everyone");
   });
 });
+
+describe("read states", () => {
+  const dmChannel = { id: "50", kind: "dm" as const, guild_id: null, name: null, topic: null, position: 0 };
+  const other = { id: "2", handle: "@b:home.example", display_name: "B" };
+  const from = (author: typeof user, id: string, channel: string, content = "x"): ServerEvent => ({
+    t: "MESSAGE_CREATE",
+    d: { ...msg(id, content), author, channel_id: channel },
+  });
+
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    useChat.getState().apply({
+      t: "READY",
+      d: {
+        user,
+        guilds: [guild()],
+        dm_channels: [dmChannel],
+        read_states: [{ channel_id: "11", last_message_id: "5", last_read_id: "5", mention_count: 0 }],
+        heartbeat_interval_ms: 30000,
+      },
+    });
+  });
+
+  const read = (id: string) => useChat.getState().readStates[keyOf(HOME, id)];
+
+  it("counts mentions in guilds and every message in DMs", () => {
+    const { apply } = useChat.getState();
+    apply(from(other, "6", "11", "hello"));
+    apply(from(other, "7", "11", "hi <@1>"));
+    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "5", mentions: 1 });
+    apply(from(other, "8", "50"));
+    apply(from(other, "9", "50"));
+    expect(read("50")?.mentions).toBe(2);
+  });
+
+  it("clears on ack and on own messages", () => {
+    const { apply } = useChat.getState();
+    apply(from(other, "6", "11", "<@1>"));
+    apply(from(other, "7", "11", "<@1>"));
+    apply({ t: "MESSAGE_ACK", d: { channel_id: "11", message_id: "6" } });
+    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "6", mentions: 2 });
+    apply({ t: "MESSAGE_ACK", d: { channel_id: "11", message_id: "7" } });
+    expect(read("11")?.mentions).toBe(0);
+    apply(from(other, "8", "50"));
+    apply(from(user, "9", "50"));
+    expect(read("50")).toEqual({ lastMessageId: "9", lastReadId: "9", mentions: 0 });
+    // Acks never move back.
+    apply({ t: "MESSAGE_ACK", d: { channel_id: "50", message_id: "8" } });
+    expect(read("50")?.lastReadId).toBe("9");
+  });
+});

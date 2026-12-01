@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type Channel, type User } from "../api/types";
-import { keyOf, useChat, type GuildEntry } from "../store/chat";
+import { isUnread, keyOf, useChat, type GuildEntry, type Key } from "../store/chat";
 import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -14,6 +14,60 @@ import { AccountModal } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
 import { VoiceChannelList, VoicePanel } from "./voice/Voice";
+import { MentionBadge } from "./GuildRail";
+
+/** Unread flag and mention count of one channel. */
+function useChannelUnread(key: Key): { unread: boolean; mentions: number } {
+  const unread = useChat((s) => isUnread(s.readStates[key]));
+  const mentions = useChat((s) => (unread ? (s.readStates[key]?.mentions ?? 0) : 0));
+  return { unread, mentions };
+}
+
+function TextChannelButton({
+  channelKey,
+  name,
+  active,
+  onSelect,
+}: {
+  channelKey: Key;
+  name: string;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useTranslation();
+  const { unread, mentions } = useChannelUnread(channelKey);
+  return (
+    <button
+      type="button"
+      className={`${active ? "active" : ""} ${unread ? "unread" : ""}`}
+      aria-label={unread ? `${name} (${t("unread.unread")})` : undefined}
+      onClick={onSelect}
+    >
+      <span className="hash" aria-hidden="true">
+        #
+      </span>
+      <span className="channel-name">{name}</span>
+      <MentionBadge count={mentions} />
+    </button>
+  );
+}
+
+function DmButton({ channelKey, title, active, onSelect }: { channelKey: Key; title: string; active: boolean; onSelect: () => void }) {
+  const { t } = useTranslation();
+  const { unread, mentions } = useChannelUnread(channelKey);
+  return (
+    <button
+      type="button"
+      className={`${active ? "active" : ""} ${unread ? "unread" : ""}`}
+      aria-label={unread ? `${title} (${t("unread.unread")})` : undefined}
+      onClick={onSelect}
+    >
+      <Avatar name={title} size={24} />
+      <span className="channel-name">{title}</span>
+      <MentionBadge count={mentions} />
+    </button>
+  );
+}
 
 /** The other participant(s) of a DM, as seen by `me` (compared by handle,
  * because user ids differ between servers). */
@@ -128,16 +182,12 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         <ul className="channel-list">
           {textChannels.map((c) => (
             <li key={c.key} className="channel-item">
-              <button
-                type="button"
-                className={c.key === selected ? "active" : ""}
-                onClick={() => select(guild.key, c.key)}
-              >
-                <span className="hash" aria-hidden="true">
-                  #
-                </span>
-                {c.name}
-              </button>
+              <TextChannelButton
+                channelKey={c.key}
+                name={c.name ?? ""}
+                active={c.key === selected}
+                onSelect={() => select(guild.key, c.key)}
+              />
               {gear(c)}
             </li>
           ))}
@@ -214,14 +264,12 @@ function DirectMessages() {
             const title = dmTitle(c, me);
             return (
               <li key={c.key}>
-                <button
-                  type="button"
-                  className={c.key === selected ? "active" : ""}
-                  onClick={() => select("@me", c.key)}
-                >
-                  <Avatar name={title} size={24} />
-                  {title}
-                </button>
+                <DmButton
+                  channelKey={c.key}
+                  title={title}
+                  active={c.key === selected}
+                  onSelect={() => select("@me", c.key)}
+                />
               </li>
             );
           })}

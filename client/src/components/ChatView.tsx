@@ -1,11 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
 import { enableEncryption } from "../api/e2ee";
-import { hasPermission, Permission } from "../api/types";
+import { hasPermission, Permission, type User } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
+import { fromWire, mentionsUser, toWire } from "../mentions";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
+import { useGuildMembers } from "../store/hooks";
 import {
   findChannel,
   openEncryptedChannel,
@@ -21,6 +32,7 @@ import { alertDialog, confirmDialog } from "./dialogs";
 import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
 import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
+import { MentionTextarea, MessageText } from "./MentionInput";
 import { dmTitle } from "./Sidebar";
 import { toggleBlock, UserCard } from "./UserCard";
 
@@ -55,12 +67,18 @@ function MessageItem({
   channel,
   grouped,
   canModerate,
+  people,
+  myId,
 }: {
   display: DisplayMessage;
   /** The channel the message belongs to. */
   channel: ChannelEntry;
   grouped: boolean;
   canModerate: boolean;
+  /** Who can be mentioned in this channel (incl. the user). */
+  people: User[];
+  /** My user id at the channel's server. */
+  myId: string | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
@@ -72,7 +90,7 @@ function MessageItem({
   const [reporting, setReporting] = useState(false);
   const [card, setCard] = useState(false);
   const [reveal, setReveal] = useState(false);
-  const [draft, setDraft] = useState(display.body ?? "");
+  const [draft, setDraft] = useState("");
   const own = me?.handle === message.author.handle;
   const hidden = useIsBlocked(message.author.handle) && !reveal;
   const time = new Date(message.created_at);
@@ -81,8 +99,13 @@ function MessageItem({
     timeStyle: "short",
   });
 
+  function startEdit() {
+    setDraft(fromWire(display.body ?? "", people));
+    setEditing(true);
+  }
+
   async function save() {
-    const content = draft.trim();
+    const content = toWire(draft.trim(), people);
     if (!content || content === display.body) return setEditing(false);
     try {
       if (encrypted) {
@@ -121,7 +144,6 @@ function MessageItem({
       e.preventDefault();
       void save();
     } else if (e.key === "Escape") {
-      setDraft(display.body ?? "");
       setEditing(false);
     }
   }
@@ -138,7 +160,11 @@ function MessageItem({
           : null;
 
   return (
-    <li className={`message ${grouped ? "grouped" : ""}`}>
+    <li
+      className={`message ${grouped ? "grouped" : ""} ${
+        !own && !hidden && mentionsUser(display.body ?? "", myId) ? "mentioned" : ""
+      }`}
+    >
       <div className="message-gutter">
         {!grouped && <Avatar name={message.author.display_name} />}
       </div>
@@ -153,12 +179,13 @@ function MessageItem({
         )}
         {editing ? (
           <div>
-            <textarea
+            <MentionTextarea
               className="edit-box"
               value={draft}
               maxLength={4000}
               autoFocus
-              onChange={(e) => setDraft(e.target.value)}
+              onValueChange={setDraft}
+              candidates={people.filter((u) => u.id !== myId)}
               onKeyDown={onEditKey}
             />
             <div className="muted small">{t("chat.editHint")}</div>
@@ -177,7 +204,7 @@ function MessageItem({
           </div>
         ) : (
           <div className="content">
-            {display.body}
+            <MessageText body={display.body ?? ""} people={people} myId={myId} />
             {display.edited && <span className="muted small"> {t("chat.edited")}</span>}
           </div>
         )}
@@ -185,7 +212,7 @@ function MessageItem({
       {!editing && (
         <div className="message-actions">
           {own && display.body !== null && (
-            <button type="button" className="icon-button" onClick={() => setEditing(true)} title={t("common.edit")} aria-label={t("common.edit")}>
+            <button type="button" className="icon-button" onClick={startEdit} title={t("common.edit")} aria-label={t("common.edit")}>
               ✎
             </button>
           )}
@@ -243,10 +270,16 @@ export function ChatView() {
   const hasBackupKey = useE2ee((s) => s.backup.hasKey);
   const e2eeReady = e2eeStatus === "ready" && channelStatus?.status === "ready";
   const changed = useChangedContacts(encrypted ? channel?.key : undefined, me?.handle);
-  const guildMembers = useChat((s) => (channel?.guild_id ? s.members[keyOf(channel.server, channel.guild_id)] : undefined));
-  const nameOf = (handle: string) =>
-    [...(channel?.recipients ?? []), ...(guildMembers ?? []).map((m) => m.user)].find((u) => u.handle === handle)
-      ?.display_name ?? handle;
+  const guildMembers = useGuildMembers(channel?.guild_id ? keyOf(channel.server, channel.guild_id) : "");
+  const myId = useChat((s) => (channel ? s.meByServer[channel.server]?.id : undefined));
+  const people = useMemo(
+    () => (channel?.guild_id ? (guildMembers ?? []).map((m) => m.user) : (channel?.recipients ?? [])),
+    [channel?.guild_id, channel?.recipients, guildMembers],
+  );
+  const mentionable = useMemo(() => people.filter((u) => u.id !== myId), [people, myId]);
+  // Where "new messages" start: the read position when the channel opened.
+  const [readMarker] = useState(() => (channel ? useChat.getState().readStates[channel.key]?.lastReadId : null));
+  const nameOf = (handle: string) => people.find((u) => u.handle === handle)?.display_name ?? handle;
 
   const loadOlder = useCallback(async () => {
     if (!channel) return;
@@ -305,8 +338,9 @@ export function ChatView() {
   }
 
   async function send() {
-    const content = draft.trim();
-    if (!channel || !content) return;
+    const typed = draft.trim();
+    if (!channel || !typed) return;
+    const content = toWire(typed, people);
     setDraft("");
     setSendError(null);
     stickToBottom.current = true;
@@ -316,7 +350,7 @@ export function ChatView() {
         : await api.sendMessage(channel.id, content, crypto.randomUUID());
       useChat.getState().upsertMessage(sent, channel.server);
     } catch (err) {
-      setDraft(content);
+      setDraft(typed);
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
     }
   }
@@ -431,7 +465,28 @@ export function ChatView() {
               !!prev &&
               prev.author.id === m.author.id &&
               new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < GROUP_WINDOW_MS;
-            return <MessageItem key={m.id} display={d} channel={channel} grouped={grouped} canModerate={canModerate} />;
+            const firstNew =
+              !!readMarker &&
+              m.author.id !== myId &&
+              BigInt(m.id) > BigInt(readMarker) &&
+              (!prev || BigInt(prev.id) <= BigInt(readMarker));
+            return (
+              <Fragment key={m.id}>
+                {firstNew && (
+                  <li className="new-messages-divider" role="separator">
+                    {t("unread.newMessages")}
+                  </li>
+                )}
+                <MessageItem
+                  display={d}
+                  channel={channel}
+                  grouped={grouped && !firstNew}
+                  canModerate={canModerate}
+                  people={people}
+                  myId={myId}
+                />
+              </Fragment>
+            );
           })}
         </ul>
       </div>
@@ -449,12 +504,13 @@ export function ChatView() {
         {composerBlocked ? (
           <p className="muted">{composerBlocked}</p>
         ) : canSend ? (
-          <textarea
+          <MentionTextarea
             value={draft}
             rows={1}
             maxLength={4000}
             placeholder={isDm ? t("chat.placeholderDm", { name: title }) : t("chat.placeholder", { name: title })}
-            onChange={(e) => setDraft(e.target.value)}
+            onValueChange={setDraft}
+            candidates={mentionable}
             onKeyDown={onKey}
           />
         ) : (

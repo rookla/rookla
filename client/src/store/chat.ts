@@ -7,10 +7,12 @@ import type {
   Member,
   Message,
   PrivacySettings,
+  ReadState,
   RemoteDm,
   ServerEvent,
   User,
 } from "../api/types";
+import { mentionsUser } from "../mentions";
 
 /**
  * Ids are only unique per server, so the store keys everything by
@@ -42,6 +44,20 @@ export interface ChannelMessages {
   loading: boolean;
 }
 
+/** Read position of one channel. */
+export interface ChannelRead {
+  lastMessageId: Id | null;
+  lastReadId: Id | null;
+  /** Unread mentions; in DMs every unread message from someone else. */
+  mentions: number;
+}
+
+/** Whether a channel has messages the user hasn't read. */
+export function isUnread(read: ChannelRead | undefined): boolean {
+  if (!read?.lastMessageId) return false;
+  return !read.lastReadId || BigInt(read.lastMessageId) > BigInt(read.lastReadId);
+}
+
 /** `"@me"` selects the direct-message view. Both fields hold keys. */
 export type Selection = { guildId: Key | "@me"; channelId: Key | null };
 
@@ -62,6 +78,8 @@ interface ChatState {
   selection: Selection;
   /** DM policy and blocked handles (from the home server). */
   privacy: PrivacySettings | null;
+  /** Read positions of text channels and DMs. */
+  readStates: Record<Key, ChannelRead>;
 
   reset: () => void;
   setHomeServer: (server: string) => void;
@@ -75,6 +93,8 @@ interface ChatState {
   upsertMessage: (message: Message, server?: string) => void;
   prependHistory: (channelKey: Key, older: Message[], hasMore: boolean) => void;
   setLoading: (channelKey: Key, loading: boolean) => void;
+  /** Marks a channel read up to `messageId` (never moves back). */
+  markRead: (channelKey: Key, messageId: Id) => void;
   /** Forgets everything that came from `server`. */
   dropServer: (server: string) => void;
 }
@@ -91,7 +111,15 @@ const initial = {
   messages: {},
   selection: { guildId: "@me", channelId: null } as Selection,
   privacy: null as PrivacySettings | null,
+  readStates: {} as Record<Key, ChannelRead>,
 };
+
+/** Whether `b` is newer than `a` (anything is newer than nothing). */
+const later = (a: Id | null, b: Id) => !a || BigInt(b) > BigInt(a);
+
+function readEntry(r: ReadState): ChannelRead {
+  return { lastMessageId: r.last_message_id, lastReadId: r.last_read_id, mentions: r.mention_count };
+}
 
 const byPosition = (a: Channel, b: Channel) =>
   a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
@@ -207,6 +235,24 @@ export const useChat = create<ChatState>((set, get) => {
         },
       })),
 
+    markRead: (channelKey, messageId) =>
+      set((s) => {
+        const current = s.readStates[channelKey] ?? { lastMessageId: null, lastReadId: null, mentions: 0 };
+        if (!later(current.lastReadId, messageId)) return s;
+        const caughtUp = !current.lastMessageId || !later(messageId, current.lastMessageId);
+        return {
+          readStates: {
+            ...s.readStates,
+            [channelKey]: {
+              lastMessageId: later(current.lastMessageId, messageId) ? messageId : current.lastMessageId,
+              lastReadId: messageId,
+              // Mentions are only known per channel: clear them once caught up.
+              mentions: caughtUp ? 0 : current.mentions,
+            },
+          },
+        };
+      }),
+
     dropServer: (server) =>
       set((s) => {
         const { [server]: _gone, ...meByServer } = s.meByServer;
@@ -222,6 +268,7 @@ export const useChat = create<ChatState>((set, get) => {
           dms: without(s.dms, server),
           members: without(s.members, server),
           messages: without(s.messages, server),
+          readStates: without(s.readStates, server),
           selection,
         };
       }),
@@ -260,6 +307,10 @@ export const useChat = create<ChatState>((set, get) => {
               ...event.d.guilds.map((g) => gk(g.id)),
             ],
             dms,
+            readStates: {
+              ...without(s.readStates, server),
+              ...Object.fromEntries((event.d.read_states ?? []).map((r) => [gk(r.channel_id), readEntry(r)])),
+            },
             // Drop cached history: events may have been missed while offline.
             messages: without(s.messages, server),
             selection: selectionValid ? sel : { guildId: "@me", channelId: null },
@@ -337,9 +388,39 @@ export const useChat = create<ChatState>((set, get) => {
           if (list) s.setMembers(key, list.filter((x) => x.user.id !== event.d.user_id));
           return;
         }
-        case "MESSAGE_CREATE":
+        case "MESSAGE_CREATE": {
+          const m = event.d;
+          if (m.encrypted?.kind !== "commit") {
+            const key = gk(m.channel_id);
+            const myId = s.meByServer[server]?.id;
+            if (m.author.id === myId) {
+              // Writing in a channel means having read it.
+              s.markRead(key, m.id);
+            } else {
+              const current = get().readStates[key] ?? { lastMessageId: null, lastReadId: null, mentions: 0 };
+              if (later(current.lastMessageId, m.id) && later(current.lastReadId, m.id)) {
+                const counts = key in s.dms || (!m.encrypted && mentionsUser(m.content, myId));
+                set((st) => ({
+                  readStates: {
+                    ...st.readStates,
+                    [key]: {
+                      ...current,
+                      lastMessageId: m.id,
+                      mentions: Math.min(99, current.mentions + (counts ? 1 : 0)),
+                    },
+                  },
+                }));
+              }
+            }
+          }
+          get().upsertMessage(m, server);
+          return;
+        }
         case "MESSAGE_UPDATE":
           s.upsertMessage(event.d, server);
+          return;
+        case "MESSAGE_ACK":
+          s.markRead(gk(event.d.channel_id), event.d.message_id);
           return;
         case "MESSAGE_DELETE": {
           const key = gk(event.d.channel_id);

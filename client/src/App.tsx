@@ -10,6 +10,7 @@ import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
 import { VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
+import { useReadTracking } from "./store/notifications";
 import { useSession } from "./store/session";
 
 function Shell() {
@@ -21,6 +22,7 @@ function Shell() {
   const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
   const voiceChannel = guild?.channels.find((c) => c.key === channelId && c.kind === "voice");
   useVoiceLifecycle();
+  useReadTracking();
 
   if (!ready) {
     return (

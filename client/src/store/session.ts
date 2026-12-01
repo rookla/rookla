@@ -13,6 +13,7 @@ import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
+import { notifyMessage } from "./notifications";
 
 interface SessionState {
   /** Client of the home server (the account the user logged in with). */
@@ -53,6 +54,7 @@ export const useSession = create<SessionState>((set, get) => {
       void startE2ee(api, event.d.user.handle);
     }
     handleE2eeEvent(server, event);
+    if (event.t === "MESSAGE_CREATE") notifyMessage(server, event.d);
 
     // My effective permissions may have changed: reload the guild.
     const myId = chat.meByServer[server]?.id;

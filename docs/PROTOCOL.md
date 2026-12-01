@@ -101,12 +101,30 @@ existence is not revealed.
 | POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES |
 | PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
+| POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
 | GET    | `/invites/{code}` | logged in |
 | POST   | `/invites/{code}` | logged in (joins the guild) |
 
 History is returned newest first; page with `before=<oldest id>`
 (`limit` 1–100, default 50). Messages are 1–4000 characters.
+
+### Mentions and read states – *implemented*
+
+Message content mentions a user as `<@id>` with the user's id on the
+server hosting the channel; clients show it as `@Display Name`. The server
+records mentions of guild members in plaintext guild messages (at most 50
+per message, never the author). Encrypted messages carry no server-visible
+mentions.
+
+Each user has one read position per text channel and DM, stored on the
+hosting server. Sending a message moves the author's position to it;
+`POST /channels/{id}/ack` moves it forward (never back) and sends
+`MESSAGE_ACK {channel_id, message_id}` to the user's sessions. `READY`
+carries `read_states: [{channel_id, last_message_id, last_read_id,
+mention_count}]`: `last_message_id` ignores MLS commits, `mention_count`
+counts unread mentions, in DMs every unread message from the other side
+(capped at 99). Clients keep these current from `MESSAGE_CREATE`.
 
 ### Permissions
 
@@ -482,8 +500,8 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
 1. Client sends `{"op":"identify","d":{"token":"<access token>"}}` within
    10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
-   remote_dms, privacy?, heartbeat_interval_ms}}` (`privacy` only for
-   users of this server).
+   remote_dms, privacy?, read_states, heartbeat_interval_ms}}` (`privacy`
+   only for users of this server).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
    server answers `HEARTBEAT_ACK` and closes the connection after 45 s
    without a heartbeat.
@@ -492,6 +510,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
+`MESSAGE_ACK`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `DEVICES_UPDATE` (no payload: an
 encryption device was added to or removed from the user's account; sent by

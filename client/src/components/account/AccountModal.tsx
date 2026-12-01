@@ -6,15 +6,57 @@ import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
 import type { DmPolicy } from "../../api/types";
+import {
+  refreshNotificationPermission,
+  setNotificationsEnabled,
+  useNotifications,
+} from "../../store/notifications";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
 import { Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "profile" | "password" | "privacy" | "encryption" | "reports";
+type Tab = "profile" | "password" | "privacy" | "notifications" | "encryption" | "reports";
 
 const DM_POLICIES: DmPolicy[] = ["everyone", "shared_guilds", "nobody"];
+
+function Notifications() {
+  const { t } = useTranslation();
+  const { enabled, permission } = useNotifications();
+  const { error, busy, run } = useAction();
+  useEffect(refreshNotificationPermission, []);
+
+  if (permission === "unsupported") return <p className="muted">{t("notifications.unsupported")}</p>;
+  const active = enabled && permission === "granted";
+  return (
+    <div className="stack">
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={enabled && permission !== "denied"}
+          disabled={busy || permission === "denied"}
+          onChange={(e) => void run(() => setNotificationsEnabled(e.target.checked))}
+        />
+        <span>{t("notifications.enable")}</span>
+      </label>
+      {permission === "denied" && <p className="error small">{t("notifications.denied")}</p>}
+      <p className="muted small">{t("notifications.hint")}</p>
+      {active && (
+        <div>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => new Notification(t("notifications.testTitle"), { body: t("notifications.testBody") })}
+          >
+            {t("notifications.test")}
+          </button>
+        </div>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
 
 function Privacy() {
   const { t } = useTranslation();
@@ -179,7 +221,7 @@ function MyReports() {
 export function AccountModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "privacy", "encryption", "reports"];
+  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "encryption", "reports"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -200,6 +242,7 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
         {tab === "profile" && <Profile />}
         {tab === "password" && <Password />}
         {tab === "privacy" && <Privacy />}
+        {tab === "notifications" && <Notifications />}
         {tab === "encryption" && <EncryptionSettings />}
         {tab === "reports" && <MyReports />}
       </div>

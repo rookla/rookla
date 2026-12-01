@@ -196,6 +196,7 @@ export type ServerEvent =
         remote_dms?: RemoteDm[];
         /** Only from the home server. */
         privacy?: PrivacySettings;
+        read_states?: ReadState[];
         heartbeat_interval_ms: number;
       };
     }
@@ -215,12 +216,24 @@ export type ServerEvent =
   | { t: "MESSAGE_CREATE"; d: Message }
   | { t: "MESSAGE_UPDATE"; d: Message }
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
+  | { t: "MESSAGE_ACK"; d: { channel_id: Id; message_id: Id } }
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" };
+
+/** The user's read position in one channel. */
+export interface ReadState {
+  channel_id: Id;
+  /** Newest message (MLS commits don't count). */
+  last_message_id: Id | null;
+  /** Newest message the user has read; null if never opened. */
+  last_read_id: Id | null;
+  /** Unread mentions; in DMs, every unread message from others. Capped at 99. */
+  mention_count: number;
+}
 
 /** Who may open a new DM with a user. */
 export type DmPolicy = "everyone" | "shared_guilds" | "nobody";
