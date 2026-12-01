@@ -1460,8 +1460,10 @@ button.author:hover {
   gap: 8px;
 }
 
-.choice-list label {
+.choice-list label,
+.stack .choice-list label {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
   gap: 8px;
   font-weight: normal;

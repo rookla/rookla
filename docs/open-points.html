@@ -156,7 +156,7 @@ const ITEMS = [
   { area: "Client features", status: "done", priority: "normal", title: "@everyone, @here and role mentions",
     note: "Done: MENTION_EVERYONE permission (channel-scoped), mentionable flag on roles, @here = members connected to the gateway at send time; Message carries mention_everyone/mention_here/mention_roles, GuildDetail my_roles; autocomplete offers what the user may use." },
   { area: "Client features", status: "done", priority: "low", title: "Mentions in encrypted guild channels",
-    note: "Done: clients decrypt unread encrypted channels in the background and count direct and mentionable-role mentions locally (persisted per browser profile); notifications show the decrypted text. Encrypted edits are flagged (EncryptedMessageRequest.edit) and no longer count as unread. Not browser-tested yet (Chrome automation could not load local pages during the run)." },
+    note: "Done: clients decrypt unread encrypted channels in the background and count direct and mentionable-role mentions locally (persisted per browser profile); notifications show the decrypted text. Encrypted edits are flagged (EncryptedMessageRequest.edit) and no longer count as unread. Browser-tested with two users: background decryption counts and persists the mention, encrypted edits stay read." },
   { area: "Client features", status: "open", priority: "low", title: "@everyone/@here in encrypted channels",
     note: "The server can't check the author's MENTION_EVERYONE permission there, so they are not offered and don't notify." },
   { area: "Client features", status: "open", priority: "low", title: "Mentions of members who can't see the channel",
