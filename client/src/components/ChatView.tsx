@@ -12,10 +12,10 @@ import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
 import { enableEncryption } from "../api/e2ee";
-import { hasPermission, Permission, type User } from "../api/types";
+import { hasPermission, Permission } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
-import { fromWire, mentionsUser, toWire } from "../mentions";
-import { keyOf, useChat, type ChannelEntry } from "../store/chat";
+import { encryptedMentionsMe, fromWire, mentionsMe, toWire, type MentionContext, type MentionTarget } from "../mentions";
+import { channelPrefs, keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useGuildMembers } from "../store/hooks";
 import {
   findChannel,
@@ -33,6 +33,7 @@ import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
 import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
 import { MentionTextarea, MessageText } from "./MentionInput";
+import { NotificationSettingsModal } from "./NotificationSettings";
 import { dmTitle } from "./Sidebar";
 import { toggleBlock, UserCard } from "./UserCard";
 
@@ -67,8 +68,9 @@ function MessageItem({
   channel,
   grouped,
   canModerate,
-  people,
+  context,
   myId,
+  myRoles,
 }: {
   display: DisplayMessage;
   /** The channel the message belongs to. */
@@ -76,9 +78,11 @@ function MessageItem({
   grouped: boolean;
   canModerate: boolean;
   /** Who can be mentioned in this channel (incl. the user). */
-  people: User[];
+  context: MentionContext;
   /** My user id at the channel's server. */
   myId: string | undefined;
+  /** My roles in the channel's guild. */
+  myRoles: string[] | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
@@ -93,6 +97,9 @@ function MessageItem({
   const [draft, setDraft] = useState("");
   const own = me?.handle === message.author.handle;
   const hidden = useIsBlocked(message.author.handle) && !reveal;
+  const mentioned = encrypted
+    ? encryptedMentionsMe(display.body ?? "", myId, myRoles, context.roles)
+    : mentionsMe(message, myId, myRoles, false) || !!message.mention_here;
   const time = new Date(message.created_at);
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
     dateStyle: "short",
@@ -100,12 +107,12 @@ function MessageItem({
   });
 
   function startEdit() {
-    setDraft(fromWire(display.body ?? "", people));
+    setDraft(fromWire(display.body ?? "", context));
     setEditing(true);
   }
 
   async function save() {
-    const content = toWire(draft.trim(), people);
+    const content = toWire(draft.trim(), context);
     if (!content || content === display.body) return setEditing(false);
     try {
       if (encrypted) {
@@ -162,7 +169,7 @@ function MessageItem({
   return (
     <li
       className={`message ${grouped ? "grouped" : ""} ${
-        !own && !hidden && mentionsUser(display.body ?? "", myId) ? "mentioned" : ""
+        !own && !hidden && mentioned ? "mentioned" : ""
       }`}
     >
       <div className="message-gutter">
@@ -185,7 +192,10 @@ function MessageItem({
               maxLength={4000}
               autoFocus
               onValueChange={setDraft}
-              candidates={people.filter((u) => u.id !== myId)}
+              targets={context.users
+                .filter((u) => u.id !== myId)
+                .map((user): MentionTarget => ({ kind: "user", user }))}
+              context={context}
               onKeyDown={onEditKey}
             />
             <div className="muted small">{t("chat.editHint")}</div>
@@ -204,7 +214,13 @@ function MessageItem({
           </div>
         ) : (
           <div className="content">
-            <MessageText body={display.body ?? ""} people={people} myId={myId} />
+            <MessageText
+              body={display.body ?? ""}
+              message={message}
+              context={context}
+              myId={myId}
+              myRoles={myRoles}
+            />
             {display.edited && <span className="muted small"> {t("chat.edited")}</span>}
           </div>
         )}
@@ -249,7 +265,8 @@ export function ChatView() {
   const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const [panel, setPanel] = useState<"devices" | "recovery" | null>(null);
+  const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | null>(null);
+  const channelMuted = useChat((s) => (channel ? channelPrefs(s, channel.key).muted : false));
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const prevHeight = useRef(0);
@@ -272,11 +289,31 @@ export function ChatView() {
   const changed = useChangedContacts(encrypted ? channel?.key : undefined, me?.handle);
   const guildMembers = useGuildMembers(channel?.guild_id ? keyOf(channel.server, channel.guild_id) : "");
   const myId = useChat((s) => (channel ? s.meByServer[channel.server]?.id : undefined));
+  const guild = useChat((s) => (channel?.guild_id ? s.guilds[keyOf(channel.server, channel.guild_id)] : undefined));
   const people = useMemo(
     () => (channel?.guild_id ? (guildMembers ?? []).map((m) => m.user) : (channel?.recipients ?? [])),
     [channel?.guild_id, channel?.recipients, guildMembers],
   );
-  const mentionable = useMemo(() => people.filter((u) => u.id !== myId), [people, myId]);
+  const myRoles = guild?.my_roles;
+  const context = useMemo<MentionContext>(
+    () => ({ users: people, roles: (guild?.roles ?? []).filter((r) => r.id !== guild?.id) }),
+    [people, guild?.roles, guild?.id],
+  );
+  // @everyone/@here and non-mentionable roles need MENTION_EVERYONE; the
+  // server can't check mentions in encrypted channels, so there only people
+  // and mentionable roles are offered.
+  const canMentionAll =
+    !!guild && !channel?.encrypted && perms !== null && hasPermission(perms, Permission.MENTION_EVERYONE);
+  const targets = useMemo<MentionTarget[]>(
+    () => [
+      ...people.filter((u) => u.id !== myId).map((user): MentionTarget => ({ kind: "user", user })),
+      ...context.roles
+        .filter((role) => role.mentionable || canMentionAll)
+        .map((role): MentionTarget => ({ kind: "role", role })),
+      ...(canMentionAll ? ([{ kind: "everyone" }, { kind: "here" }] as MentionTarget[]) : []),
+    ],
+    [people, myId, context.roles, canMentionAll],
+  );
   // Where "new messages" start: the read position when the channel opened.
   const [readMarker] = useState(() => (channel ? useChat.getState().readStates[channel.key]?.lastReadId : null));
   const nameOf = (handle: string) => people.find((u) => u.handle === handle)?.display_name ?? handle;
@@ -340,7 +377,7 @@ export function ChatView() {
   async function send() {
     const typed = draft.trim();
     if (!channel || !typed) return;
-    const content = toWire(typed, people);
+    const content = toWire(typed, context);
     setDraft("");
     setSendError(null);
     stickToBottom.current = true;
@@ -428,6 +465,15 @@ export function ChatView() {
             🔓 {t("e2ee.notEncrypted")}
           </button>
         )}
+        <button
+          type="button"
+          className="icon-button header-bell"
+          title={t("notifications.settings")}
+          aria-label={t("notifications.settings")}
+          onClick={() => setPanel("notifications")}
+        >
+          {channelMuted ? "🔕" : "🔔"}
+        </button>
         {peer && (
           <button
             type="button"
@@ -450,6 +496,9 @@ export function ChatView() {
       )}
       {panel === "devices" && <ChannelEncryptionModal channel={channel} onClose={() => setPanel(null)} />}
       {panel === "recovery" && <RecoveryKeyModal onClose={() => setPanel(null)} />}
+      {panel === "notifications" && (
+        <NotificationSettingsModal targetKey={channel.key} onClose={() => setPanel(null)} />
+      )}
       <div className="messages" ref={listRef} onScroll={onScroll}>
         {history && !history.hasMore && (
           <p className="channel-start">
@@ -482,8 +531,9 @@ export function ChatView() {
                   channel={channel}
                   grouped={grouped && !firstNew}
                   canModerate={canModerate}
-                  people={people}
+                  context={context}
                   myId={myId}
+                  myRoles={myRoles}
                 />
               </Fragment>
             );
@@ -510,7 +560,8 @@ export function ChatView() {
             maxLength={4000}
             placeholder={isDm ? t("chat.placeholderDm", { name: title }) : t("chat.placeholder", { name: title })}
             onValueChange={setDraft}
-            candidates={mentionable}
+            targets={targets}
+            context={context}
             onKeyDown={onKey}
           />
         ) : (

@@ -360,6 +360,34 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "foreign device id");
+    // Edits are declared as such and don't make the DM unread.
+    let before_edit = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let out = alice1.mls.encrypt(&group, b"{\"edit\":1}").unwrap();
+    let edit: Message = srv
+        .ok(
+            Method::POST,
+            &messages,
+            &alice.token,
+            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "edit": true}})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert!(edit.encrypted.as_ref().unwrap().edit);
+    let after_edit = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_edit, before_edit + 1);
+    let unread_edits: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM messages WHERE id = $1 AND mls_edit")
+            .bind(edit.id.0 as i64)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(unread_edits, 1);
     let (s, _) = srv
         .call(
             Method::PATCH,

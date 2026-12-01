@@ -102,6 +102,7 @@ existence is not revealed.
 | PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
 | POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
+| PUT    | `/users/@me/notification-settings/{id}` `{level?, muted}` | member of the guild / can view the channel |
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
 | GET    | `/invites/{code}` | logged in |
 | POST   | `/invites/{code}` | logged in (joins the guild) |
@@ -111,11 +112,26 @@ History is returned newest first; page with `before=<oldest id>`
 
 ### Mentions and read states – *implemented*
 
-Message content mentions a user as `<@id>` with the user's id on the
-server hosting the channel; clients show it as `@Display Name`. The server
-records mentions of guild members in plaintext guild messages (at most 50
-per message, never the author). Encrypted messages carry no server-visible
-mentions.
+Message content mentions a user as `<@id>` and a role as `<@&id>` (ids on
+the server hosting the channel), or everyone with the words `@everyone` and
+`@here`; clients show `@Display Name` / `@Role`. In plaintext guild
+messages the server records the mentioned members (at most 50 users and 50
+roles per message, never the author): `@everyone`, `@here` and roles that
+are not `mentionable` need `MENTION_EVERYONE` (bit 15, channel-scoped);
+`@here` reaches members with an open gateway connection at send time.
+Messages carry what took effect as `mention_everyone`, `mention_here` and
+`mention_roles`; `GuildDetail.my_roles` lets clients match role mentions.
+Encrypted messages carry no server-visible mentions: clients decrypt and
+count them (direct and mentionable-role mentions only). Encrypted messages
+that only edit an earlier one are sent with `encrypted.edit = true` and
+don't make a channel unread.
+
+Notification settings exist per guild and per channel (incl. DMs) and are
+stored on the hosting server: `level` is `all`, `mentions`, `nothing` or
+null (channels inherit the guild's; defaults: `mentions` for guilds, `all`
+for DMs), `muted` hides unread markers and notifications. `READY` carries
+them as `notification_settings`; changes are sent as
+`NOTIFICATION_SETTING_UPDATE`. Joining a guild marks its channels read.
 
 Each user has one read position per text channel and DM, stored on the
 hosting server. Sending a message moves the author's position to it;
@@ -500,8 +516,8 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
 1. Client sends `{"op":"identify","d":{"token":"<access token>"}}` within
    10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
-   remote_dms, privacy?, read_states, heartbeat_interval_ms}}` (`privacy`
-   only for users of this server).
+   remote_dms, privacy?, read_states, notification_settings,
+   heartbeat_interval_ms}}` (`privacy` only for users of this server).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
    server answers `HEARTBEAT_ACK` and closes the connection after 45 s
    without a heartbeat.
@@ -510,7 +526,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
-`MESSAGE_ACK`,
+`MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `DEVICES_UPDATE` (no payload: an
 encryption device was added to or removed from the user's account; sent by

@@ -1008,6 +1008,7 @@ pub async fn store_application_message(
     data: &str,
     device_id: Snowflake,
     dm: bool,
+    edit: bool,
 ) -> ApiResult<Snowflake> {
     check_size(data, limits::MLS_MESSAGE_BYTES_MAX, "data")?;
     check_sender_device(state, me, device_id).await?;
@@ -1036,8 +1037,8 @@ pub async fn store_application_message(
     let id = state.ids.next();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, author_id, content, mls_kind, mls_data, mls_epoch,
-                               sender_device)
-         VALUES ($1, $2, $3, '', $4, $5, $6, $7)",
+                               sender_device, mls_edit)
+         VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8)",
     )
     .bind(db_id(id))
     .bind(db_id(channel_id))
@@ -1046,6 +1047,7 @@ pub async fn store_application_message(
     .bind(data)
     .bind(epoch)
     .bind(db_id(device_id))
+    .bind(edit)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1067,6 +1069,7 @@ pub fn encrypted_content(
         data: data?,
         device_id: sf(device?),
         epoch: epoch? as u64,
+        edit: false,
     })
 }
 

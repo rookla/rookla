@@ -35,6 +35,8 @@ impl Permissions {
     pub const MUTE_MEMBERS: Self = Self(1 << 13);
     /// Disconnect other members from voice channels.
     pub const MOVE_MEMBERS: Self = Self(1 << 14);
+    /// Mention `@everyone`, `@here` and roles that aren't mentionable.
+    pub const MENTION_EVERYONE: Self = Self(1 << 15);
     pub const ADMINISTRATOR: Self = Self(1 << 31);
 
     /// Every defined permission.
@@ -54,6 +56,7 @@ impl Permissions {
             | Self::VIDEO.0
             | Self::MUTE_MEMBERS.0
             | Self::MOVE_MEMBERS.0
+            | Self::MENTION_EVERYONE.0
             | Self::ADMINISTRATOR.0,
     );
 
@@ -77,7 +80,8 @@ impl Permissions {
             | Self::MANAGE_CHANNELS.0
             | Self::CONNECT.0
             | Self::SPEAK.0
-            | Self::VIDEO.0,
+            | Self::VIDEO.0
+            | Self::MENTION_EVERYONE.0,
     );
 
     /// Drops bits that do not correspond to a defined permission.

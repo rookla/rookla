@@ -235,3 +235,244 @@ async fn cannot_ack_invisible_channels(db: PgPool) {
         StatusCode::NOT_FOUND
     );
 }
+
+async fn mention_count(srv: &TestServer, user: &Session, channel: &str) -> Value {
+    read_state(srv, user, channel).await["mention_count"].clone()
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn everyone_here_and_role_mentions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let (guild, general) = guild_with_bob(&srv, &alice, &bob).await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/invites", guild.guild.id),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+
+    // Without MENTION_EVERYONE, @everyone is plain text.
+    let plain = send(&srv, &bob, &general, "@everyone hello").await;
+    assert!(!plain.mention_everyone);
+    assert_eq!(mention_count(&srv, &carol, &general).await, 0);
+
+    // The owner has every permission.
+    let all = send(&srv, &alice, &general, "@everyone hello").await;
+    assert!(all.mention_everyone);
+    assert_eq!(mention_count(&srv, &bob, &general).await, 1);
+    assert_eq!(mention_count(&srv, &carol, &general).await, 1);
+    assert_eq!(mention_count(&srv, &alice, &general).await, 0);
+
+    // @here reaches only members connected right now (Bob).
+    let (_bob_ws, _) = connect(&srv, &bob.token).await;
+    let here = send(&srv, &alice, &general, "@here quick").await;
+    assert!(here.mention_here && !here.mention_everyone);
+    assert_eq!(mention_count(&srv, &bob, &general).await, 2);
+    assert_eq!(mention_count(&srv, &carol, &general).await, 1);
+
+    // Role mentions: only mentionable roles for regular members.
+    let role: Value = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/roles", guild.guild.id),
+            &alice.token,
+            Some(json!({"name": "team"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let role_id = role["id"].as_str().unwrap().to_owned();
+    assert_eq!(role["mentionable"], false);
+    let (status, _) = srv
+        .call(
+            Method::PUT,
+            &format!(
+                "/guilds/{}/members/{}/roles/{role_id}",
+                guild.guild.id, carol.id
+            ),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    let denied = send(&srv, &bob, &general, &format!("<@&{role_id}> hi")).await;
+    assert!(denied.mention_roles.is_empty());
+    assert_eq!(mention_count(&srv, &carol, &general).await, 1);
+    let _: Value = srv
+        .ok(
+            Method::PATCH,
+            &format!("/guilds/{}/roles/{role_id}", guild.guild.id),
+            &alice.token,
+            Some(json!({"mentionable": true})),
+            StatusCode::OK,
+        )
+        .await;
+    let allowed = send(&srv, &bob, &general, &format!("<@&{role_id}> hi")).await;
+    assert_eq!(allowed.mention_roles.len(), 1);
+    assert_eq!(mention_count(&srv, &carol, &general).await, 2);
+    // Carol's guild detail lists her roles.
+    let (_, ready) = connect(&srv, &carol.token).await;
+    assert_eq!(ready["d"]["guilds"][0]["my_roles"][0], role_id);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn joining_marks_history_read(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let general = guild.channels[0].id.to_string();
+    let last = send(&srv, &alice, &general, "@everyone old news").await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/invites", guild.guild.id),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let state = read_state(&srv, &bob, &general).await;
+    assert_eq!(state["last_read_id"], last.id.to_string());
+    assert_eq!(state["mention_count"], 0);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn encrypted_edits_are_not_unread(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({ "recipient": bob.handle, "encrypted": false })),
+            StatusCode::OK,
+        )
+        .await;
+    let dm = dm.id.to_string();
+    let text = send(&srv, &alice, &dm, "one").await;
+    // Stored MLS messages (the MLS framing itself is covered in e2ee.rs).
+    for (id, edit) in [(text.id.0 + 10, false), (text.id.0 + 20, true)] {
+        sqlx::query(
+            "INSERT INTO messages (id, channel_id, author_id, content, mls_kind, mls_data,
+                                   mls_epoch, sender_device, mls_edit)
+             VALUES ($1, $2, $3, '', 1, 'x', 0, 1, $4)",
+        )
+        .bind(id as i64)
+        .bind(dm.parse::<i64>().unwrap())
+        .bind(alice.id.parse::<i64>().unwrap())
+        .bind(edit)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let state = read_state(&srv, &bob, &dm).await;
+    assert_eq!(state["mention_count"], 2);
+    assert_eq!(state["last_message_id"], (text.id.0 + 10).to_string());
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn notification_settings_sync(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let (guild, general) = guild_with_bob(&srv, &alice, &bob).await;
+    let guild_id = guild.guild.id.to_string();
+
+    let (mut ws, _) = connect(&srv, &bob.token).await;
+    let set: Value = srv
+        .ok(
+            Method::PUT,
+            &format!("/users/@me/notification-settings/{guild_id}"),
+            &bob.token,
+            Some(json!({"level": "nothing", "muted": true})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(set["level"], "nothing");
+    let ev = next_event(&mut ws).await;
+    assert_eq!(ev["t"], "NOTIFICATION_SETTING_UPDATE", "{ev}");
+    assert_eq!(ev["d"]["muted"], true);
+    let _: Value = srv
+        .ok(
+            Method::PUT,
+            &format!("/users/@me/notification-settings/{general}"),
+            &bob.token,
+            Some(json!({"level": "all"})),
+            StatusCode::OK,
+        )
+        .await;
+
+    let (_, ready) = connect(&srv, &bob.token).await;
+    let settings = ready["d"]["notification_settings"].as_array().unwrap();
+    assert_eq!(settings.len(), 2, "{settings:?}");
+    let channel = settings.iter().find(|s| s["target_id"] == general).unwrap();
+    assert_eq!(channel["level"], "all");
+    assert_eq!(channel["muted"], false);
+
+    // Back to the default removes the setting.
+    let _: Value = srv
+        .ok(
+            Method::PUT,
+            &format!("/users/@me/notification-settings/{general}"),
+            &bob.token,
+            Some(json!({})),
+            StatusCode::OK,
+        )
+        .await;
+    let (_, ready) = connect(&srv, &bob.token).await;
+    assert_eq!(
+        ready["d"]["notification_settings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Guilds and channels the user can't see don't exist.
+    let mallory = srv.register("mallory").await;
+    for target in [&guild_id, &general] {
+        let (status, _) = srv
+            .call(
+                Method::PUT,
+                &format!("/users/@me/notification-settings/{target}"),
+                Some(&mallory.token),
+                Some(json!({"muted": true})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}

@@ -76,7 +76,10 @@
     "confirmDelete": "Delete this message?",
     "sendFailed": "Message could not be sent.",
     "unknownUser": "unknown user",
-    "mentionSuggestions": "People to mention"
+    "mentionSuggestions": "People to mention",
+    "everyoneHint": "Notify every member",
+    "hereHint": "Notify members who are online",
+    "roleHint": "Role"
   },
   "members": {
     "title": "Members — {{count}}",
@@ -196,7 +199,9 @@
       "newName": "new role",
       "delete": "Delete role",
       "confirmDelete": "Really delete the role {{name}}?",
-      "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole guild."
+      "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole guild.",
+      "mentionable": "Anyone can mention this role",
+      "mentionableHint": "Otherwise only members with “Mention everyone” can."
     },
     "members": {
       "addRole": "+ Role",
@@ -275,6 +280,10 @@
     "MOVE_MEMBERS": {
       "name": "Disconnect members",
       "description": "Remove members below their own highest role from voice channels."
+    },
+    "MENTION_EVERYONE": {
+      "name": "Mention everyone",
+      "description": "Use @everyone, @here and mention roles that aren't mentionable."
     }
   },
   "moderation": {
@@ -561,6 +570,22 @@
     "unsupported": "This browser does not support notifications.",
     "test": "Send a test notification",
     "testTitle": "Rookla",
-    "testBody": "Notifications work."
+    "testBody": "Notifications work.",
+    "settings": "Notification settings",
+    "forGuild": "Notifications — {{name}}",
+    "forChannel": "Notifications — #{{name}}",
+    "forDm": "Notifications — {{name}}",
+    "level": "Notify me about",
+    "levels": {
+      "all": "All messages",
+      "mentions": "Only @mentions",
+      "nothing": "Nothing",
+      "inherit": "Like the community ({{level}})",
+      "default": "Default ({{level}})"
+    },
+    "mute": "Mute",
+    "muteHint": "No unread markers and no notifications. Mention counts stay visible.",
+    "muted": "Muted",
+    "syncHint": "These settings apply to all your devices."
   }
 }

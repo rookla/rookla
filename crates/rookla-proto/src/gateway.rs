@@ -8,7 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Channel, Guild, GuildDetail, Member, Message, ReadState, Role, User};
+use crate::api::{
+    Channel, Guild, GuildDetail, Member, Message, NotificationSetting, ReadState, Role, User,
+};
 use crate::federation::RemoteDm;
 use crate::voice::VoiceState;
 use crate::Snowflake;
@@ -38,6 +40,9 @@ pub enum ServerEvent {
         /// Read positions of all text channels and DMs in this payload.
         #[serde(default)]
         read_states: Vec<ReadState>,
+        /// Notification settings for guilds and channels in this payload.
+        #[serde(default)]
+        notification_settings: Vec<NotificationSetting>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -87,6 +92,9 @@ pub enum ServerEvent {
         channel_id: Snowflake,
         message_id: Snowflake,
     },
+
+    /// The user changed a notification setting (on any device).
+    NotificationSettingUpdate(NotificationSetting),
 
     /// A user on another server opened a DM hosted on that server.
     RemoteDmCreate(RemoteDm),

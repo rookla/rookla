@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type Channel, type User } from "../api/types";
-import { isUnread, keyOf, useChat, type GuildEntry, type Key } from "../store/chat";
+import { channelPrefs, keyOf, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
+import { NotificationSettingsModal } from "./NotificationSettings";
 import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -17,10 +18,21 @@ import { VoiceChannelList, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
 
 /** Unread flag and mention count of one channel. */
-function useChannelUnread(key: Key): { unread: boolean; mentions: number } {
-  const unread = useChat((s) => isUnread(s.readStates[key]));
-  const mentions = useChat((s) => (unread ? (s.readStates[key]?.mentions ?? 0) : 0));
-  return { unread, mentions };
+/** Unread flag (unless muted), mention count and muted flag of a channel. */
+function useChannelUnread(key: Key): { unread: boolean; mentions: number; muted: boolean } {
+  const unread = useChat((s) => unreadView(s, key).unread);
+  const mentions = useChat((s) => unreadView(s, key).mentions);
+  const muted = useChat((s) => channelPrefs(s, key).muted);
+  return { unread, mentions, muted };
+}
+
+function MutedIcon() {
+  const { t } = useTranslation();
+  return (
+    <span className="muted-icon" title={t("notifications.muted")} aria-label={t("notifications.muted")}>
+      🔕
+    </span>
+  );
 }
 
 function TextChannelButton({
@@ -35,7 +47,7 @@ function TextChannelButton({
   onSelect: () => void;
 }) {
   const { t } = useTranslation();
-  const { unread, mentions } = useChannelUnread(channelKey);
+  const { unread, mentions, muted } = useChannelUnread(channelKey);
   return (
     <button
       type="button"
@@ -47,6 +59,7 @@ function TextChannelButton({
         #
       </span>
       <span className="channel-name">{name}</span>
+      {muted && <MutedIcon />}
       <MentionBadge count={mentions} />
     </button>
   );
@@ -54,7 +67,7 @@ function TextChannelButton({
 
 function DmButton({ channelKey, title, active, onSelect }: { channelKey: Key; title: string; active: boolean; onSelect: () => void }) {
   const { t } = useTranslation();
-  const { unread, mentions } = useChannelUnread(channelKey);
+  const { unread, mentions, muted } = useChannelUnread(channelKey);
   return (
     <button
       type="button"
@@ -64,6 +77,7 @@ function DmButton({ channelKey, title, active, onSelect }: { channelKey: Key; ti
     >
       <Avatar name={title} size={24} />
       <span className="channel-name">{title}</span>
+      {muted && <MutedIcon />}
       <MentionBadge count={mentions} />
     </button>
   );
@@ -83,7 +97,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const homeServer = useChat((s) => s.homeServer);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
-  const [modal, setModal] = useState<"channel" | "voice" | "invite" | "settings" | null>(null);
+  const [modal, setModal] = useState<"channel" | "voice" | "invite" | "settings" | "notifications" | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const isOwner = myId === guild.owner_id;
@@ -158,6 +172,9 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 {t("sidebar.settings")}
               </button>
             )}
+            <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("notifications"))}>
+              {t("notifications.settings")}
+            </button>
             <button type="button" role="menuitem" className="danger" onClick={() => void leaveOrDelete()}>
               {isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild")}
             </button>
@@ -220,6 +237,9 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         />
       )}
       {modal === "invite" && <InviteModal guild={guild} onClose={() => setModal(null)} />}
+      {modal === "notifications" && (
+        <NotificationSettingsModal targetKey={guild.key} onClose={() => setModal(null)} />
+      )}
       {modal === "settings" && <GuildSettings guildId={guild.key} onClose={() => setModal(null)} />}
       {channelSettings && (
         <ChannelSettings guildId={guild.key} channelId={channelSettings} onClose={() => setChannelSettings(null)} />

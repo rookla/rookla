@@ -6,6 +6,7 @@ export const ROLE_PERMISSIONS: PermissionName[] = [
   "SEND_MESSAGES",
   "READ_HISTORY",
   "CREATE_INVITE",
+  "MENTION_EVERYONE",
   "CONNECT",
   "SPEAK",
   "VIDEO",

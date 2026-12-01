@@ -36,6 +36,7 @@ describe("permission helpers", () => {
       "VIEW_CHANNELS",
       "SEND_MESSAGES",
       "READ_HISTORY",
+      "MENTION_EVERYONE",
       "CONNECT",
       "SPEAK",
       "VIDEO",

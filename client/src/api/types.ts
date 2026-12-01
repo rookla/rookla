@@ -21,6 +21,8 @@ export interface GuildDetail extends Guild {
   my_permissions: string;
   /** Users connected to voice channels I can see. */
   voice_states?: VoiceState[];
+  /** My roles (without @everyone). */
+  my_roles?: Id[];
 }
 
 export type ChannelKind = "text" | "dm" | "voice";
@@ -71,6 +73,8 @@ export interface Role {
   name: string;
   permissions: string;
   position: number;
+  /** Everyone may mention it (others need MENTION_EVERYONE). */
+  mentionable?: boolean;
 }
 
 export interface Member {
@@ -89,6 +93,23 @@ export interface Message {
   nonce?: string;
   /** Set in encrypted channels; `content` is empty then. */
   encrypted?: EncryptedContent;
+  /** `@everyone` took effect. */
+  mention_everyone?: boolean;
+  /** `@here` took effect (members connected at the time). */
+  mention_here?: boolean;
+  /** Roles whose members were mentioned. */
+  mention_roles?: Id[];
+}
+
+export type NotificationLevel = "all" | "mentions" | "nothing";
+
+/** My notification setting for a guild or channel (incl. DMs). */
+export interface NotificationSetting {
+  target_id: Id;
+  /** null: inherit from the guild / default. */
+  level: NotificationLevel | null;
+  /** No unread markers, no notifications (mention badges stay). */
+  muted: boolean;
 }
 
 // ------------------------------------------------- end-to-end encryption
@@ -101,6 +122,8 @@ export interface EncryptedContent {
   data: string;
   device_id: Id;
   epoch: number;
+  /** Declared by the sender as an edit of an earlier message. */
+  edit?: boolean;
 }
 
 export interface DeviceCertificate {
@@ -197,6 +220,7 @@ export type ServerEvent =
         /** Only from the home server. */
         privacy?: PrivacySettings;
         read_states?: ReadState[];
+        notification_settings?: NotificationSetting[];
         heartbeat_interval_ms: number;
       };
     }
@@ -217,6 +241,7 @@ export type ServerEvent =
   | { t: "MESSAGE_UPDATE"; d: Message }
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
   | { t: "MESSAGE_ACK"; d: { channel_id: Id; message_id: Id } }
+  | { t: "NOTIFICATION_SETTING_UPDATE"; d: NotificationSetting }
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
@@ -276,6 +301,7 @@ export const Permission = {
   VIDEO: 1n << 12n,
   MUTE_MEMBERS: 1n << 13n,
   MOVE_MEMBERS: 1n << 14n,
+  MENTION_EVERYONE: 1n << 15n,
   ADMINISTRATOR: 1n << 31n,
 } as const;
 
@@ -288,7 +314,8 @@ export const CHANNEL_SCOPED: bigint =
   Permission.MANAGE_CHANNELS |
   Permission.CONNECT |
   Permission.SPEAK |
-  Permission.VIDEO;
+  Permission.VIDEO |
+  Permission.MENTION_EVERYONE;
 
 export type PermissionName = keyof typeof Permission;
 

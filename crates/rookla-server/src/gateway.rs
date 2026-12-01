@@ -412,6 +412,14 @@ async fn build_ready(
     let read_states = crate::api::read_states::load_read_states(state, user_id, &channel_ids)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
+    let targets: Vec<Snowflake> = guilds
+        .iter()
+        .map(|g| g.guild.id)
+        .chain(channel_ids.iter().copied())
+        .collect();
+    let notification_settings = crate::api::notification_settings::load(state, user_id, &targets)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let privacy = if user.handle.server_name() == state.config.server_name {
         Some(
             crate::api::privacy::load_privacy(state, user_id)
@@ -430,6 +438,7 @@ async fn build_ready(
             remote_dms,
             privacy,
             read_states,
+            notification_settings,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

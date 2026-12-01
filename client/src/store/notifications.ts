@@ -1,20 +1,36 @@
 // Desktop/browser notifications and read tracking. Unread state itself
-// lives in the chat store; this module decides what to notify about and
-// acks channels the user is looking at.
+// lives in the chat store; this module decides what to notify about, acks
+// channels the user is looking at and finds mentions in encrypted
+// channels (which the server can't see).
 
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 
-import type { Message, User } from "../api/types";
+import type { Id, Message } from "../api/types";
+import type { Payload } from "../e2ee/payload";
 import i18n from "../i18n";
-import { mentionsUser, splitMentions } from "../mentions";
-import { isUnread, keyOf, serverOf, useChat, type Key } from "./chat";
+import { encryptedMentionsMe, mentionsMe, splitMentions, type MentionContext } from "../mentions";
+import {
+  channelPrefs,
+  guildOfChannel,
+  isUnread,
+  keyOf,
+  serverOf,
+  unreadView,
+  useChat,
+  type ChannelEntry,
+  type Key,
+} from "./chat";
+import { findChannel, isLive, openEncryptedChannel, setDecryptListener, useE2ee } from "./e2ee";
 import { useSession } from "./session";
 
 const PREF_KEY = "rookla.notifications";
+const LOCAL_MENTIONS_KEY = "rookla.localMentions";
 const BODY_MAX = 160;
 /** Acks of the open channel are batched for this long. */
 const ACK_DELAY_MS = 800;
+/** Decrypted messages older than this don't notify (catch-up after a pause). */
+const NOTIFY_MAX_AGE_MS = 5 * 60 * 1000;
 
 export type NotificationPermissionState = NotificationPermission | "unsupported";
 
@@ -70,38 +86,40 @@ function looking(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-function displayText(message: Message, people: User[]): string {
-  const text = splitMentions(message.content)
-    .map((p) =>
-      typeof p === "string" ? p : `@${people.find((u) => u.id === p.id)?.display_name ?? i18n.t("chat.unknownUser")}`,
-    )
+/** Who can be mentioned in a channel, from what the store knows. */
+function contextOf(key: Key): MentionContext {
+  const chat = useChat.getState();
+  const dm = chat.dms[key];
+  if (dm) return { users: dm.recipients ?? [], roles: [] };
+  const guild = guildOfChannel(chat, key);
+  if (!guild) return { users: [], roles: [] };
+  return {
+    users: (chat.members[guild.key] ?? []).map((m) => m.user),
+    roles: guild.roles.filter((r) => r.id !== guild.id),
+  };
+}
+
+function displayText(content: string, ctx: MentionContext): string {
+  const text = splitMentions(content)
+    .map((p) => {
+      if (typeof p === "string") return p;
+      if ("user" in p) return `@${ctx.users.find((u) => u.id === p.user)?.display_name ?? i18n.t("chat.unknownUser")}`;
+      if ("role" in p) return `@${ctx.roles.find((r) => r.id === p.role)?.name ?? "?"}`;
+      return "everyone" in p ? "@everyone" : "@here";
+    })
     .join("");
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 }
 
-/**
- * Shows a notification for a new message if it's in a DM or mentions the
- * user, and the user isn't already looking at that channel.
- */
-export function notifyMessage(server: string, message: Message): void {
-  if (!useNotifications.getState().enabled || currentPermission() !== "granted") return;
+/** Shows a notification if the user isn't looking at that channel. */
+function show(server: string, message: Message, body: string): void {
   const chat = useChat.getState();
-  const myId = chat.meByServer[server]?.id;
-  if (!myId || message.author.id === myId || message.encrypted?.kind === "commit") return;
-  if (chat.privacy?.blocked.includes(message.author.handle)) return;
-
   const key = keyOf(server, message.channel_id);
   if (chat.selection.channelId === key && looking()) return;
-  const dm = chat.dms[key];
-  const guild = dm ? undefined : Object.values(chat.guilds).find((g) => g.channels.some((c) => c.key === key));
+  const guild = chat.dms[key] ? undefined : guildOfChannel(chat, key);
   const channel = guild?.channels.find((c) => c.key === key);
-  if (!dm && !channel) return;
-  if (!dm && (message.encrypted || !mentionsUser(message.content, myId))) return;
-
-  const people = dm?.recipients ?? (guild ? (chat.members[guild.key] ?? []).map((m) => m.user) : []);
   const author = message.author.display_name;
   const title = guild ? `${author} (#${channel?.name ?? ""}, ${guild.name})` : author;
-  const body = message.encrypted ? i18n.t("notifications.encryptedMessage") : displayText(message, people);
   try {
     // The tag dedupes the same message across tabs.
     const n = new Notification(title, { body, tag: `rookla:${key}:${message.id}` });
@@ -115,6 +133,152 @@ export function notifyMessage(server: string, message: Message): void {
     // Some platforms only allow notifications from a service worker.
   }
 }
+
+/** Common checks: notifications on, not mine, author not blocked. */
+function mayNotify(server: string, message: Message): boolean {
+  if (!useNotifications.getState().enabled || currentPermission() !== "granted") return false;
+  const chat = useChat.getState();
+  const myId = chat.meByServer[server]?.id;
+  if (!myId || message.author.id === myId) return false;
+  return !chat.privacy?.blocked.includes(message.author.handle);
+}
+
+/**
+ * Handles a new plaintext message: notifies per the channel's level
+ * (all / mentions / nothing) unless muted. Encrypted messages are
+ * handled once decrypted (see `onDecrypted`); if this device can't
+ * decrypt, DMs and "all" channels get a generic notification.
+ */
+export function notifyMessage(server: string, message: Message): void {
+  if (message.encrypted?.kind === "commit" || message.encrypted?.edit) return;
+  if (!mayNotify(server, message)) return;
+  const chat = useChat.getState();
+  const key = keyOf(server, message.channel_id);
+  if (!(key in chat.dms) && !guildOfChannel(chat, key)) return;
+  const prefs = channelPrefs(chat, key);
+  if (prefs.muted || prefs.level === "nothing") return;
+  if (message.encrypted) {
+    if (useE2ee.getState().status === "ready") return;
+    if (prefs.level === "all") show(server, message, i18n.t("notifications.encryptedMessage"));
+    return;
+  }
+  const myId = chat.meByServer[server]?.id;
+  const myRoles = guildOfChannel(chat, key)?.my_roles;
+  if (prefs.level === "mentions" && !mentionsMe(message, myId, myRoles, true)) return;
+  show(server, message, displayText(message.content, contextOf(key)));
+}
+
+// ------------------------------------------------- encrypted channels
+
+/** Mentions found by decrypting, per channel key (persisted per profile). */
+function loadLocalMentions(): Record<Key, Id[]> {
+  try {
+    const raw = localStorage.getItem(LOCAL_MENTIONS_KEY);
+    const value: unknown = raw ? JSON.parse(raw) : {};
+    return value && typeof value === "object" ? (value as Record<Key, Id[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalMentions(value: Record<Key, Id[]>): void {
+  try {
+    localStorage.setItem(LOCAL_MENTIONS_KEY, JSON.stringify(value));
+  } catch {
+    // Not persisted: counts are rebuilt only for this session.
+  }
+}
+
+const newer = (a: Id, b: Id | null | undefined) => !b || BigInt(a) > BigInt(b);
+
+/**
+ * After `READY` from a server: adds the mentions this device found in
+ * encrypted channels (the server's counts can't include them) and forgets
+ * those that have been read.
+ */
+export function applyLocalMentions(server: string): void {
+  const all = loadLocalMentions();
+  const chat = useChat.getState();
+  let changed = false;
+  for (const [key, ids] of Object.entries(all)) {
+    if (serverOf(key) !== server) continue;
+    const read = chat.readStates[key];
+    const unread = read ? ids.filter((id) => newer(id, read.lastReadId)) : [];
+    if (unread.length !== ids.length) {
+      changed = true;
+      if (unread.length) all[key] = unread;
+      else delete all[key];
+    }
+    for (const id of unread) chat.addMention(key, id);
+  }
+  if (changed) saveLocalMentions(all);
+}
+
+/** A message this device just decrypted. */
+function onDecrypted(channel: { key: Key; server: string }, message: Message, payload: Payload): void {
+  if (payload.type !== "text") return;
+  const chat = useChat.getState();
+  const key = channel.key;
+  const myId = chat.meByServer[channel.server]?.id;
+  if (!myId || message.author.id === myId) return;
+  const read = chat.readStates[key];
+  if (!newer(message.id, read?.lastReadId)) return;
+  const dm = key in chat.dms;
+  const guild = dm ? undefined : guildOfChannel(chat, key);
+  const ctx = contextOf(key);
+  const mentioned = !dm && encryptedMentionsMe(payload.body, myId, guild?.my_roles, ctx.roles);
+
+  if (mentioned) {
+    const all = loadLocalMentions();
+    const ids = all[key] ?? [];
+    if (!ids.includes(message.id)) {
+      all[key] = [...ids, message.id].slice(-100);
+      saveLocalMentions(all);
+      chat.addMention(key, message.id);
+    }
+  }
+
+  if (Date.now() - new Date(message.created_at).getTime() > NOTIFY_MAX_AGE_MS) return;
+  if (!mayNotify(channel.server, message)) return;
+  const prefs = channelPrefs(chat, key);
+  if (prefs.muted || prefs.level === "nothing") return;
+  if (prefs.level === "mentions" && !mentioned) return;
+  show(channel.server, message, displayText(payload.body, ctx));
+}
+
+setDecryptListener(onDecrypted);
+
+/** Encrypted channels with unread messages that aren't being decrypted. */
+function pendingEncrypted(): ChannelEntry[] {
+  const chat = useChat.getState();
+  const channels = [...Object.values(chat.dms), ...Object.values(chat.guilds).flatMap((g) => g.channels)];
+  return channels.filter((c) => c.encrypted && c.kind !== "voice" && !isLive(c.key) && isUnread(chat.readStates[c.key]));
+}
+
+let sweeping: Promise<void> = Promise.resolve();
+
+/**
+ * Decrypts unread encrypted channels in the background, one after the
+ * other, so their mentions count and new messages notify.
+ */
+export function decryptUnread(): void {
+  sweeping = sweeping.then(async () => {
+    if (useE2ee.getState().status !== "ready") return;
+    for (const channel of pendingEncrypted()) {
+      if (useE2ee.getState().channels[channel.key]?.status === "error") continue;
+      await openEncryptedChannel(channel).catch(() => {});
+    }
+  });
+}
+
+/** Called for every gateway message: keeps encrypted channels decrypting. */
+export function onEncryptedMessage(server: string, message: Message): void {
+  if (message.encrypted?.kind !== "application") return;
+  const channel = findChannel(server, message.channel_id);
+  if (channel?.encrypted && !isLive(channel.key)) decryptUnread();
+}
+
+// -------------------------------------------------------------- reading
 
 const pendingAcks = new Map<Key, ReturnType<typeof setTimeout>>();
 
@@ -157,18 +321,20 @@ function useLooking(): boolean {
 
 /** Total unread mentions (incl. DM messages) across all servers. */
 export function useTotalMentions(): number {
-  return useChat((s) => Object.values(s.readStates).reduce((sum, r) => sum + (isUnread(r) ? r.mentions : 0), 0));
+  return useChat((s) => Object.keys(s.readStates).reduce((sum, key) => sum + unreadView(s, key).mentions, 0));
 }
 
 /**
- * Keeps the open channel read while the user looks at it, and shows the
- * mention count in the window title.
+ * Keeps the open channel read while the user looks at it, shows the
+ * mention count in the window title and decrypts unread encrypted
+ * channels once encryption is ready.
  */
 export function useReadTracking(): void {
   const isLooking = useLooking();
   const channelKey = useChat((s) => s.selection.channelId);
   const unread = useChat((s) => (channelKey ? isUnread(s.readStates[channelKey]) : false));
   const total = useTotalMentions();
+  const e2eeReady = useE2ee((s) => s.status === "ready");
 
   useEffect(() => {
     if (channelKey && unread && isLooking) ackChannel(channelKey);
@@ -178,4 +344,8 @@ export function useReadTracking(): void {
     const base = i18n.t("app.name");
     document.title = total > 0 ? `(${total > 99 ? "99+" : total}) ${base}` : base;
   }, [total]);
+
+  useEffect(() => {
+    if (e2eeReady) decryptUnread();
+  }, [e2eeReady]);
 }

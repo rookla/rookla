@@ -313,6 +313,19 @@ function enqueue<T>(key: Key, fn: () => Promise<T>): Promise<T> {
 /** Channels whose state is current: live events are applied directly. */
 const live = new Set<Key>();
 
+/** Whether live events of a channel are decrypted as they arrive. */
+export function isLive(key: Key): boolean {
+  return live.has(key);
+}
+
+type DecryptListener = (channel: ChannelEntryLike, message: Message, payload: Payload) => void;
+let decryptListener: DecryptListener | null = null;
+
+/** Called once for every message this device decrypts from the server. */
+export function setDecryptListener(fn: DecryptListener | null): void {
+  decryptListener = fn;
+}
+
 function clientFor(server: string): ApiClient {
   // Imported lazily to avoid a module cycle with the session store.
   const client = sessionClients()[server];
@@ -581,7 +594,14 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
     const payload = decodePayload(result.plaintext ?? "");
     const value: Decrypted = payload ? { sender: result.sender, payload } : { error: "invalid_payload" };
     setDecrypted(channel.key, channel.server, message.id, value);
-    if (payload) backupLater(channel, message.id, value);
+    if (payload) {
+      backupLater(channel, message.id, value);
+      try {
+        decryptListener?.(channel, message, payload);
+      } catch (err) {
+        console.warn("[e2ee] decrypt listener failed", err);
+      }
+    }
   } else if (result.kind === "own") {
     // Sent by this device, but the local copy is gone.
     setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" });
@@ -740,7 +760,14 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload): Prom
       // The ratchet moved: persist before the ciphertext leaves.
       await persist();
       try {
-        const message = await rest.sendEncrypted(api, channel.id, out.data, c.me.device_id, crypto.randomUUID());
+        const message = await rest.sendEncrypted(
+          api,
+          channel.id,
+          out.data,
+          c.me.device_id,
+          crypto.randomUUID(),
+          payload.type === "edit",
+        );
         const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload };
         setDecrypted(channel.key, channel.server, message.id, value);
         backupLater(channel, message.id, value);

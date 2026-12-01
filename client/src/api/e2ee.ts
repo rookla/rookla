@@ -86,9 +86,11 @@ export const sendEncrypted = (
   data: string,
   deviceId: Id,
   nonce: string,
+  /** Tells the server this only edits an earlier message (not unread). */
+  edit = false,
 ) =>
   api.request<Message>("POST", `/channels/${channelId}/messages`, {
-    encrypted: { data, device_id: deviceId },
+    encrypted: { data, device_id: deviceId, edit },
     nonce,
   });
 

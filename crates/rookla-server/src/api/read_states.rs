@@ -1,11 +1,12 @@
 //! Read markers and @mentions.
 //!
 //! Each user has one read position per channel (`read_states`), kept on the
-//! server hosting the channel so all devices agree. Plaintext messages may
-//! mention users as `<@id>`; those mentions are recorded in
-//! `message_mentions` to count unread mentions per channel. Encrypted
-//! messages are opaque to the server and carry no mentions; in DMs every
-//! unread message from the other side counts.
+//! server hosting the channel so all devices agree. Plaintext guild
+//! messages may mention users (`<@id>`), roles (`<@&id>`), `@everyone` and
+//! `@here`; the mentioned members are recorded in `message_mentions` to
+//! count unread mentions per channel. Encrypted messages are opaque to the
+//! server: their clients count mentions themselves. In DMs every unread
+//! message from the other side counts.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{limits, AckRequest, ReadState};
 use rookla_proto::gateway::ServerEvent;
-use rookla_proto::Snowflake;
+use rookla_proto::{Permissions, Snowflake};
 
 use super::{channel_access, ChannelAccess, KIND_DM};
 use crate::auth::AuthUser;
@@ -23,30 +24,63 @@ use crate::error::ApiResult;
 use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
 
-/// User ids mentioned as `<@id>` in `content`, without duplicates, at most
-/// [`limits::MENTIONS_MAX`].
-pub fn parse_mentions(content: &str) -> Vec<i64> {
-    let mut found = BTreeSet::new();
+/// Mentions written in a message, before permission checks.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Mentions {
+    /// `<@id>`, sorted, at most [`limits::MENTIONS_MAX`].
+    pub users: Vec<i64>,
+    /// `<@&id>`, sorted, at most [`limits::MENTIONS_MAX`].
+    pub roles: Vec<i64>,
+    pub everyone: bool,
+    pub here: bool,
+}
+
+fn is_word(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Finds `@word` as a whole word (not inside `mail@everyone.org`).
+fn has_keyword(content: &str, word: &str) -> bool {
+    content.match_indices(word).any(|(i, _)| {
+        !is_word(content[..i].chars().next_back())
+            && !is_word(content[i + word.len()..].chars().next())
+    })
+}
+
+pub fn parse_mentions(content: &str) -> Mentions {
+    let mut users = BTreeSet::new();
+    let mut roles = BTreeSet::new();
     let mut rest = content;
     while let Some(start) = rest.find("<@") {
         rest = &rest[start + 2..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && rest.as_bytes().get(digits) == Some(&b'>') {
-            if let Ok(id) = rest[..digits].parse::<i64>() {
-                found.insert(id);
-                if found.len() == limits::MENTIONS_MAX {
-                    break;
+        let (set, body) = match rest.strip_prefix('&') {
+            Some(body) => (&mut roles, body),
+            None => (&mut users, rest),
+        };
+        let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && body.as_bytes().get(digits) == Some(&b'>') {
+            if let Ok(id) = body[..digits].parse::<i64>() {
+                if set.len() < limits::MENTIONS_MAX {
+                    set.insert(id);
                 }
             }
         }
     }
-    found.into_iter().collect()
+    Mentions {
+        users: users.into_iter().collect(),
+        roles: roles.into_iter().collect(),
+        everyone: has_keyword(content, "@everyone"),
+        here: has_keyword(content, "@here"),
+    }
 }
 
 /// Records who a plaintext guild message mentions, replacing earlier
-/// mentions of the same message (after an edit). Only guild members count
-/// and authors never mention themselves. DMs need no records: every
-/// message there counts for the other participant.
+/// mentions of the same message (after an edit), and stores which
+/// mentions took effect on the message. Only guild members count and
+/// authors never mention themselves. `@everyone`, `@here` and roles that
+/// aren't mentionable need `MENTION_EVERYONE` in the channel; `@here`
+/// reaches members connected to the gateway right now. DMs need no
+/// records: every message there counts for the other participant.
 pub async fn store_mentions(
     state: &AppState,
     access: &ChannelAccess,
@@ -55,29 +89,98 @@ pub async fn store_mentions(
     author: Snowflake,
     content: &str,
 ) -> ApiResult<()> {
-    let ChannelAccess::Guild { guild_id, .. } = access else {
+    let ChannelAccess::Guild { guild_id, access } = access else {
         return Ok(());
     };
+    let guild = db_id(*guild_id);
+    let parsed = parse_mentions(content);
+    let privileged = access.permissions.has(Permissions::MENTION_EVERYONE);
+    let roles: Vec<i64> = if parsed.roles.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM roles
+             WHERE guild_id = $1 AND id = ANY($2) AND id <> $1 AND (mentionable OR $3)
+             ORDER BY id",
+        )
+        .bind(guild)
+        .bind(&parsed.roles)
+        .bind(privileged)
+        .fetch_all(&state.db)
+        .await?
+    };
+    let everyone = parsed.everyone && privileged;
+    let here = parsed.here && privileged && !everyone;
+    let online: Vec<i64> = if here {
+        state
+            .guard
+            .connected_users()
+            .into_iter()
+            .map(db_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    sqlx::query(
+        "UPDATE messages SET mention_everyone = $2, mention_here = $3, mention_roles = $4
+         WHERE id = $1",
+    )
+    .bind(db_id(message_id))
+    .bind(everyone)
+    .bind(here)
+    .bind(&roles)
+    .execute(&state.db)
+    .await?;
     sqlx::query("DELETE FROM message_mentions WHERE message_id = $1")
         .bind(db_id(message_id))
         .execute(&state.db)
         .await?;
-    let ids = parse_mentions(content);
-    if ids.is_empty() {
+    if parsed.users.is_empty() && roles.is_empty() && !everyone && !here {
         return Ok(());
     }
     sqlx::query(
         "INSERT INTO message_mentions (message_id, user_id, channel_id)
-         SELECT $1, user_id, $2 FROM members
-         WHERE guild_id = $3 AND user_id = ANY($4) AND user_id <> $5
+         SELECT $1, m.user_id, $2 FROM members m
+         WHERE m.guild_id = $3 AND m.user_id <> $4
+           AND ($5 OR m.user_id = ANY($6) OR m.user_id = ANY($7)
+                OR EXISTS (SELECT 1 FROM member_roles mr
+                           WHERE mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+                             AND mr.role_id = ANY($8)))
          ON CONFLICT DO NOTHING",
     )
     .bind(db_id(message_id))
     .bind(db_id(channel_id))
-    .bind(db_id(*guild_id))
-    .bind(&ids)
+    .bind(guild)
     .bind(db_id(author))
+    .bind(everyone)
+    .bind(&parsed.users)
+    .bind(&online)
+    .bind(&roles)
     .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+/// Marks every text channel of a guild read for a member who just joined,
+/// so old history and mentions don't show up as unread.
+pub async fn mark_guild_read<'e, E: sqlx::PgExecutor<'e>>(
+    db: E,
+    guild_id: i64,
+    user: Snowflake,
+) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO read_states (user_id, channel_id, last_read_id)
+         SELECT $2, c.id, last.id FROM channels c
+         CROSS JOIN LATERAL (SELECT m.id FROM messages m WHERE m.channel_id = c.id
+                             ORDER BY m.id DESC LIMIT 1) last
+         WHERE c.guild_id = $1
+         ON CONFLICT (user_id, channel_id)
+         DO UPDATE SET last_read_id = GREATEST(read_states.last_read_id, EXCLUDED.last_read_id)",
+    )
+    .bind(guild_id)
+    .bind(db_id(user))
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -141,16 +244,17 @@ pub async fn load_read_states(
     }
     let ids: Vec<i64> = channels.iter().copied().map(db_id).collect();
     let cap = i64::from(limits::UNREAD_COUNT_MAX);
-    // Messages = plaintext or MLS application messages (no commits).
+    // Messages = plaintext or MLS application messages (no commits, no
+    // encrypted edits).
     let rows: Vec<ReadStateRow> = sqlx::query_as(&format!(
         "SELECT c.id AS channel_id, r.last_read_id,
                 (SELECT m.id FROM messages m
-                 WHERE m.channel_id = c.id AND (m.mls_kind IS NULL OR m.mls_kind = $3)
+                 WHERE m.channel_id = c.id AND (m.mls_kind IS NULL OR (m.mls_kind = $3 AND NOT m.mls_edit))
                  ORDER BY m.id DESC LIMIT 1) AS last_message_id,
                 CASE WHEN c.kind = {KIND_DM} THEN
                     (SELECT count(*) FROM (SELECT 1 FROM messages m
                      WHERE m.channel_id = c.id AND m.id > COALESCE(r.last_read_id, 0)
-                       AND m.author_id <> $1 AND (m.mls_kind IS NULL OR m.mls_kind = $3)
+                       AND m.author_id <> $1 AND (m.mls_kind IS NULL OR (m.mls_kind = $3 AND NOT m.mls_edit))
                      LIMIT $4) x)
                 ELSE
                     (SELECT count(*) FROM (SELECT 1 FROM message_mentions mm
@@ -184,14 +288,25 @@ mod tests {
     use super::parse_mentions;
 
     #[test]
-    fn parses_mentions() {
-        assert_eq!(
-            parse_mentions("hi <@12> and <@3>, again <@12>"),
-            vec![3, 12]
-        );
-        assert!(parse_mentions("<@> <@x> <@12 <12> @12").is_empty());
-        assert_eq!(parse_mentions("<@<@7>>"), vec![7]);
-        let many: String = (0..80).map(|i| format!("<@{i}>")).collect();
-        assert_eq!(parse_mentions(&many).len(), 50);
+    fn parses_user_and_role_mentions() {
+        let m = parse_mentions("hi <@12> and <@3>, again <@12>, team <@&9> <@&9>");
+        assert_eq!(m.users, vec![3, 12]);
+        assert_eq!(m.roles, vec![9]);
+        assert!(!m.everyone && !m.here);
+        let none = parse_mentions("<@> <@x> <@12 <12> @12 <@&> <&@5>");
+        assert!(none.users.is_empty() && none.roles.is_empty());
+        assert_eq!(parse_mentions("<@<@7>>").users, vec![7]);
+        let many: String = (0..80).map(|i| format!("<@{i}><@&{i}>")).collect();
+        let m = parse_mentions(&many);
+        assert_eq!((m.users.len(), m.roles.len()), (50, 50));
+    }
+
+    #[test]
+    fn parses_everyone_and_here_as_words() {
+        assert!(parse_mentions("@everyone look").everyone);
+        assert!(parse_mentions("hey, @here!").here);
+        assert!(!parse_mentions("mail@everyone.org").everyone);
+        assert!(!parse_mentions("@heretic").here);
+        assert!(!parse_mentions("@everyones").everyone);
     }
 }

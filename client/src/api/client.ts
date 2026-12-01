@@ -9,6 +9,8 @@ import type {
   Invite,
   Member,
   Message,
+  NotificationLevel,
+  NotificationSetting,
   FederationTokenResponse,
   RemoteDm,
   TokenResponse,
@@ -280,7 +282,11 @@ export class ApiClient {
 
   createRole = (guildId: string, name: string, permissions = "0") =>
     this.request<Role>("POST", `/guilds/${guildId}/roles`, { name, permissions });
-  updateRole = (guildId: string, roleId: string, patch: { name?: string; permissions?: string }) =>
+  updateRole = (
+    guildId: string,
+    roleId: string,
+    patch: { name?: string; permissions?: string; mentionable?: boolean },
+  ) =>
     this.request<Role>("PATCH", `/guilds/${guildId}/roles/${roleId}`, patch);
   deleteRole = (guildId: string, roleId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/roles/${roleId}`);
@@ -331,6 +337,9 @@ export class ApiClient {
     this.request<Message>("PATCH", `/channels/${channelId}/messages/${messageId}`, { content });
   deleteMessage = (channelId: string, messageId: string) =>
     this.request<void>("DELETE", `/channels/${channelId}/messages/${messageId}`);
+  /** Sets my notification setting for a guild or channel on this server. */
+  setNotificationSetting = (targetId: string, level: NotificationLevel | null, muted: boolean) =>
+    this.request<NotificationSetting>("PUT", `/users/@me/notification-settings/${targetId}`, { level, muted });
   /** Marks a channel read up to `messageId`. */
   ack = (channelId: string, messageId: string) =>
     this.request<void>("POST", `/channels/${channelId}/ack`, { message_id: messageId });

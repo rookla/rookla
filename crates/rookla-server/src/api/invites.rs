@@ -182,6 +182,7 @@ pub async fn accept(
             .bind(&code)
             .execute(&mut *tx)
             .await?;
+        super::read_states::mark_guild_read(&mut *tx, guild_id, me).await?;
     }
     tx.commit().await?;
 

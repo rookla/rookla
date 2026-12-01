@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { GuildDetail, Message, ServerEvent } from "../api/types";
-import { insertMessage, keyOf, selectedServer, serverOf, useChat } from "./chat";
+import { channelPrefs, insertMessage, keyOf, selectedServer, serverOf, unreadView, useChat } from "./chat";
 
 const HOME = "home.example";
 const REMOTE = "remote.example:8443";
@@ -233,5 +233,70 @@ describe("read states", () => {
     // Acks never move back.
     apply({ t: "MESSAGE_ACK", d: { channel_id: "50", message_id: "8" } });
     expect(read("50")?.lastReadId).toBe("9");
+  });
+});
+
+describe("mention kinds and notification settings", () => {
+  const other = { id: "2", handle: "@b:home.example", display_name: "B" };
+  const create = (id: string, extra: Partial<Message> = {}): ServerEvent => ({
+    t: "MESSAGE_CREATE",
+    d: { ...msg(id, "x"), author: other, channel_id: "11", ...extra },
+  });
+
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    useChat.getState().apply({
+      t: "READY",
+      d: {
+        user,
+        guilds: [{ ...guild(), my_roles: ["70"] }],
+        dm_channels: [],
+        read_states: [{ channel_id: "11", last_message_id: "5", last_read_id: "5", mention_count: 0 }],
+        notification_settings: [{ target_id: "12", level: "nothing", muted: true }],
+        heartbeat_interval_ms: 30000,
+      },
+    });
+  });
+
+  const view = (id: string) => unreadView(useChat.getState(), keyOf(HOME, id));
+
+  it("counts @everyone, @here and my roles", () => {
+    const { apply } = useChat.getState();
+    apply(create("6", { mention_everyone: true }));
+    apply(create("7", { mention_here: true }));
+    apply(create("8", { mention_roles: ["70"] }));
+    apply(create("9", { mention_roles: ["71"] }));
+    expect(view("11")).toEqual({ unread: true, mentions: 3 });
+  });
+
+  it("ignores encrypted edits", () => {
+    const enc = { kind: "application" as const, data: "x", device_id: "1", epoch: 1 };
+    useChat.getState().apply(create("6", { encrypted: { ...enc, edit: true } }));
+    expect(view("11").unread).toBe(false);
+    useChat.getState().apply(create("7", { encrypted: enc }));
+    expect(view("11").unread).toBe(true);
+  });
+
+  it("applies levels and muting", () => {
+    const s = () => useChat.getState();
+    expect(channelPrefs(s(), keyOf(HOME, "11"))).toEqual({ level: "mentions", muted: false });
+    expect(channelPrefs(s(), keyOf(HOME, "12"))).toEqual({ level: "nothing", muted: true });
+    s().apply({ t: "NOTIFICATION_SETTING_UPDATE", d: { target_id: "100", level: "all", muted: true } });
+    expect(channelPrefs(s(), keyOf(HOME, "11"))).toEqual({ level: "all", muted: true });
+    s().apply(create("6", { content: "<@1>" }));
+    // Muted: not bold, but the mention still counts.
+    expect(view("11")).toEqual({ unread: false, mentions: 1 });
+    s().apply({ t: "NOTIFICATION_SETTING_UPDATE", d: { target_id: "100", level: null, muted: false } });
+    expect(s().notificationSettings[keyOf(HOME, "100")]).toBeUndefined();
+    expect(view("11")).toEqual({ unread: true, mentions: 1 });
+  });
+
+  it("adds mentions found by decrypting once", () => {
+    const s = () => useChat.getState();
+    s().addMention(keyOf(HOME, "11"), "4");
+    expect(view("11").mentions).toBe(0);
+    s().addMention(keyOf(HOME, "11"), "6");
+    expect(view("11")).toEqual({ unread: true, mentions: 1 });
   });
 });

@@ -2,20 +2,16 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
-import { isUnread, useChat, type ChannelRead, type Key } from "../store/chat";
+import { guildPrefs, unreadView, useChat, type Key } from "../store/chat";
 import { initials } from "./common";
 import { CreateGuildModal, JoinGuildModal } from "./modals/GuildModals";
 
 /** Unread state summed over channels. */
-function summarize(reads: (ChannelRead | undefined)[]): { unread: boolean; mentions: number } {
-  let unread = false;
-  let mentions = 0;
-  for (const r of reads) {
-    if (!isUnread(r)) continue;
-    unread = true;
-    mentions += r!.mentions;
-  }
-  return { unread, mentions };
+function summarize(views: { unread: boolean; mentions: number }[]): { unread: boolean; mentions: number } {
+  return {
+    unread: views.some((v) => v.unread),
+    mentions: views.reduce((sum, v) => sum + v.mentions, 0),
+  };
 }
 
 export function MentionBadge({ count }: { count: number }) {
@@ -30,7 +26,11 @@ export function MentionBadge({ count }: { count: number }) {
 
 function useGuildUnread(key: Key) {
   return useChat(
-    useShallow((s) => summarize(s.guilds[key]?.channels.map((c) => s.readStates[c.key]) ?? [])),
+    useShallow((s) => {
+      const sum = summarize(s.guilds[key]?.channels.map((c) => unreadView(s, c.key)) ?? []);
+      // A muted guild shows no unread marker (mention counts stay).
+      return guildPrefs(s, key).muted ? { ...sum, unread: false } : sum;
+    }),
   );
 }
 
@@ -66,7 +66,7 @@ export function GuildRail() {
   const { t } = useTranslation();
   const order = useChat((s) => s.guildOrder);
   const dmMentions = useChat((s) =>
-    Object.keys(s.dms).reduce((sum, k) => sum + (isUnread(s.readStates[k]) ? s.readStates[k]!.mentions : 0), 0),
+    Object.keys(s.dms).reduce((sum, k) => sum + unreadView(s, k).mentions, 0),
   );
   const selected = useChat((s) => s.selection.guildId);
   const select = useChat((s) => s.select);

@@ -135,6 +135,12 @@ impl Guard {
         self.control.subscribe()
     }
 
+    /// Users with at least one open gateway connection (used for `@here`).
+    pub fn connected_users(&self) -> Vec<Snowflake> {
+        let counts = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
+        counts.keys().copied().collect()
+    }
+
     /// Reserves a gateway connection slot, or `None` if the user already has
     /// `max` connections. The slot is released when dropped.
     pub fn acquire_gateway(&self, user: Snowflake, max: u32) -> Option<GatewaySlot> {

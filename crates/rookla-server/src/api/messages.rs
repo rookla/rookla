@@ -33,11 +33,16 @@ struct MessageRow {
     mls_data: Option<String>,
     mls_epoch: Option<i64>,
     sender_device: Option<i64>,
+    mls_edit: bool,
+    mention_everyone: bool,
+    mention_here: bool,
+    mention_roles: Vec<i64>,
 }
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
             u.id AS author_id, u.username, u.home_server, u.display_name,
-            m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device
+            m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device, m.mls_edit,
+            m.mention_everyone, m.mention_here, m.mention_roles
      FROM messages m JOIN users u ON u.id = m.author_id";
 
 fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Message {
@@ -59,7 +64,14 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
             row.mls_data,
             row.mls_epoch,
             row.sender_device,
-        ),
+        )
+        .map(|mut e| {
+            e.edit = row.mls_edit;
+            e
+        }),
+        mention_everyone: row.mention_everyone,
+        mention_here: row.mention_here,
+        mention_roles: row.mention_roles.into_iter().map(sf).collect(),
     }
 }
 
@@ -198,6 +210,7 @@ pub async fn send(
             &encrypted.data,
             encrypted.device_id,
             row.kind == super::KIND_DM,
+            encrypted.edit,
         )
         .await?;
         super::read_states::mark_read(&state, me, channel_id, id).await?;

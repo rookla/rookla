@@ -56,6 +56,9 @@ pub struct GuildDetail {
     /// Users connected to voice channels the requesting user can see.
     #[serde(default)]
     pub voice_states: Vec<crate::voice::VoiceState>,
+    /// Roles of the requesting user (without `@everyone`).
+    #[serde(default)]
+    pub my_roles: Vec<Snowflake>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +123,9 @@ pub struct Role {
     pub name: String,
     pub permissions: Permissions,
     pub position: i32,
+    /// Everyone may mention this role (others need `MENTION_EVERYONE`).
+    #[serde(default)]
+    pub mentionable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,8 +137,9 @@ pub struct Member {
     pub joined_at: OffsetDateTime,
 }
 
-/// `content` may mention users as `<@id>` (ids local to the hosting
-/// server); clients render them as names.
+/// `content` may mention users as `<@id>` and roles as `<@&id>` (ids local
+/// to the hosting server), and `@everyone` / `@here`; clients render them
+/// as names. The `mention_*` fields say which of them took effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: Snowflake,
@@ -149,6 +156,48 @@ pub struct Message {
     /// Set in encrypted channels; `content` is empty then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<crate::e2ee::EncryptedContent>,
+    /// `@everyone` mentioned every member.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_everyone: bool,
+    /// `@here` mentioned every member connected at the time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_here: bool,
+    /// Roles whose members were mentioned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention_roles: Vec<Snowflake>,
+}
+
+pub(crate) fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// How much a guild or channel notifies the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationLevel {
+    All,
+    Mentions,
+    Nothing,
+}
+
+/// The user's notification setting for a guild or channel (incl. DMs).
+/// Channels without a level inherit their guild's; the defaults are
+/// `mentions` for guilds and `all` for DMs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSetting {
+    /// Guild or channel id.
+    pub target_id: Snowflake,
+    pub level: Option<NotificationLevel>,
+    /// No unread markers and no notifications (mention badges stay).
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateNotificationSettingRequest {
+    #[serde(default)]
+    pub level: Option<NotificationLevel>,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// The user's read position in one channel.
@@ -244,6 +293,8 @@ pub struct CreateRoleRequest {
     pub name: String,
     #[serde(default)]
     pub permissions: Permissions,
+    #[serde(default)]
+    pub mentionable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,6 +302,8 @@ pub struct UpdateRoleRequest {
     pub name: Option<String>,
     pub permissions: Option<Permissions>,
     pub position: Option<i32>,
+    #[serde(default)]
+    pub mentionable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +340,10 @@ pub struct EncryptedMessageRequest {
     pub data: String,
     /// Sending device.
     pub device_id: Snowflake,
+    /// The message only edits an earlier one (it won't make the channel
+    /// unread). Visible to the server.
+    #[serde(default)]
+    pub edit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

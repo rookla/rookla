@@ -21,7 +21,7 @@ use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, AppState};
 
-const ROLE_COLUMNS: &str = "id, guild_id, name, permissions, position";
+const ROLE_COLUMNS: &str = "id, guild_id, name, permissions, position, mentionable";
 
 fn check_grantable(access: &GuildAccess, wanted: Permissions) -> ApiResult<()> {
     if access.permissions.has(Permissions::ADMINISTRATOR) || wanted.0 & !access.permissions.0 == 0 {
@@ -74,13 +74,15 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     let row: RoleRow = sqlx::query_as(&format!(
-        "INSERT INTO roles (id, guild_id, name, permissions, position) VALUES ($1, $2, $3, $4, 1)
+        "INSERT INTO roles (id, guild_id, name, permissions, position, mentionable)
+         VALUES ($1, $2, $3, $4, 1, $5)
          RETURNING {ROLE_COLUMNS}"
     ))
     .bind(db_id(state.ids.next()))
     .bind(db_id(guild_id))
     .bind(&name)
     .bind(permissions.0 as i64)
+    .bind(req.mentionable)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -143,7 +145,8 @@ pub async fn update(
     let row: RoleRow = sqlx::query_as(&format!(
         "UPDATE roles SET name = COALESCE($3, name),
                           permissions = COALESCE($4, permissions),
-                          position = COALESCE($5, position)
+                          position = COALESCE($5, position),
+                          mentionable = COALESCE($6, mentionable)
          WHERE id = $1 AND guild_id = $2 RETURNING {ROLE_COLUMNS}"
     ))
     .bind(db_id(role_id))
@@ -151,6 +154,7 @@ pub async fn update(
     .bind(name)
     .bind(permissions.map(|p| p.0 as i64))
     .bind(position)
+    .bind(req.mentionable)
     .fetch_one(&state.db)
     .await?;
 

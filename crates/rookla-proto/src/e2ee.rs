@@ -232,6 +232,9 @@ pub struct EncryptedContent {
     /// Device that sent it (as claimed; MLS authenticates the real sender).
     pub device_id: Snowflake,
     pub epoch: u64,
+    /// Declared by the sender as an edit of an earlier message.
+    #[serde(default, skip_serializing_if = "crate::api::is_false")]
+    pub edit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

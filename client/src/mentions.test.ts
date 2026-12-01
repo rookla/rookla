@@ -4,37 +4,60 @@ import {
   activeMention,
   fromWire,
   matchCandidates,
+  mentionsMe,
   mentionsUser,
   splitMentions,
   toWire,
   typedName,
+  type MentionTarget,
 } from "./mentions";
 
 const ann = { id: "1", handle: "@ann:a.example", display_name: "Ann" };
 const annLee = { id: "2", handle: "@annlee:a.example", display_name: "Ann Lee" };
 const bob1 = { id: "3", handle: "@bob:a.example", display_name: "Bob" };
 const bob2 = { id: "4", handle: "@bob:b.example", display_name: "Bob" };
-const all = [ann, annLee, bob1, bob2];
+const mods = { id: "70", guild_id: "9", name: "Mods", permissions: "0", position: 1 };
+const modsUser = { id: "5", handle: "@m:a.example", display_name: "Mods" };
+const ctx = { users: [ann, annLee, bob1, bob2], roles: [mods] };
 
 describe("mentions", () => {
   it("splits wire text", () => {
-    expect(splitMentions("hi <@1>, <@22>!")).toEqual(["hi ", { id: "1" }, ", ", { id: "22" }, "!"]);
-    expect(splitMentions("<@x> plain")).toEqual(["<@x> plain"]);
+    expect(splitMentions("hi <@1>, <@&22> @everyone!")).toEqual([
+      "hi ",
+      { user: "1" },
+      ", ",
+      { role: "22" },
+      " ",
+      { everyone: true },
+      "!",
+    ]);
+    expect(splitMentions("<@x> mail@here.org @heretic")).toEqual(["<@x> mail@here.org @heretic"]);
+    expect(splitMentions("@here")).toEqual([{ here: true }]);
     expect(mentionsUser("hey <@12>", "12")).toBe(true);
     expect(mentionsUser("hey <@123>", "12")).toBe(false);
   });
 
+  it("knows when a message mentions me", () => {
+    const m = { content: "x", mention_everyone: false, mention_here: true, mention_roles: ["70"] };
+    expect(mentionsMe(m, "1", [], true)).toBe(true);
+    expect(mentionsMe(m, "1", [], false)).toBe(false);
+    expect(mentionsMe({ ...m, mention_here: false }, "1", ["70"], false)).toBe(true);
+    expect(mentionsMe({ content: "<@1>" }, "1", undefined, false)).toBe(true);
+    expect(mentionsMe({ content: "@everyone" }, "1", undefined, true)).toBe(false);
+  });
+
   it("uses handles for ambiguous names", () => {
-    expect(typedName(ann, all)).toBe("@Ann");
-    expect(typedName(bob1, all)).toBe("@bob:a.example");
+    expect(typedName(ann, ctx)).toBe("@Ann");
+    expect(typedName(bob1, ctx)).toBe("@bob:a.example");
+    expect(typedName(modsUser, { users: [modsUser], roles: [mods] })).toBe("@m:a.example");
   });
 
   it("converts typed mentions to wire format and back", () => {
-    const typed = "@Ann Lee and @Ann, not @Annabelle or mail@Ann; @bob:b.example";
-    const wire = toWire(typed, all);
-    expect(wire).toBe("<@2> and <@1>, not @Annabelle or mail@Ann; <@4>");
-    expect(fromWire(wire, all)).toBe("@Ann Lee and @Ann, not @Annabelle or mail@Ann; @bob:b.example");
-    expect(fromWire("<@99>", all)).toBe("<@99>");
+    const typed = "@Ann Lee and @Ann, not @Annabelle or mail@Ann; @bob:b.example @Mods @everyone";
+    const wire = toWire(typed, ctx);
+    expect(wire).toBe("<@2> and <@1>, not @Annabelle or mail@Ann; <@4> <@&70> @everyone");
+    expect(fromWire(wire, ctx)).toBe(typed);
+    expect(fromWire("<@99> <@&98>", ctx)).toBe("<@99> <@&98>");
   });
 
   it("finds the mention being typed", () => {
@@ -45,8 +68,19 @@ describe("mentions", () => {
   });
 
   it("ranks candidates", () => {
-    expect(matchCandidates("ann", all).map((u) => u.id)).toEqual(["1", "2"]);
-    expect(matchCandidates("lee", all).map((u) => u.id)).toEqual(["2"]);
-    expect(matchCandidates("bob:b", all).map((u) => u.id)).toEqual(["4"]);
+    const targets: MentionTarget[] = [
+      ...ctx.users.map((user) => ({ kind: "user" as const, user })),
+      { kind: "role", role: mods },
+      { kind: "everyone" },
+      { kind: "here" },
+    ];
+    const ids = (q: string) =>
+      matchCandidates(q, targets).map((t) => (t.kind === "user" ? t.user.id : t.kind === "role" ? t.role.id : t.kind));
+    expect(ids("ann")).toEqual(["1", "2"]);
+    expect(ids("lee")).toEqual(["2"]);
+    expect(ids("bob:b")).toEqual(["4"]);
+    expect(ids("mo")).toEqual(["70"]);
+    expect(ids("ev")).toEqual(["everyone"]);
+    expect(ids("her")).toEqual(["here"]);
   });
 });

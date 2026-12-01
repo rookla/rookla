@@ -9,6 +9,7 @@ mod guilds;
 mod invites;
 mod messages;
 pub mod moderation;
+pub mod notification_settings;
 pub mod perms;
 pub mod privacy;
 pub mod read_states;
@@ -41,6 +42,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/password", post(account::change_password))
         .route("/users/@me/reports", get(reports::mine))
         .route("/users/@me/guilds", get(users::my_guilds))
+        .route(
+            "/users/@me/notification-settings/{target_id}",
+            put(notification_settings::update),
+        )
         .route(
             "/users/@me/privacy",
             get(privacy::get).patch(privacy::update),
@@ -406,6 +411,7 @@ pub struct RoleRow {
     pub name: String,
     pub permissions: i64,
     pub position: i32,
+    pub mentionable: bool,
 }
 
 impl From<RoleRow> for Role {
@@ -416,6 +422,7 @@ impl From<RoleRow> for Role {
             name: row.name,
             permissions: Permissions(row.permissions as u64),
             position: row.position,
+            mentionable: row.mentionable,
         }
     }
 }
@@ -433,7 +440,7 @@ pub async fn load_guild_detail(
             .fetch_one(&state.db)
             .await?;
     let roles: Vec<RoleRow> = sqlx::query_as(
-        "SELECT id, guild_id, name, permissions, position FROM roles
+        "SELECT id, guild_id, name, permissions, position, mentionable FROM roles
          WHERE guild_id = $1 ORDER BY position, id",
     )
     .bind(db_id(guild_id))
@@ -442,12 +449,20 @@ pub async fn load_guild_detail(
     let channels = visible_channels(state, guild_id, user_id, access).await?;
     let visible = channels.iter().map(|c| c.id).collect();
     let voice_states = crate::voice::guild_voice_states(state, guild_id, &visible).await?;
+    let my_roles: Vec<i64> = sqlx::query_scalar(
+        "SELECT role_id FROM member_roles WHERE guild_id = $1 AND user_id = $2 ORDER BY role_id",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .fetch_all(&state.db)
+    .await?;
     Ok(GuildDetail {
         guild: guild.into(),
         channels,
         roles: roles.into_iter().map(Role::from).collect(),
         my_permissions: access.permissions,
         voice_states,
+        my_roles: my_roles.into_iter().map(sf).collect(),
     })
 }
 

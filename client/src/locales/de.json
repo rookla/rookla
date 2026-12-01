@@ -76,7 +76,10 @@
     "confirmDelete": "Diese Nachricht löschen?",
     "sendFailed": "Nachricht konnte nicht gesendet werden.",
     "unknownUser": "unbekannte Person",
-    "mentionSuggestions": "Personen zum Erwähnen"
+    "mentionSuggestions": "Personen zum Erwähnen",
+    "everyoneHint": "Alle Mitglieder benachrichtigen",
+    "hereHint": "Mitglieder benachrichtigen, die online sind",
+    "roleHint": "Rolle"
   },
   "members": {
     "title": "Mitglieder — {{count}}",
@@ -196,7 +199,9 @@
       "newName": "neue Rolle",
       "delete": "Rolle löschen",
       "confirmDelete": "Die Rolle {{name}} wirklich löschen?",
-      "everyoneHint": "@everyone gilt für alle Mitglieder. Ihre Berechtigungen sind die Grundlage für die ganze Community."
+      "everyoneHint": "@everyone gilt für alle Mitglieder. Ihre Berechtigungen sind die Grundlage für die ganze Community.",
+      "mentionable": "Jede Person darf diese Rolle erwähnen",
+      "mentionableHint": "Sonst nur Mitglieder mit „Alle erwähnen“."
     },
     "members": {
       "addRole": "+ Rolle",
@@ -275,6 +280,10 @@
     "MOVE_MEMBERS": {
       "name": "Mitglieder trennen",
       "description": "Mitglieder unterhalb der eigenen höchsten Rolle aus Sprachkanälen entfernen."
+    },
+    "MENTION_EVERYONE": {
+      "name": "Alle erwähnen",
+      "description": "@everyone und @here verwenden und Rollen erwähnen, die nicht erwähnbar sind."
     }
   },
   "moderation": {
@@ -561,6 +570,22 @@
     "unsupported": "Dieser Browser unterstützt keine Benachrichtigungen.",
     "test": "Testbenachrichtigung senden",
     "testTitle": "Rookla",
-    "testBody": "Benachrichtigungen funktionieren."
+    "testBody": "Benachrichtigungen funktionieren.",
+    "settings": "Benachrichtigungseinstellungen",
+    "forGuild": "Benachrichtigungen — {{name}}",
+    "forChannel": "Benachrichtigungen — #{{name}}",
+    "forDm": "Benachrichtigungen — {{name}}",
+    "level": "Benachrichtige mich bei",
+    "levels": {
+      "all": "Allen Nachrichten",
+      "mentions": "Nur @Erwähnungen",
+      "nothing": "Nichts",
+      "inherit": "Wie die Community ({{level}})",
+      "default": "Standard ({{level}})"
+    },
+    "mute": "Stummschalten",
+    "muteHint": "Keine Ungelesen-Markierung und keine Benachrichtigungen. Erwähnungen werden weiter gezählt.",
+    "muted": "Stummgeschaltet",
+    "syncHint": "Diese Einstellungen gelten auf allen deinen Geräten."
   }
 }

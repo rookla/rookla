@@ -73,15 +73,17 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
   const api = useApiFor(guild.server);
   const [name, setName] = useState(role.name);
   const [permissions, setPermissions] = useState(role.permissions);
+  const [mentionable, setMentionable] = useState(!!role.mentionable);
   const { error, busy, run } = useAction();
   const isEveryone = role.id === guild.id;
-  const dirty = name !== role.name || permissions !== role.permissions;
+  const dirty = name !== role.name || permissions !== role.permissions || mentionable !== !!role.mentionable;
 
   const save = () =>
     void run(async () => {
       const updated = await api.updateRole(guild.id, role.id, {
         name: isEveryone || name === role.name ? undefined : name.trim(),
         permissions,
+        mentionable: isEveryone ? undefined : mentionable,
       });
       useChat.getState().apply({ t: "ROLE_UPDATE", d: updated }, guild.server);
     });
@@ -111,6 +113,20 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
         />
       </label>
       {isEveryone && <p className="muted small">{t("settings.roles.everyoneHint")}</p>}
+      {!isEveryone && (
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={mentionable}
+            disabled={!canManage}
+            onChange={(e) => setMentionable(e.target.checked)}
+          />
+          <span>
+            {t("settings.roles.mentionable")}
+            <span className="muted small"> — {t("settings.roles.mentionableHint")}</span>
+          </span>
+        </label>
+      )}
       <PermissionChecklist value={permissions} onChange={setPermissions} disabled={!canManage} />
       {error && <p className="error">{error}</p>}
       {canManage && (

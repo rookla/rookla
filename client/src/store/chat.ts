@@ -6,13 +6,15 @@ import type {
   Id,
   Member,
   Message,
+  NotificationLevel,
+  NotificationSetting,
   PrivacySettings,
   ReadState,
   RemoteDm,
   ServerEvent,
   User,
 } from "../api/types";
-import { mentionsUser } from "../mentions";
+import { mentionsMe } from "../mentions";
 
 /**
  * Ids are only unique per server, so the store keys everything by
@@ -58,6 +60,49 @@ export function isUnread(read: ChannelRead | undefined): boolean {
   return !read.lastReadId || BigInt(read.lastMessageId) > BigInt(read.lastReadId);
 }
 
+/** Effective notification preferences of one channel. */
+export interface ChannelPrefs {
+  level: NotificationLevel;
+  muted: boolean;
+}
+
+/** The guild a channel (by key) belongs to, if any. */
+export function guildOfChannel(s: Pick<ChatState, "guilds">, channelKey: Key): GuildEntry | undefined {
+  return Object.values(s.guilds).find((g) => g.channels.some((c) => c.key === channelKey));
+}
+
+/** Guild-wide preferences (defaults: only mentions, not muted). */
+export function guildPrefs(s: Pick<ChatState, "notificationSettings">, guildKey: Key): ChannelPrefs {
+  const own = s.notificationSettings[guildKey];
+  return { level: own?.level ?? "mentions", muted: !!own?.muted };
+}
+
+/**
+ * A channel's preferences: its own level, else its guild's; muted if the
+ * channel or its guild is. DMs notify about everything by default.
+ */
+export function channelPrefs(s: Pick<ChatState, "notificationSettings" | "guilds" | "dms">, key: Key): ChannelPrefs {
+  const own = s.notificationSettings[key];
+  if (key in s.dms) return { level: own?.level ?? "all", muted: !!own?.muted };
+  const guild = guildOfChannel(s, key);
+  const g = guild ? guildPrefs(s, guild.key) : { level: "mentions" as const, muted: false };
+  return { level: own?.level ?? g.level, muted: !!own?.muted || g.muted };
+}
+
+/**
+ * What the UI shows for a channel: bold unless muted; mention badge unless
+ * the level is "nothing".
+ */
+export function unreadView(
+  s: Pick<ChatState, "notificationSettings" | "guilds" | "dms" | "readStates">,
+  key: Key,
+): { unread: boolean; mentions: number } {
+  const read = s.readStates[key];
+  if (!isUnread(read)) return { unread: false, mentions: 0 };
+  const prefs = channelPrefs(s, key);
+  return { unread: !prefs.muted, mentions: prefs.level === "nothing" ? 0 : read!.mentions };
+}
+
 /** `"@me"` selects the direct-message view. Both fields hold keys. */
 export type Selection = { guildId: Key | "@me"; channelId: Key | null };
 
@@ -80,6 +125,8 @@ interface ChatState {
   privacy: PrivacySettings | null;
   /** Read positions of text channels and DMs. */
   readStates: Record<Key, ChannelRead>;
+  /** My notification settings by guild or channel key. */
+  notificationSettings: Record<Key, NotificationSetting>;
 
   reset: () => void;
   setHomeServer: (server: string) => void;
@@ -95,6 +142,8 @@ interface ChatState {
   setLoading: (channelKey: Key, loading: boolean) => void;
   /** Marks a channel read up to `messageId` (never moves back). */
   markRead: (channelKey: Key, messageId: Id) => void;
+  /** Counts an unread mention found by the client (encrypted channels). */
+  addMention: (channelKey: Key, messageId: Id) => void;
   /** Forgets everything that came from `server`. */
   dropServer: (server: string) => void;
 }
@@ -112,6 +161,7 @@ const initial = {
   selection: { guildId: "@me", channelId: null } as Selection,
   privacy: null as PrivacySettings | null,
   readStates: {} as Record<Key, ChannelRead>,
+  notificationSettings: {} as Record<Key, NotificationSetting>,
 };
 
 /** Whether `b` is newer than `a` (anything is newer than nothing). */
@@ -253,6 +303,22 @@ export const useChat = create<ChatState>((set, get) => {
         };
       }),
 
+    addMention: (channelKey, messageId) =>
+      set((s) => {
+        const current = s.readStates[channelKey];
+        if (!current || !later(current.lastReadId, messageId)) return s;
+        return {
+          readStates: {
+            ...s.readStates,
+            [channelKey]: {
+              ...current,
+              lastMessageId: later(current.lastMessageId, messageId) ? messageId : current.lastMessageId,
+              mentions: Math.min(99, current.mentions + 1),
+            },
+          },
+        };
+      }),
+
     dropServer: (server) =>
       set((s) => {
         const { [server]: _gone, ...meByServer } = s.meByServer;
@@ -269,6 +335,7 @@ export const useChat = create<ChatState>((set, get) => {
           members: without(s.members, server),
           messages: without(s.messages, server),
           readStates: without(s.readStates, server),
+          notificationSettings: without(s.notificationSettings, server),
           selection,
         };
       }),
@@ -310,6 +377,10 @@ export const useChat = create<ChatState>((set, get) => {
             readStates: {
               ...without(s.readStates, server),
               ...Object.fromEntries((event.d.read_states ?? []).map((r) => [gk(r.channel_id), readEntry(r)])),
+            },
+            notificationSettings: {
+              ...without(s.notificationSettings, server),
+              ...Object.fromEntries((event.d.notification_settings ?? []).map((n) => [gk(n.target_id), n])),
             },
             // Drop cached history: events may have been missed while offline.
             messages: without(s.messages, server),
@@ -390,7 +461,8 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "MESSAGE_CREATE": {
           const m = event.d;
-          if (m.encrypted?.kind !== "commit") {
+          // Commits and encrypted edits don't make a channel unread.
+          if (m.encrypted?.kind !== "commit" && !m.encrypted?.edit) {
             const key = gk(m.channel_id);
             const myId = s.meByServer[server]?.id;
             if (m.author.id === myId) {
@@ -399,7 +471,8 @@ export const useChat = create<ChatState>((set, get) => {
             } else {
               const current = get().readStates[key] ?? { lastMessageId: null, lastReadId: null, mentions: 0 };
               if (later(current.lastMessageId, m.id) && later(current.lastReadId, m.id)) {
-                const counts = key in s.dms || (!m.encrypted && mentionsUser(m.content, myId));
+                const counts =
+                  key in s.dms || (!m.encrypted && mentionsMe(m, myId, guildOfChannel(s, key)?.my_roles, true));
                 set((st) => ({
                   readStates: {
                     ...st.readStates,
@@ -422,6 +495,14 @@ export const useChat = create<ChatState>((set, get) => {
         case "MESSAGE_ACK":
           s.markRead(gk(event.d.channel_id), event.d.message_id);
           return;
+        case "NOTIFICATION_SETTING_UPDATE": {
+          const key = gk(event.d.target_id);
+          const { [key]: _old, ...rest } = s.notificationSettings;
+          void _old;
+          const isDefault = event.d.level === null && !event.d.muted;
+          set({ notificationSettings: isDefault ? rest : { ...rest, [key]: event.d } });
+          return;
+        }
         case "MESSAGE_DELETE": {
           const key = gk(event.d.channel_id);
           const current = s.messages[key];
