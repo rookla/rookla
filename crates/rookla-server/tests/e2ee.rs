@@ -1206,3 +1206,54 @@ async fn old_key_packages_expire(db: PgPool) {
     assert_eq!(claimed[0].key_package, last);
     assert!(devices().await.last_resort_at.is_some());
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn device_lists_say_who_answered(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let _alice1 = device(&srv, &alice, "Alice laptop").await;
+    let bob1 = device(&srv, &bob, "Bob phone").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let query = || async {
+        let res: KeysQueryResponse = srv
+            .ok(
+                Method::POST,
+                &format!("/channels/{}/mls/devices", dm.id),
+                &alice.token,
+                Some(json!({"users": []})),
+                StatusCode::OK,
+            )
+            .await;
+        res
+    };
+    let before = query().await;
+    assert_eq!(before.devices.len(), 2);
+    assert_eq!(before.answered.len(), 2);
+
+    // Bob signs out of his last device: he is still answered for, so
+    // members know to remove his old device from the group.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/users/@me/devices/{}", bob1.device.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let after = query().await;
+    assert!(after
+        .devices
+        .iter()
+        .all(|d| d.user.to_string() != bob.handle));
+    assert!(after.answered.iter().any(|u| u.to_string() == bob.handle));
+}

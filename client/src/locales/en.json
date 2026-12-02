@@ -183,7 +183,7 @@
     "no_group": "Encryption for this conversation is not set up yet.",
     "backup_version": "The key backup was replaced. Reload the page.",
     "not_connected": "Not connected to the server of this conversation.",
-    "channel_too_large": "This channel has too many members' devices (more than 200) to be encrypted.",
+    "channel_too_large": "This conversation has too many devices for encryption (at most 200 in a channel). Someone has to leave or sign out of a device first.",
     "dm_not_allowed": "This person doesn't accept direct messages from you.",
     "dm_blocked": "Messages can't be sent here while one of you blocks the other.",
     "invalid_handle": "That is not a valid user handle.",

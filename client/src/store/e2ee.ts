@@ -679,11 +679,13 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   reconciled.set(channel.key, now);
   const gid = groupIdOf(c.wasm, channel);
   const api = clientFor(channel.server);
-  const devices = await rest.channelDevices(api, channel.id);
+  const { devices, answered } = await rest.channelDeviceQuery(api, channel.id);
   noteDevices(channel.key, devices);
   const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
   const participants = new Set(await participantsOf(channel));
-  const users = new Set(devices.map((d) => d.user));
+  // Users whose device list is complete, even if empty (their last device
+  // signed out). Older servers don't say: then only users with devices.
+  const users = new Set(answered ?? devices.map((d) => d.user));
   // Drop devices of users who lost access to the channel, and deleted
   // devices (only of users whose device list we actually got).
   const stale = members.filter(

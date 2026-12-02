@@ -176,6 +176,11 @@ pub struct KeysRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeysQueryResponse {
     pub devices: Vec<PublicDevice>,
+    /// Users whose device list is complete: their home server answered.
+    /// A user listed here without devices has none (signed out everywhere,
+    /// or the account is gone); users of unreachable servers are missing.
+    #[serde(default)]
+    pub answered: Vec<UserId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

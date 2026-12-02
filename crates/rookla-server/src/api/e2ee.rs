@@ -474,12 +474,15 @@ fn by_server(users: &[UserId]) -> BTreeMap<String, Vec<UserId>> {
 }
 
 /// Devices of any users: local ones from the database, remote ones from
-/// their home servers. Unreachable servers are skipped (logged).
-async fn query_devices(state: &AppState, users: &[UserId]) -> ApiResult<Vec<PublicDevice>> {
+/// their home servers. Unreachable servers are skipped (logged); their
+/// users are missing from `answered`.
+async fn query_devices(state: &AppState, users: &[UserId]) -> ApiResult<KeysQueryResponse> {
     let mut out = Vec::new();
+    let mut answered = Vec::new();
     for (server, users) in by_server(users) {
         if server == state.config.server_name {
             out.extend(local_devices(state, &users).await?);
+            answered.extend(users);
             continue;
         }
         let req = KeysRequest {
@@ -488,15 +491,21 @@ async fn query_devices(state: &AppState, users: &[UserId]) -> ApiResult<Vec<Publ
         };
         match s2s::post::<_, KeysQueryResponse>(state, &server, "/s2s/keys/query", &req).await {
             // Only accept devices of users of the answering server.
-            Ok(res) => out.extend(
-                res.devices
-                    .into_iter()
-                    .filter(|d| d.user.server_name() == server && users.contains(&d.user)),
-            ),
+            Ok(res) => {
+                out.extend(
+                    res.devices
+                        .into_iter()
+                        .filter(|d| d.user.server_name() == server && users.contains(&d.user)),
+                );
+                answered.extend(users);
+            }
             Err(err) => tracing::warn!(%server, code = err.code, "device query failed"),
         }
     }
-    Ok(out)
+    Ok(KeysQueryResponse {
+        devices: out,
+        answered,
+    })
 }
 
 async fn claim_keys(
@@ -682,9 +691,7 @@ async fn channel_devices(
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
     let dm = encrypted_channel(&state, channel_id, me).await?;
     let users = requested_users(&dm, &req)?;
-    Ok(Json(KeysQueryResponse {
-        devices: query_devices(&state, &users).await?,
-    }))
+    Ok(Json(query_devices(&state, &users).await?))
 }
 
 /// `POST /channels/{id}/mls/claim`: claims key packages of participants'
@@ -742,6 +749,7 @@ async fn s2s_query(
     let req = s2s_keys_request(&state, ip, &method, &uri, &headers, &body).await?;
     Ok(Json(KeysQueryResponse {
         devices: local_devices(&state, &req.users).await?,
+        answered: req.users,
     }))
 }
 
@@ -796,7 +804,7 @@ async fn enable_encryption(
             .into_iter()
             .map(|(_, h)| h)
             .collect();
-        if query_devices(&state, &handles).await?.len() > limits::CHANNEL_DEVICES_MAX {
+        if query_devices(&state, &handles).await?.devices.len() > limits::CHANNEL_DEVICES_MAX {
             return Err(bad(
                 "channel_too_large",
                 "the channel has too many members' devices for encryption",
@@ -923,6 +931,17 @@ async fn commit(
         return Err(bad(
             "invalid_group_info",
             "group info does not follow the commit",
+        ));
+    }
+    // The device limit: the group info carries the tree after the commit,
+    // so this also catches external joins, whose adds the server can't
+    // see otherwise.
+    let members = inspect::group_info_members(&req.group_info)
+        .ok_or_else(|| bad("invalid_group_info", "group info without ratchet tree"))?;
+    if members > dm.max_devices() {
+        return Err(bad(
+            "channel_too_large",
+            "the conversation has reached its device limit",
         ));
     }
 

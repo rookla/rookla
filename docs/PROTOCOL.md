@@ -552,7 +552,7 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 |--------|------|-------|
 | GET  | `/channels/{id}/mls` | `{group_id, epoch, group_info}`; `epoch` null until created |
 | GET  | `/channels/{id}/mls/members` | handles allowed in the group |
-| POST | `/channels/{id}/mls/devices` | `{users: []}` → participants' devices (remote ones via S2S) |
+| POST | `/channels/{id}/mls/devices` | `{users: []}` → `{devices, answered}`: participants' devices (remote ones via S2S) and the users whose home server answered |
 | POST | `/channels/{id}/mls/claim` | `{users, exclude_device}` → one key package per device |
 | POST | `/channels/{id}/mls/commit` | `{commit, group_info, welcome?, welcome_recipients[], device_id}` |
 | POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
@@ -564,6 +564,11 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   the epoch is 0), stores the group info for the next epoch and answers
   409 `stale_epoch` otherwise. The loser discards its pending commit,
   processes the log and retries.
+- **Device limit**: the server counts the members in the commit's group
+  info (Rookla always includes the ratchet tree) and refuses commits that
+  would exceed 200 devices in a guild channel or 40 in a DM (400
+  `channel_too_large`). This also covers external joins, whose adds the
+  server can't see otherwise.
 - Application messages must be `PrivateMessage`s of the channel's group
   within the last 3 epochs. Message ids are generated while the group row is
   locked, so the log order matches the epoch order.
@@ -581,7 +586,10 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   own with an **external commit** built from the stored group info; an
   older leaf with the same credential is replaced.
 - Members **reconcile** membership with the participants' device lists:
-  they add devices that are missing and remove deleted ones. Every change is
+  they add devices that are missing and remove deleted ones. A device is
+  only removed for a user listed in `answered` (a user without devices
+  there signed out everywhere, so their old devices go too); users of
+  unreachable servers are left alone until their server answers. Every change is
   validated by every member (certificate signature, signature key match,
   user is a participant).
 - Plaintext payload: `{"v":1,"type":"text","body"}` or

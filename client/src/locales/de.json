@@ -183,7 +183,7 @@
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
     "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
-    "channel_too_large": "Dieser Kanal hat zu viele Geräte von Mitgliedern (mehr als 200), um verschlüsselt zu werden.",
+    "channel_too_large": "Diese Unterhaltung hat zu viele Geräte für die Verschlüsselung (höchstens 200 in einem Kanal). Jemand muss sie erst verlassen oder sich auf einem Gerät abmelden.",
     "dm_not_allowed": "Diese Person nimmt keine Direktnachrichten von dir an.",
     "dm_blocked": "Hier können keine Nachrichten gesendet werden, solange einer von euch den anderen blockiert.",
     "invalid_handle": "Das ist kein gültiger Benutzer-Handle.",

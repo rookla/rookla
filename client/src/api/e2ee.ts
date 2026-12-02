@@ -49,10 +49,19 @@ export const groupState = (api: ApiClient, channelId: Id) =>
 export const channelMembers = (api: ApiClient, channelId: Id) =>
   api.request<string[]>("GET", `/channels/${channelId}/mls/members`);
 
-export const channelDevices = (api: ApiClient, channelId: Id) =>
+/**
+ * Devices of a channel's participants. `answered`: users whose home server
+ * answered, so their list is complete (possibly empty).
+ */
+export const channelDeviceQuery = (api: ApiClient, channelId: Id) =>
   api
-    .request<{ devices: PublicDevice[] }>("POST", `/channels/${channelId}/mls/devices`, { users: [] })
-    .then((r) => r.devices);
+    .request<{ devices: PublicDevice[]; answered?: string[] }>("POST", `/channels/${channelId}/mls/devices`, {
+      users: [],
+    })
+    .then((r) => ({ devices: r.devices, answered: r.answered }));
+
+export const channelDevices = (api: ApiClient, channelId: Id) =>
+  channelDeviceQuery(api, channelId).then((r) => r.devices);
 
 export const claimKeyPackages = (
   api: ApiClient,
