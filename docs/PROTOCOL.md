@@ -208,13 +208,15 @@ identities are the user's id on that server.
 | POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT (voice channels); DM participant, not blocked (DM calls) |
 | DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role (in DMs only yourself) |
 | PATCH  | `/channels/{id}/voice/@me` `{self_mute?, self_deaf?, self_video?, self_stream?}` → 204; client-reported state, sent as `VOICE_STATE_UPDATE` (fields reset on every new connection; 404 if not connected) | connected to the channel |
+| POST   | `/channels/{id}/voice/decline` → 204; sends `CALL_DECLINE {channel_id, user_id}` to the DM's participants if someone else is in its call (else a no-op) | DM participant |
 | PATCH  | `/guilds/{id}/members/{user}/voice` `{muted}` | MUTE_MEMBERS + higher role |
 | POST   | `/voice/webhook` | LiveKit webhook signature |
 
 The join token is valid for 2 minutes and only allows the sources the user
 may publish (microphone needs SPEAK and no server mute; camera and screen
 share need VIDEO). Without LiveKit configured the join answers 503
-`voice_unavailable`. `GuildDetail.voice_states` lists who is connected to
+`voice_unavailable`; `READY.voice_available` tells clients up front, so they
+can hide call buttons. `GuildDetail.voice_states` lists who is connected to
 the visible voice channels; changes arrive as `VOICE_STATE_UPDATE` /
 `VOICE_STATE_REMOVE`. The server re-checks connected users whenever roles,
 overwrites, memberships or channels change (kick, ban, CONNECT revoked,
@@ -225,10 +227,14 @@ Server mutes are guild-wide and survive reconnects and rejoining.
 **DM calls.** A DM's channel doubles as a call room on the DM's hosting
 server: both participants may talk and share video. Their voice states have
 `guild_id: null` and go to the participants' user topics; `READY` carries
-`dm_voice_states` (calls in the user's DMs on that server). There is no
-separate ring/decline signalling: someone being in a DM call *is* the ring,
-clients show it until the user joins or dismisses it locally. Blocking ends
-a running call and refuses new joins (403 `dm_blocked`).
+`dm_voice_states` (calls in the user's DMs on that server). Someone being
+in a DM call *is* the ring: clients ring (a generated tone, silent for
+muted DMs and in Do Not Disturb) for the first 45 s of a call and show it
+until the user joins or declines. Declining sends `CALL_DECLINE` to all
+participants: the caller sees it and stops the ringback, the decliner's
+other sessions stop ringing. Declines are forgotten when the call ends.
+Blocking ends a running call and refuses new joins (403 `dm_blocked`).
+DMs have exactly two participants (there are no group DMs yet).
 
 ### Attachments and avatars – *implemented*
 
@@ -628,7 +634,7 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
    "status"?:"online"}}` within 10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
    remote_dms, privacy?, read_states, notification_settings, presences,
-   dm_voice_states, heartbeat_interval_ms}}` (`privacy` only for users of this server;
+   dm_voice_states, voice_available, heartbeat_interval_ms}}` (`privacy` only for users of this server;
    `presences` covers DM partners and the user, each guild carries the
    `presences` of its members; offline users are left out).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
@@ -652,7 +658,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
-`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `CALL_DECLINE`, `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM
 partners), `DEVICES_UPDATE` (no payload: an

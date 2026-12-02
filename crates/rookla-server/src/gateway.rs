@@ -494,6 +494,7 @@ async fn build_ready(
             notification_settings,
             presences,
             dm_voice_states,
+            voice_available: state.voice.is_some(),
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

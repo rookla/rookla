@@ -555,7 +555,8 @@
     "waiting": "Waiting for others to join…",
     "incomingCall": "{{name}} is calling",
     "callingYou": "is calling you",
-    "ignore": "Ignore"
+    "decline": "Decline",
+    "declined": "{{names}} declined the call"
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

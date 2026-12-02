@@ -165,6 +165,29 @@ describe("voice states", () => {
     expect(s().guilds[key]?.voice_states).toEqual([]);
   });
 
+  it("tracks DM call declines until the call ends", () => {
+    const dm = { id: "50", kind: "dm" as const, guild_id: null, name: null, topic: null, position: 0 };
+    const s = () => useChat.getState();
+    s().apply({ t: "READY", d: { user, guilds: [], dm_channels: [dm], voice_available: true, heartbeat_interval_ms: 1 } });
+    expect(s().voiceAvailable[HOME]).toBe(true);
+    const key = keyOf(HOME, "50");
+    const caller = { ...user, id: "2" };
+    const vs = { guild_id: null, channel_id: "50", user: caller, server_muted: false, joined_at: "2026-01-01T00:00:00Z" };
+
+    // A decline without a call is stale and ignored.
+    s().apply({ t: "CALL_DECLINE", d: { channel_id: "50", user_id: "1" } });
+    expect(s().callDeclines[key]).toBeUndefined();
+
+    s().apply({ t: "VOICE_STATE_UPDATE", d: vs });
+    s().apply({ t: "CALL_DECLINE", d: { channel_id: "50", user_id: "1" } });
+    s().apply({ t: "CALL_DECLINE", d: { channel_id: "50", user_id: "1" } });
+    expect(s().callDeclines[key]).toEqual(["1"]);
+
+    // The next call rings again.
+    s().apply({ t: "VOICE_STATE_REMOVE", d: { guild_id: null, channel_id: "50", user_id: "2" } });
+    expect(s().callDeclines[key]).toBeUndefined();
+  });
+
   it("opens a text channel first even if a voice channel sorts first", () => {
     const g = guild();
     g.channels.push({ id: "13", kind: "voice", guild_id: "100", name: "talk", topic: null, position: -1 });

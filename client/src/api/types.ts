@@ -307,6 +307,8 @@ export type ServerEvent =
         presences?: Presence[];
         /** Who is in calls of my DMs on this server. */
         dm_voice_states?: VoiceState[];
+        /** Whether this server has voice (LiveKit) configured. */
+        voice_available?: boolean;
         heartbeat_interval_ms: number;
       };
     }
@@ -334,6 +336,7 @@ export type ServerEvent =
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id | null; channel_id: Id; user_id: Id } }
+  | { t: "CALL_DECLINE"; d: { channel_id: Id; user_id: Id } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" }
   | { t: "USER_UPDATE"; d: User }

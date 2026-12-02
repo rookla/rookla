@@ -354,6 +354,8 @@ export class ApiClient {
   /** Tells others whether my mic, sound, camera and screen share are on. */
   updateVoiceSelf = (channelId: string, state: SelfVoiceState) =>
     this.request<void>("PATCH", `/channels/${channelId}/voice/@me`, state);
+  /** Declines the call of a DM; its participants get `CALL_DECLINE`. */
+  declineCall = (channelId: string) => this.request<void>("POST", `/channels/${channelId}/voice/decline`);
   setServerMute = (guildId: string, userId: string, muted: boolean) =>
     this.request<void>("PATCH", `/guilds/${guildId}/members/${userId}/voice`, { muted });
 

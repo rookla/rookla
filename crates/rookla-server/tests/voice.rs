@@ -261,6 +261,9 @@ async fn disabled_without_livekit(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["code"], "voice_unavailable");
+    // Clients learn it up front and hide call buttons.
+    let (_, ready) = connect(&srv, &owner.token).await;
+    assert_eq!(ready["d"]["voice_available"], false);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
@@ -638,8 +641,26 @@ async fn dm_calls(db: PgPool) {
     assert!(vs["guild_id"].is_null());
     let (_, ready) = connect(&srv, &bob.token).await;
     assert_eq!(ready["d"]["dm_voice_states"][0]["user"]["id"], alice.id);
+    assert_eq!(ready["d"]["voice_available"], true);
     let (_, ready) = connect(&srv, &carol.token).await;
     assert_eq!(ready["d"]["dm_voice_states"], json!([]));
+
+    // Bob declines: both sides hear it; outsiders can't see the DM.
+    let (mut alice_ws, _) = connect(&srv, &alice.token).await;
+    let decline = format!("/channels/{dm_id}/voice/decline");
+    let (status, _) = srv
+        .call(Method::POST, &decline, Some(&carol.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = srv
+        .call(Method::POST, &decline, Some(&bob.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for ws in [&mut ws, &mut alice_ws] {
+        let d = next_of(ws, "CALL_DECLINE").await;
+        assert_eq!(d["channel_id"], dm_id);
+        assert_eq!(d["user_id"], bob.id);
+    }
 
     // Self state works in DMs too.
     let (status, _) = srv

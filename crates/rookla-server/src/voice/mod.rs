@@ -340,6 +340,42 @@ pub async fn disconnect(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /channels/{channel_id}/voice/decline`: declines the call of a DM.
+/// Tells all participants (`CALL_DECLINE`), so the caller stops ringing and
+/// my other sessions stop showing the call. A no-op if nobody else is in
+/// the call.
+pub async fn decline(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    state.rate_limit(&format!("voice:{me}"), state.config.limits.voice)?;
+    let (_, access) = channel_access(&state, channel_id, me).await?;
+    if !matches!(access, ChannelAccess::Dm { .. }) {
+        return Err(ApiError::bad_request("invalid_channel", "not a DM"));
+    }
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM voice_states WHERE channel_id = $1 AND user_id <> $2",
+    )
+    .bind(db_id(channel_id))
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    if others > 0 {
+        publish(
+            &state,
+            None,
+            channel_id,
+            ServerEvent::CallDecline {
+                channel_id,
+                user_id: me,
+            },
+        )
+        .await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `PATCH /channels/{channel_id}/voice/@me`: what my client reports about
 /// my microphone, sound, camera and screen, so others see it outside the
 /// room. 404 if I'm not connected to the channel.

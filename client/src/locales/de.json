@@ -555,7 +555,8 @@
     "waiting": "Warte, bis jemand beitritt …",
     "incomingCall": "{{name}} ruft an",
     "callingYou": "ruft dich an",
-    "ignore": "Ignorieren"
+    "decline": "Ablehnen",
+    "declined": "{{names}} hat den Anruf abgelehnt"
   },
   "e2ee": {
     "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",

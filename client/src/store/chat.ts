@@ -184,6 +184,10 @@ interface ChatState {
   dms: Record<Key, ChannelEntry>;
   /** Who is in a DM call, by DM channel key. */
   dmVoice: Record<Key, VoiceState[]>;
+  /** Who declined the current call of a DM (cleared when the call ends). */
+  callDeclines: Record<Key, Id[]>;
+  /** Whether a server has voice configured, by server name. */
+  voiceAvailable: Record<string, boolean>;
   /** DMs hosted on other servers, as announced by the home server. */
   remoteDms: RemoteDm[];
   members: Record<Key, Member[]>;
@@ -230,6 +234,8 @@ const initial = {
   privacy: null as PrivacySettings | null,
   /** Who is in a DM call, by DM channel key. */
   dmVoice: {} as Record<Key, VoiceState[]>,
+  callDeclines: {} as Record<Key, Id[]>,
+  voiceAvailable: {} as Record<string, boolean>,
   readStates: {} as Record<Key, ChannelRead>,
   notificationSettings: {} as Record<Key, NotificationSetting>,
 };
@@ -409,6 +415,7 @@ export const useChat = create<ChatState>((set, get) => {
           guildOrder: s.guildOrder.filter((k) => serverOf(k) !== server),
           dms: without(s.dms, server),
           dmVoice: without(s.dmVoice, server),
+          callDeclines: without(s.callDeclines, server),
           members: without(s.members, server),
           messages: without(s.messages, server),
           readStates: without(s.readStates, server),
@@ -455,6 +462,8 @@ export const useChat = create<ChatState>((set, get) => {
               ...without(s.dmVoice, server),
               ...groupBy(event.d.dm_voice_states ?? [], (v) => gk(v.channel_id)),
             },
+            callDeclines: without(s.callDeclines, server),
+            voiceAvailable: { ...s.voiceAvailable, [server]: !!event.d.voice_available },
             readStates: {
               ...without(s.readStates, server),
               ...Object.fromEntries((event.d.read_states ?? []).map((r) => [gk(r.channel_id), readEntry(r)])),
@@ -613,7 +622,10 @@ export const useChat = create<ChatState>((set, get) => {
             const key = gk(event.d.channel_id);
             const states = (s.dmVoice[key] ?? []).filter((v) => v.user.id !== userId);
             if (event.t === "VOICE_STATE_UPDATE") states.push(event.d);
-            set({ dmVoice: { ...s.dmVoice, [key]: states } });
+            const { [key]: _declines, ...rest } = s.callDeclines;
+            void _declines;
+            // A call ends when nobody is left; the next one rings again.
+            set({ dmVoice: { ...s.dmVoice, [key]: states }, ...(states.length ? {} : { callDeclines: rest }) });
             return;
           }
           const g = s.guilds[gk(event.d.guild_id)];
@@ -623,6 +635,15 @@ export const useChat = create<ChatState>((set, get) => {
           );
           if (event.t === "VOICE_STATE_UPDATE") states.push(event.d);
           s.upsertGuild({ ...g, voice_states: states }, server);
+          return;
+        }
+        case "CALL_DECLINE": {
+          const key = gk(event.d.channel_id);
+          if (!s.dmVoice[key]?.length) return;
+          const ids = s.callDeclines[key] ?? [];
+          if (!ids.includes(event.d.user_id)) {
+            set({ callDeclines: { ...s.callDeclines, [key]: [...ids, event.d.user_id] } });
+          }
           return;
         }
         case "PRIVACY_UPDATE":

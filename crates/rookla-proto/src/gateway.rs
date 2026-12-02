@@ -83,6 +83,10 @@ pub enum ServerEvent {
         /// Users in calls of the user's DMs on this server.
         #[serde(default)]
         dm_voice_states: Vec<VoiceState>,
+        /// Whether this server has voice (LiveKit) configured; without it
+        /// voice channels and DM calls can't be joined.
+        #[serde(default)]
+        voice_available: bool,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -162,6 +166,13 @@ pub enum ServerEvent {
     VoiceStateRemove {
         /// `None` for calls in DMs.
         guild_id: Option<Snowflake>,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    },
+    /// A DM participant declined the DM's call. Sent to all participants,
+    /// so the caller stops ringing and the decliner's other sessions stop
+    /// showing the incoming call.
+    CallDecline {
         channel_id: Snowflake,
         user_id: Snowflake,
     },

@@ -4,14 +4,17 @@ import { useTranslation } from "react-i18next";
 import type { Track } from "livekit-client";
 
 import { hasPermission, Permission, type VoiceState } from "../../api/types";
-import { serverOf, useChat, type ChannelEntry, type GuildEntry, type Key } from "../../store/chat";
+import type { ApiClient } from "../../api/client";
+import { channelPrefs, serverOf, useChat, type ChannelEntry, type GuildEntry, type Key } from "../../store/chat";
 import { notifyCall } from "../../store/notifications";
+import { usePresence } from "../../store/presence";
 import { useApiFor, useSession } from "../../store/session";
 import { listDevices, loadDevices, useVoice, type VoiceDevices, type VoiceParticipant } from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
 import { useMenu } from "../Menu";
 import { dmTitle } from "../Sidebar";
+import { useRing } from "../../ringtone";
 import { Icon } from "./icons";
 
 /** Voice states of one channel, in join order. */
@@ -481,19 +484,56 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
 
 // --------------------------------------------------------------- DM calls
 
+/** How long a new call rings (and the caller hears ringback), in ms. */
+const RING_MS = 45_000;
+
+/** The current time, re-rendering every second while `active`. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => setNow(Date.now());
+    // Catch up at once: `now` may be stale from an inactive stretch.
+    const first = window.setTimeout(tick, 0);
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(id);
+    };
+  }, [active]);
+  return now;
+}
+
+/** Whether a call that started at `since` still rings at `now`. */
+function stillRinging(since: string, now: number): boolean {
+  return now - Date.parse(since) < RING_MS;
+}
+
+/** Marks a DM's call declined by me here at once, and tells everyone. */
+function declineCall(channelKey: Key, api: ApiClient): void {
+  const s = useChat.getState();
+  const server = serverOf(channelKey);
+  const myId = s.meByServer[server]?.id;
+  const channel = s.dms[channelKey];
+  if (!myId || !channel) return;
+  s.apply({ t: "CALL_DECLINE", d: { channel_id: channel.id, user_id: myId } }, server);
+  void api.declineCall(channel.id).catch(() => {});
+}
+
 /** Starts or joins the call of a DM. */
 export function useJoinCall(channel: ChannelEntry) {
   const api = useApiFor(channel.server);
   return () => useVoice.getState().join(channel, "@me", api);
 }
 
-/** Header button of a DM: start or join its call. */
+/** Header button of a DM: start or join its call (hidden without voice). */
 export function CallButton({ channel }: { channel: ChannelEntry }) {
   const { t } = useTranslation();
   const join = useJoinCall(channel);
   const here = useVoice((s) => s.channelKey === channel.key);
   const active = useChat((s) => (s.dmVoice[channel.key]?.length ?? 0) > 0);
-  if (here) return null;
+  const available = useChat((s) => !!s.voiceAvailable[channel.server]);
+  if (here || !available) return null;
   const label = active ? t("voice.joinCall") : t("voice.startCall");
   return (
     <button type="button" className="icon-button header-call" title={label} aria-label={label} onClick={() => void join()}>
@@ -506,12 +546,22 @@ export function CallButton({ channel }: { channel: ChannelEntry }) {
 export function DmCall({ channel }: { channel: ChannelEntry }) {
   const { t } = useTranslation();
   const voice = useVoice();
+  const api = useApiFor(channel.server);
   const present = useChat(useShallow((s) => s.dmVoice[channel.key] ?? []));
+  const myId = useChat((s) => s.meByServer[channel.server]?.id);
+  const declines = useChat(useShallow((s) => s.callDeclines[channel.key] ?? []));
   const join = useJoinCall(channel);
   const here = voice.channelKey === channel.key;
   const byId = new Map(present.map((v) => [v.user.id, v]));
+  const since = present.map((v) => v.joined_at).sort()[0];
+  const maybeRinging = !here && !!since && !!myId && !declines.includes(myId);
+  const now = useNow(maybeRinging);
+  const ringing = maybeRinging && stillRinging(since, now);
 
   if (here && voice.status !== "connecting") {
+    const declinedBy = declines
+      .filter((id) => id !== myId)
+      .map((id) => channel.recipients?.find((u) => u.id === id)?.display_name ?? t("chat.unknownUser"));
     return (
       <section className="dm-call" aria-label={t("voice.dmCall")}>
         <div className="voice-grid">
@@ -525,7 +575,11 @@ export function DmCall({ channel }: { channel: ChannelEntry }) {
           ))}
         </div>
         <footer className="voice-footer">
-          {voice.participants.length < 2 && <span className="muted">{t("voice.waiting")}</span>}
+          {voice.participants.length < 2 && (
+            <span className="muted" role="status">
+              {declinedBy.length > 0 ? t("voice.declined", { names: declinedBy.join(", ") }) : t("voice.waiting")}
+            </span>
+          )}
           {voice.status === "reconnecting" && <span className="muted">{t("voice.status.reconnecting")}</span>}
           <Controls />
         </footer>
@@ -540,48 +594,87 @@ export function DmCall({ channel }: { channel: ChannelEntry }) {
       <button type="button" disabled={here} onClick={() => void join()}>
         {here ? t("voice.status.connecting") : t("voice.joinCall")}
       </button>
+      {ringing && (
+        <button type="button" className="secondary" onClick={() => declineCall(channel.key, api)}>
+          {t("voice.decline")}
+        </button>
+      )}
     </section>
   );
 }
 
-/**
- * Calls in my DMs that I'm not in: a toast to join or ignore (ignoring is
- * local; a later call rings again) and a desktop notification.
- */
-export function IncomingCalls() {
-  const { t } = useTranslation();
+interface IncomingRing {
+  key: Key;
+  caller: string;
+  /** When the call started. */
+  since: string;
+  /** The DM is muted: show the call, but don't ring or notify. */
+  muted: boolean;
+}
+
+/** Calls in my DMs that I'm not in and haven't declined. */
+function useIncomingRings(): IncomingRing[] {
   // Strings, so the shallow comparison keeps the selection stable.
-  const ringIds = useChat(
+  const ids = useChat(
     useShallow((s) => {
       const out: string[] = [];
       for (const [key, states] of Object.entries(s.dmVoice)) {
         const myId = s.meByServer[serverOf(key)]?.id;
-        const first = states[0];
-        if (!first || states.some((v) => v.user.id === myId) || !s.dms[key]) continue;
-        out.push(JSON.stringify([key, first.user.display_name, first.joined_at]));
+        if (!myId || states.length === 0 || !s.dms[key]) continue;
+        if (states.some((v) => v.user.id === myId) || s.callDeclines[key]?.includes(myId)) continue;
+        const first = [...states].sort((a, b) => a.joined_at.localeCompare(b.joined_at))[0]!;
+        out.push(JSON.stringify([key, first.user.display_name, first.joined_at, channelPrefs(s, key).muted]));
       }
       return out;
     }),
   );
-  const rings = ringIds.map((id) => {
-    const [key, caller, since] = JSON.parse(id) as [Key, string, string];
-    return { key, caller, since };
+  return ids.map((id) => {
+    const [key, caller, since, muted] = JSON.parse(id) as [Key, string, string, boolean];
+    return { key, caller, since, muted };
   });
+}
+
+/**
+ * Incoming DM calls: a toast to join or decline (except for the open DM,
+ * which shows a banner), a desktop notification and a ringtone; and the
+ * ringback while my own call waits for the other side. Muted DMs and Do
+ * Not Disturb stay silent.
+ */
+export function IncomingCalls() {
+  const { t } = useTranslation();
+  const rings = useIncomingRings();
   const myCall = useVoice((s) => s.channelKey);
-  // The open DM shows its call in a banner instead.
+  const myStatus = useVoice((s) => s.status);
+  const alone = useVoice((s) => s.participants.length < 2);
+  const dnd = usePresence((s) => s.pref === "dnd");
+  // My DM call: when I joined and whether the other side declined.
+  const outgoing = useChat((s) => {
+    if (!myCall || !(myCall in s.dms)) return null;
+    const myId = s.meByServer[serverOf(myCall)]?.id;
+    const mine = s.dmVoice[myCall]?.find((v) => v.user.id === myId);
+    const declined = (s.callDeclines[myCall] ?? []).some((id) => id !== myId);
+    return mine && !declined ? mine.joined_at : null;
+  });
   const open = useChat((s) => s.selection.channelId);
-  const [ignored, setIgnored] = useState<Set<string>>(() => new Set());
-  const visible = rings.filter((r) => r.key !== myCall && r.key !== open && !ignored.has(`${r.key}@${r.since}`));
+  const audible = rings.filter((r) => r.key !== myCall && !r.muted);
+  const waiting = !!outgoing && myStatus === "connected" && alone;
+  const now = useNow(audible.length > 0 || waiting);
+  const ringingNow = audible.filter((r) => stillRinging(r.since, now));
+  const visible = rings.filter((r) => r.key !== myCall && r.key !== open);
   const notified = useRef(new Set<string>());
 
+  useRing(
+    dnd ? null : ringingNow.length > 0 ? "incoming" : waiting && stillRinging(outgoing, now) ? "outgoing" : null,
+  );
+
   useEffect(() => {
-    for (const r of visible) {
+    for (const r of ringingNow) {
       const id = `${r.key}@${r.since}`;
       if (notified.current.has(id)) continue;
       notified.current.add(id);
       notifyCall(r.key, r.caller);
     }
-  }, [visible]);
+  }, [ringingNow]);
 
   if (visible.length === 0) return null;
   return (
@@ -591,7 +684,6 @@ export function IncomingCalls() {
           key={r.key}
           channelKey={r.key}
           caller={r.caller}
-          onIgnore={() => setIgnored((s) => new Set(s).add(`${r.key}@${r.since}`))}
           label={t("voice.incomingCall", { name: r.caller })}
         />
       ))}
@@ -599,17 +691,7 @@ export function IncomingCalls() {
   );
 }
 
-function IncomingCall({
-  channelKey,
-  caller,
-  label,
-  onIgnore,
-}: {
-  channelKey: Key;
-  caller: string;
-  label: string;
-  onIgnore: () => void;
-}) {
+function IncomingCall({ channelKey, caller, label }: { channelKey: Key; caller: string; label: string }) {
   const { t } = useTranslation();
   const channel = useChat((s) => s.dms[channelKey]);
   const api = useApiFor(serverOf(channelKey));
@@ -626,8 +708,8 @@ function IncomingCall({
       >
         {t("voice.joinCall")}
       </button>
-      <button type="button" className="secondary" onClick={onIgnore}>
-        {t("voice.ignore")}
+      <button type="button" className="secondary" onClick={() => declineCall(channelKey, api)}>
+        {t("voice.decline")}
       </button>
     </div>
   );
