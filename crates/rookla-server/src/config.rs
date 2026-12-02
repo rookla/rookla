@@ -41,6 +41,23 @@ pub struct Config {
     pub storage: crate::storage::StorageConfig,
     /// Size and lifetime limits for uploads.
     pub uploads: UploadConfig,
+    /// Closed reports are deleted this long after they were resolved
+    /// (`ROOKLA_REPORT_RETENTION`, default `365d`; `off` keeps them).
+    pub report_retention: Option<std::time::Duration>,
+}
+
+/// Default for [`Config::report_retention`].
+pub const DEFAULT_REPORT_RETENTION: std::time::Duration =
+    std::time::Duration::from_secs(365 * 24 * 60 * 60);
+
+fn report_retention_from_env() -> Result<Option<std::time::Duration>> {
+    match std::env::var("ROOKLA_REPORT_RETENTION") {
+        Ok(v) if v.trim() == "off" => Ok(None),
+        Ok(v) => Ok(Some(
+            parse_duration(&v).context("invalid ROOKLA_REPORT_RETENTION")?,
+        )),
+        Err(_) => Ok(Some(DEFAULT_REPORT_RETENTION)),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +175,7 @@ impl Config {
     /// | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` per user (`off`) |
     /// | `ROOKLA_STORAGE_QUOTA_GB` | none |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
+    /// | `ROOKLA_REPORT_RETENTION` | `365d` (`off` keeps closed reports) |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080");
         validate_server_name(&server_name)
@@ -229,6 +247,7 @@ impl Config {
             previews: crate::previews::PreviewConfig::from_env()?,
             storage,
             uploads: uploads_from_env()?,
+            report_retention: report_retention_from_env()?,
         })
     }
 }

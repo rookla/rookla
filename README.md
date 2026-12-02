@@ -84,6 +84,7 @@ Server configuration uses environment variables:
 | `ROOKLA_ATTACHMENT_MAX_AGE` | none | Files are deleted after this long at the latest, e.g. `1d`, `12h`; senders can choose shorter |
 | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` | Storage each user's attachments may use on this server (`off` = unlimited); operators can override it per user |
 | `ROOKLA_STORAGE_QUOTA_GB` | none | Storage all attachments together may use |
+| `ROOKLA_REPORT_RETENTION` | `365d` | Closed reports are deleted this long after the decision (`off` keeps them) |
 | `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |

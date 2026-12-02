@@ -165,6 +165,19 @@ export const unsuspendUser = (api: ApiClient, userId: Id) =>
   api.request<AdminUser>("DELETE", `/admin/users/${userId}/suspension`);
 export const adminAuditLog = (api: ApiClient, before?: Id) =>
   api.request<OperatorAuditEntry[]>("GET", `/admin/audit-log${q({ before, limit: "50" })}`);
+export interface ReportStats {
+  from: string;
+  to: string;
+  categories: { category: string; open: number; resolved: number; dismissed: number }[];
+  escalated: number;
+  median_hours_to_decision: number | null;
+  guild_actions: Record<string, number>;
+  operator_actions: Record<string, number>;
+  retention_days: number | null;
+}
+/** Numbers for a transparency report (RFC 3339 bounds, `to` exclusive). */
+export const reportStats = (api: ApiClient, from: string, to: string) =>
+  api.request<ReportStats>("GET", `/admin/reports/stats${q({ from, to })}`);
 /** A storage quota for one user; null = no limit. */
 export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | null) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });

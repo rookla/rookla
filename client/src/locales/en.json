@@ -433,7 +433,8 @@
     "tabs": {
       "reports": "Escalated reports",
       "users": "Users",
-      "audit": "Audit log"
+      "audit": "Audit log",
+      "transparency": "Transparency"
     },
     "reportsHint": "Reports escalated by members or moderators, reports of possibly illegal content and reports from direct messages.",
     "search": "Search",
@@ -459,6 +460,35 @@
       "quota_reset": "reset the storage quota of",
       "guild_delete": "deleted the guild",
       "report_resolve": "handled an escalated report:"
+    },
+    "transparency": {
+      "hint": "Numbers for a transparency report: all reports on this server, including those handled by community moderators, and moderation actions in the period.",
+      "from": "From",
+      "to": "To",
+      "show": "Show",
+      "download": "Download JSON",
+      "category": "Category",
+      "noReports": "No reports in this period.",
+      "escalated_one": "{{count}} report escalated to operators",
+      "escalated_other": "{{count}} reports escalated to operators",
+      "median": "median time to decision: {{hours}} h",
+      "retention_one": "Closed reports are deleted after {{count}} day.",
+      "retention_other": "Closed reports are deleted after {{count}} days.",
+      "keptForever": "Closed reports are kept indefinitely.",
+      "actions": {
+        "member_kick": "Members kicked",
+        "member_ban": "Members banned",
+        "member_unban": "Bans lifted",
+        "message_delete": "Messages deleted by moderators",
+        "report_resolve": "Reports handled",
+        "voice_mute": "Voice mutes",
+        "voice_disconnect": "Voice disconnects",
+        "user_suspend": "Accounts suspended (operators)",
+        "user_unsuspend": "Suspensions lifted (operators)",
+        "quota_set": "Storage quotas set (operators)",
+        "quota_reset": "Storage quotas reset (operators)",
+        "guild_delete": "Communities deleted (operators)"
+      }
     }
   },
   "voice": {

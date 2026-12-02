@@ -71,6 +71,7 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
             dir: std::env::temp_dir().join(format!("rookla-test-uploads-{}", addr.port())),
         },
         uploads: rookla_server::config::UploadConfig::default(),
+        report_retention: Some(rookla_server::config::DEFAULT_REPORT_RETENTION),
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();

@@ -433,7 +433,8 @@
     "tabs": {
       "reports": "Eskalierte Meldungen",
       "users": "Benutzer",
-      "audit": "Protokoll"
+      "audit": "Protokoll",
+      "transparency": "Transparenz"
     },
     "reportsHint": "Von Mitgliedern oder Moderatoren eskalierte Meldungen, Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten.",
     "search": "Suchen",
@@ -459,6 +460,35 @@
       "quota_reset": "setzte das Speicherkontingent zurück von",
       "guild_delete": "löschte die Community",
       "report_resolve": "bearbeitete eine eskalierte Meldung:"
+    },
+    "transparency": {
+      "hint": "Zahlen für einen Transparenzbericht: alle Meldungen auf diesem Server, auch die von Community-Moderatoren bearbeiteten, und Moderationsmaßnahmen im Zeitraum.",
+      "from": "Von",
+      "to": "Bis",
+      "show": "Anzeigen",
+      "download": "JSON herunterladen",
+      "category": "Kategorie",
+      "noReports": "Keine Meldungen in diesem Zeitraum.",
+      "escalated_one": "{{count}} Meldung an Betreiber weitergeleitet",
+      "escalated_other": "{{count}} Meldungen an Betreiber weitergeleitet",
+      "median": "Median bis zur Entscheidung: {{hours}} h",
+      "retention_one": "Abgeschlossene Meldungen werden nach {{count}} Tag gelöscht.",
+      "retention_other": "Abgeschlossene Meldungen werden nach {{count}} Tagen gelöscht.",
+      "keptForever": "Abgeschlossene Meldungen werden unbegrenzt aufbewahrt.",
+      "actions": {
+        "member_kick": "Mitglieder entfernt",
+        "member_ban": "Mitglieder gebannt",
+        "member_unban": "Banns aufgehoben",
+        "message_delete": "Von Moderatoren gelöschte Nachrichten",
+        "report_resolve": "Bearbeitete Meldungen",
+        "voice_mute": "Sprach-Stummschaltungen",
+        "voice_disconnect": "Aus dem Sprachkanal getrennt",
+        "user_suspend": "Konten gesperrt (Betreiber)",
+        "user_unsuspend": "Sperren aufgehoben (Betreiber)",
+        "quota_set": "Speicherkontingente gesetzt (Betreiber)",
+        "quota_reset": "Speicherkontingente zurückgesetzt (Betreiber)",
+        "guild_delete": "Communitys gelöscht (Betreiber)"
+      }
     }
   },
   "voice": {

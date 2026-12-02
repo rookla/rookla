@@ -622,6 +622,43 @@ async fn report_flow_with_escalation(db: PgPool) {
         )
         .await;
     assert!(r.escalated);
+
+    // Transparency numbers for the operator.
+    let stats_path = "/admin/reports/stats?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z";
+    let (s, _) = srv
+        .call(Method::GET, stats_path, Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, stats) = srv
+        .call(Method::GET, stats_path, Some(&admin.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{stats}");
+    assert_eq!(stats["escalated"], 2);
+    assert_eq!(
+        stats["categories"],
+        json!([
+            {"category": "harassment", "open": 0, "resolved": 1, "dismissed": 0},
+            {"category": "illegal", "open": 1, "resolved": 0, "dismissed": 0},
+        ])
+    );
+    assert!(stats["median_hours_to_decision"].is_number());
+    assert_eq!(stats["operator_actions"]["report_resolve"], 1);
+    assert_eq!(stats["retention_days"], 365);
+
+    // Closed reports go away after the retention period; open ones stay.
+    sqlx::query("UPDATE reports SET resolved_at = now() - interval '400 days'")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let removed = rookla_server::api::admin::purge_old_reports(&srv.state)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM reports")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

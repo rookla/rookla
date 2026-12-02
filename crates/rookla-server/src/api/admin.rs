@@ -11,8 +11,9 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{
-    AdminUser, AdminUserQuery, AuditLogQuery, OperatorAuditEntry, Report, ReportQuery,
-    ReportStatus, ResolveReportRequest, SetQuotaRequest, SuspendRequest,
+    AdminUser, AdminUserQuery, AuditLogQuery, OperatorAuditEntry, Report, ReportCategoryStats,
+    ReportQuery, ReportStats, ReportStatsQuery, ReportStatus, ResolveReportRequest,
+    SetQuotaRequest, SuspendRequest,
 };
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
@@ -61,6 +62,123 @@ pub async fn reports(
     Ok(Json(
         rows.into_iter().map(|r| to_report(&state, r)).collect(),
     ))
+}
+
+/// `GET /admin/reports/stats?from=&to=`: numbers for a transparency report.
+pub async fn report_stats(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<ReportStatsQuery>,
+) -> ApiResult<Json<ReportStats>> {
+    require_admin(&state, me).await?;
+    if query.to <= query.from {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "`to` must be after `from`",
+        ));
+    }
+    let (from, to) = (query.from, query.to);
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT category,
+                count(*) FILTER (WHERE status = 0),
+                count(*) FILTER (WHERE status = 1),
+                count(*) FILTER (WHERE status = 2)
+         FROM reports WHERE created_at >= $1 AND created_at < $2
+         GROUP BY category ORDER BY category",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(&state.db)
+    .await?;
+    let (escalated, median): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE escalated),
+                percentile_cont(0.5) WITHIN GROUP (
+                    ORDER BY extract(epoch FROM resolved_at - created_at) / 3600.0
+                ) FILTER (WHERE resolved_at IS NOT NULL)
+         FROM reports WHERE created_at >= $1 AND created_at < $2",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_one(&state.db)
+    .await?;
+    let count_actions = |table: &'static str| {
+        let db = state.db.clone();
+        async move {
+            let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
+                "SELECT action, count(*) FROM {table}
+                 WHERE created_at >= $1 AND created_at < $2 GROUP BY action"
+            ))
+            .bind(from)
+            .bind(to)
+            .fetch_all(&db)
+            .await?;
+            ApiResult::Ok(rows.into_iter().collect::<BTreeMap<_, _>>())
+        }
+    };
+    let moderation = [
+        crate::audit::action::MEMBER_KICK,
+        crate::audit::action::MEMBER_BAN,
+        crate::audit::action::MEMBER_UNBAN,
+        crate::audit::action::MESSAGE_DELETE,
+        crate::audit::action::REPORT_RESOLVE,
+        crate::audit::action::VOICE_MUTE,
+        crate::audit::action::VOICE_DISCONNECT,
+    ];
+    let mut guild_actions = count_actions("audit_log").await?;
+    guild_actions.retain(|action, _| moderation.contains(&action.as_str()));
+    Ok(Json(ReportStats {
+        from,
+        to,
+        categories: rows
+            .into_iter()
+            .map(
+                |(category, open, resolved, dismissed)| ReportCategoryStats {
+                    category,
+                    open,
+                    resolved,
+                    dismissed,
+                },
+            )
+            .collect(),
+        escalated,
+        median_hours_to_decision: median,
+        guild_actions,
+        operator_actions: count_actions("operator_audit_log").await?,
+        retention_days: state
+            .config
+            .report_retention
+            .map(|d| d.as_secs() / (24 * 60 * 60)),
+    }))
+}
+
+/// Deletes closed reports older than the retention period.
+pub async fn purge_old_reports(state: &AppState) -> ApiResult<u64> {
+    let Some(retention) = state.config.report_retention else {
+        return Ok(0);
+    };
+    let deleted = sqlx::query(
+        "DELETE FROM reports
+         WHERE status <> 0 AND resolved_at < now() - make_interval(secs => $1)",
+    )
+    .bind(retention.as_secs_f64())
+    .execute(&state.db)
+    .await?;
+    Ok(deleted.rows_affected())
+}
+
+/// Runs [`purge_old_reports`] every few hours.
+pub fn spawn_background(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        loop {
+            tick.tick().await;
+            match purge_old_reports(&state).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed old reports"),
+                Err(e) => tracing::warn!(error = ?e, "report cleanup failed"),
+            }
+        }
+    });
 }
 
 /// `POST /admin/reports/{report}/resolve`

@@ -125,6 +125,46 @@ pub struct AuditLogEntry {
     pub created_at: OffsetDateTime,
 }
 
+/// `GET /admin/reports/stats?from=&to=` (RFC 3339): numbers for a
+/// transparency report. Covers all reports on this server, including the
+/// ones handled by guild moderators.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportStatsQuery {
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub to: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportStats {
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub to: OffsetDateTime,
+    /// Reports created in the period, by category.
+    pub categories: Vec<ReportCategoryStats>,
+    /// Of those, escalated to the server operators.
+    pub escalated: i64,
+    /// Median time from report to decision, for decided reports.
+    pub median_hours_to_decision: Option<f64>,
+    /// Moderation actions in the period by action name, from guild audit
+    /// logs (e.g. `member_ban`, `message_delete`).
+    pub guild_actions: BTreeMap<String, i64>,
+    /// Operator actions in the period (e.g. `user_suspend`, `guild_delete`).
+    pub operator_actions: BTreeMap<String, i64>,
+    /// Closed reports are deleted after this many days (none = kept).
+    pub retention_days: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportCategoryStats {
+    pub category: String,
+    pub open: i64,
+    pub resolved: i64,
+    pub dismissed: i64,
+}
+
 /// An entry of the operator audit log (`GET /admin/audit-log`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperatorAuditEntry {

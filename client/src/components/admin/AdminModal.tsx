@@ -13,6 +13,8 @@ import {
   type AdminUser,
   type OperatorAuditEntry,
   type Report,
+  reportStats,
+  type ReportStats,
   type ReportStatus,
 } from "../../api/moderation";
 import { formatSize } from "../../store/files";
@@ -21,7 +23,7 @@ import { Avatar, Modal } from "../common";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "reports" | "users" | "audit";
+type Tab = "reports" | "users" | "audit" | "transparency";
 
 function Reports() {
   const { t } = useTranslation();
@@ -257,6 +259,116 @@ function OperatorAudit() {
   );
 }
 
+/** `YYYY-MM-DD` of a date in local time. */
+function isoDay(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Report and moderation numbers for a period, e.g. for DSA transparency reports. */
+function Transparency() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const today = new Date();
+  const yearAgo = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate());
+  const [from, setFrom] = useState(isoDay(yearAgo));
+  const [to, setTo] = useState(isoDay(today));
+  const [stats, setStats] = useState<ReportStats | null>(null);
+  const { error, busy, run } = useAction();
+
+  const load = () =>
+    void run(async () => {
+      // Whole days in local time; `to` is inclusive in the form.
+      const end = new Date(`${to}T00:00:00`);
+      end.setDate(end.getDate() + 1);
+      setStats(await reportStats(api, new Date(`${from}T00:00:00`).toISOString(), end.toISOString()));
+    });
+
+  const download = () => {
+    if (!stats) return;
+    const blob = new Blob([JSON.stringify(stats, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rookla-transparency-${from}-${to}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const actions = (map: Record<string, number>, prefix: string) =>
+    Object.entries(map).map(([action, count]) => (
+      <tr key={action}>
+        <td>{t(`${prefix}.${action}`, { defaultValue: action })}</td>
+        <td>{count}</td>
+      </tr>
+    ));
+
+  return (
+    <div className="stack">
+      <p className="muted small">{t("admin.transparency.hint")}</p>
+      <div className="row">
+        <label>
+          {t("admin.transparency.from")} <input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+        </label>
+        <label>
+          {t("admin.transparency.to")} <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+        </label>
+        <button type="button" onClick={load} disabled={busy || !from || !to}>
+          {t("admin.transparency.show")}
+        </button>
+        {stats && (
+          <button type="button" className="secondary" onClick={download}>
+            {t("admin.transparency.download")}
+          </button>
+        )}
+      </div>
+      {error && <p className="error">{error}</p>}
+      {stats && (
+        <>
+          <table className="stats-table">
+            <thead>
+              <tr>
+                <th>{t("admin.transparency.category")}</th>
+                <th>{t("reports.status.open")}</th>
+                <th>{t("reports.status.resolved")}</th>
+                <th>{t("reports.status.dismissed")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stats.categories.map((c) => (
+                <tr key={c.category}>
+                  <td>{t(`reports.categories.${c.category}`, { defaultValue: c.category })}</td>
+                  <td>{c.open}</td>
+                  <td>{c.resolved}</td>
+                  <td>{c.dismissed}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {stats.categories.length === 0 && <p className="muted">{t("admin.transparency.noReports")}</p>}
+          <p>
+            {t("admin.transparency.escalated", { count: stats.escalated })}
+            {stats.median_hours_to_decision !== null && (
+              <> · {t("admin.transparency.median", { hours: stats.median_hours_to_decision.toFixed(1) })}</>
+            )}
+          </p>
+          <table className="stats-table">
+            <tbody>
+              {actions(stats.guild_actions, "admin.transparency.actions")}
+              {actions(stats.operator_actions, "admin.transparency.actions")}
+            </tbody>
+          </table>
+          <p className="muted small">
+            {stats.retention_days === null
+              ? t("admin.transparency.keptForever")
+              : t("admin.transparency.retention", { count: stats.retention_days })}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Server operator tools; only offered to users the server marks as admin. */
 export function AdminModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
@@ -264,7 +376,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t("admin.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
-        {(["reports", "users", "audit"] as const).map((id) => (
+        {(["reports", "users", "audit", "transparency"] as const).map((id) => (
           <button
             key={id}
             type="button"
@@ -281,6 +393,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
         {tab === "reports" && <Reports />}
         {tab === "users" && <Users />}
         {tab === "audit" && <OperatorAudit />}
+        {tab === "transparency" && <Transparency />}
       </div>
     </Modal>
   );
