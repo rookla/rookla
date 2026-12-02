@@ -29,6 +29,7 @@ import {
 } from "../e2ee/trust";
 import { SecureStore } from "../e2ee/storage";
 import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
+import { applyPatch, diffState, TabLink, type StatePatch } from "./e2eeTabs";
 
 /** What E2EE needs to know about a channel. */
 export type ChannelEntryLike = Pick<ChannelEntry, "key" | "server" | "id"> & {
@@ -281,6 +282,8 @@ async function catchUpDeletions(channel: ChannelEntryLike): Promise<void> {
 
 /** Edits of an encrypted message this device knows of (to delete them along). */
 export async function encryptedEditsOf(channel: ChannelEntryLike, messageId: Id): Promise<Id[]> {
+  const remote = viaLeader<Id[]>("encryptedEditsOf", plain(channel), messageId);
+  if (remote) return remote;
   const c = ctx;
   if (!c) return [];
   const rows = await c.store.list<Decrypted>(`msg:${channel.key}|`);
@@ -384,10 +387,15 @@ const live = new Set<Key>();
 
 /** Whether live events of a channel are decrypted as they arrive. */
 export function isLive(key: Key): boolean {
+  if (!ctx && tabs?.isFollowing) return useE2ee.getState().channels[key]?.status === "ready";
   return live.has(key);
 }
 
-type DecryptListener = (channel: ChannelEntryLike, message: Message, payload: Payload) => void;
+/**
+ * `remote`: decrypted by the tab running encryption (see `e2eeTabs`), so
+ * only that tab shows a desktop notification.
+ */
+type DecryptListener = (channel: ChannelEntryLike, message: Message, payload: Payload, remote?: boolean) => void;
 let decryptListener: DecryptListener | null = null;
 
 /** Called once for every message this device decrypts from the server. */
@@ -409,6 +417,82 @@ export function setClientLookup(fn: () => Record<string, ApiClient>) {
   sessionClients = fn;
 }
 
+// ------------------------------------------------------------------ tabs
+
+/** Links this tab with the account's other tabs (see `e2eeTabs`). */
+let tabs: TabLink | null = null;
+let stopPublishing: (() => void) | null = null;
+let lockAbort: AbortController | null = null;
+
+/** A channel as plain data, to pass to the leader tab. */
+const plain = (c: ChannelEntryLike): ChannelEntryLike => ({
+  key: c.key,
+  server: c.server,
+  id: c.id,
+  kind: c.kind,
+  recipients: c.recipients,
+});
+
+/** In a follower tab: runs `fn` in the tab that runs encryption. */
+function viaLeader<T>(fn: string, ...args: unknown[]): Promise<T> | null {
+  return !ctx && tabs?.isFollowing ? tabs.call<T>(fn, args) : null;
+}
+
+/** What follower tabs may run in the leader tab. */
+const leaderCalls: Record<string, (...args: never[]) => unknown> = {
+  openEncryptedChannel,
+  sendEncrypted,
+  restoreHistory,
+  encryptedEditsOf,
+  setupBackup,
+  enterRecoveryKey,
+  currentRecoveryKey,
+  disableBackup,
+  markVerified,
+  clearVerification,
+  refreshOwnDevices: () => refreshOwnDevices(),
+  acknowledgeDevice,
+  removeOwnDevice,
+  signOut: () => stopE2ee(true),
+};
+
+function snapshot(): StatePatch {
+  const { decrypted, ...fields } = useE2ee.getState();
+  return { fields, decrypted: { set: decrypted, del: [] }, full: true };
+}
+
+function linkTabs(account: string): TabLink {
+  tabs?.close();
+  tabs = new TabLink(`rookla.e2ee:${account}`, {
+    call: async (fn, args) => {
+      const f = leaderCalls[fn];
+      if (!f) throw new Error(`unknown call ${fn}`);
+      return (f as (...a: unknown[]) => unknown)(...args);
+    },
+    snapshot,
+    state: (patch) => useE2ee.setState((s) => applyPatch(s as unknown as Record<string, unknown>, patch)),
+    event: (name, data) => {
+      if (name === "decrypted") {
+        const d = data as { channel: ChannelEntryLike; message: Message; payload: Payload };
+        decryptListener?.(d.channel, d.message, d.payload, true);
+      } else if (name === "signedOut") {
+        void stopE2ee(false);
+      }
+    },
+  });
+  return tabs;
+}
+
+/** This tab runs encryption now: share the state with the other tabs. */
+function lead(link: TabLink) {
+  stopPublishing?.();
+  link.lead();
+  stopPublishing = useE2ee.subscribe((next, prev) => {
+    const patch = diffState(prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>);
+    if (patch) link.publish(patch);
+  });
+}
+
 // ------------------------------------------------------------- lifecycle
 
 /** Starts E2EE for the logged-in account (idempotent). */
@@ -424,7 +508,7 @@ export function startE2ee(home: ApiClient, account: string): Promise<void> {
  * Holds an exclusive Web Lock for the account until the returned function
  * is called. If another tab holds it, waits (status "locked").
  */
-async function acquireLock(account: string): Promise<() => void> {
+async function acquireLock(account: string, link: TabLink, signal: AbortSignal): Promise<() => void> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks) return () => {};
   const name = `rookla.e2ee:${account}`;
@@ -437,12 +521,16 @@ async function acquireLock(account: string): Promise<() => void> {
     });
   });
   if (!acquired) {
+    // Another tab runs encryption: follow it until it closes.
     useE2ee.setState({ status: "locked" });
-    await new Promise<void>((resolve) => {
-      void locks.request(name, async () => {
-        resolve();
-        await held;
-      });
+    link.follow();
+    await new Promise<void>((resolve, reject) => {
+      locks
+        .request(name, { signal }, async () => {
+          resolve();
+          await held;
+        })
+        .catch(reject);
     });
     useE2ee.setState({ status: "starting" });
   }
@@ -453,8 +541,15 @@ async function start(home: ApiClient, account: string) {
   useE2ee.setState({ status: "starting", error: null });
   scheme = new URL(home.serverUrl).protocol;
   let release: (() => void) | null = null;
+  const link = linkTabs(account);
+  const abort = new AbortController();
+  lockAbort = abort;
   try {
-    release = await acquireLock(account);
+    release = await acquireLock(account, link, abort.signal);
+    // Channels a former leader had open (mirrored while following).
+    const reopen = Object.keys(useE2ee.getState().channels);
+    useE2ee.setState({ status: "starting", channels: {} });
+    lead(link);
     const wasm = await loadWasm();
     const store = await SecureStore.open(account);
     const stored = await store.getBytes("device");
@@ -518,10 +613,16 @@ async function start(home: ApiClient, account: string) {
     });
     void initTrust(storedTrust === null, devices);
     for (const server of Object.keys(sessionClients())) void processWelcomes(server);
+    for (const key of reopen) {
+      const channel = findChannelByKey(key);
+      if (channel?.encrypted) void openEncryptedChannel(channel);
+    }
   } catch (err) {
-    console.error("[e2ee] start failed", err);
     release?.();
     ctx = null;
+    // Stopped while waiting for another tab: nothing failed.
+    if (abort.signal.aborted) return;
+    console.error("[e2ee] start failed", err);
     useE2ee.setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -557,7 +658,17 @@ async function refreshKeyPackages(known?: Device): Promise<void> {
 
 /** Removes this device (on sign-out) and wipes its local state. */
 export async function stopE2ee(removeDevice: boolean): Promise<void> {
+  const link = tabs;
+  // Stop waiting for the lock first: the leader may release it now.
+  lockAbort?.abort();
+  lockAbort = null;
+  if (removeDevice && !ctx && link?.isFollowing) await link.call("signOut", []).catch(() => {});
   await starting?.catch(() => {});
+  if (removeDevice && ctx) link?.emit("signedOut", null);
+  stopPublishing?.();
+  stopPublishing = null;
+  link?.close();
+  if (tabs === link) tabs = null;
   const c = ctx;
   ctx = null;
   queues.clear();
@@ -695,6 +806,7 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
       } catch (err) {
         console.warn("[e2ee] decrypt listener failed", err);
       }
+      tabs?.emit("decrypted", { channel: plain(channel), message, payload });
     }
   } else if (result.kind === "own") {
     // Sent by this device, but the local copy is gone.
@@ -793,6 +905,8 @@ async function prepare(channel: ChannelEntryLike) {
 
 /** Prepares an encrypted DM when it is opened. */
 export function openEncryptedChannel(channel: ChannelEntryLike): Promise<void> {
+  const remote = viaLeader<void>("openEncryptedChannel", plain(channel));
+  if (remote) return remote;
   if (!ctx) return Promise.resolve();
   return enqueue(channel.key, async () => {
     if (!ctx) return;
@@ -813,6 +927,8 @@ export function openEncryptedChannel(channel: ChannelEntryLike): Promise<void> {
 const restored = new Set<Key>();
 
 export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): void {
+  const remote = viaLeader<void>("restoreHistory", plain(channel), messages);
+  if (remote) return void remote.catch(() => {});
   const c = ctx;
   if (!c?.recoveryKey || restored.has(channel.key)) return;
   const decrypted = useE2ee.getState().decrypted;
@@ -846,6 +962,8 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
 
 /** Encrypts and sends a text message or an edit. */
 export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attachments: Id[] = []): Promise<Message> {
+  const remote = viaLeader<Message>("sendEncrypted", plain(channel), payload, attachments);
+  if (remote) return remote;
   return enqueue(channel.key, async () => {
     const c = ctx;
     if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
@@ -1024,6 +1142,8 @@ async function backfill() {
 
 /** Creates a new backup and returns its recovery key (shown once). */
 export async function setupBackup(): Promise<string> {
+  const remote = viaLeader<string>("setupBackup");
+  if (remote) return remote;
   const c = ctx;
   if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
   const recovery = c.device.generateRecoveryKey();
@@ -1038,6 +1158,8 @@ export async function setupBackup(): Promise<string> {
 
 /** Unlocks the existing backup on this device. Returns false if wrong. */
 export async function enterRecoveryKey(input: string): Promise<boolean> {
+  const remote = viaLeader<boolean>("enterRecoveryKey", input);
+  if (remote) return remote;
   const c = ctx;
   const info = useE2ee.getState().backup.info;
   if (!c || !info) return false;
@@ -1057,11 +1179,15 @@ export async function enterRecoveryKey(input: string): Promise<boolean> {
   return true;
 }
 
-export function currentRecoveryKey(): string | null {
+export async function currentRecoveryKey(): Promise<string | null> {
+  const remote = viaLeader<string | null>("currentRecoveryKey");
+  if (remote) return remote;
   return ctx?.recoveryKey ?? null;
 }
 
 export async function disableBackup(): Promise<void> {
+  const remote = viaLeader<void>("disableBackup");
+  if (remote) return remote;
   const c = ctx;
   if (!c) return;
   await rest.deleteBackup(c.home);
@@ -1084,6 +1210,8 @@ function noteDevices(channelKey: Key, devices: PublicDevice[]) {
 
 /** Marks a contact's current device keys as verified (stored encrypted). */
 export async function markVerified(handle: string, keys: string[]): Promise<void> {
+  const remote = viaLeader<void>("markVerified", handle, keys);
+  if (remote) return remote;
   const c = ctx;
   if (!c) throw new Error("encryption is not running");
   c.trust = { ...c.trust, verified: { ...c.trust.verified, [handle]: { keys, at: new Date().toISOString() } } };
@@ -1091,6 +1219,8 @@ export async function markVerified(handle: string, keys: string[]): Promise<void
 }
 
 export async function clearVerification(handle: string): Promise<void> {
+  const remote = viaLeader<void>("clearVerification", handle);
+  if (remote) return remote;
   const c = ctx;
   if (!c) throw new Error("encryption is not running");
   c.trust = { ...c.trust, verified: { ...c.trust.verified, [handle]: { keys: null, at: new Date().toISOString() } } };
@@ -1174,6 +1304,8 @@ async function initTrust(fresh: boolean, devices: Device[]): Promise<void> {
 
 /** Looks for devices of my account that I haven't acknowledged. */
 export async function refreshOwnDevices(list?: Device[]): Promise<void> {
+  const remote = viaLeader<void>("refreshOwnDevices");
+  if (remote) return remote;
   const c = ctx;
   if (!c) return;
   const devices = list ?? (await rest.listDevices(c.home));
@@ -1186,6 +1318,8 @@ export async function refreshOwnDevices(list?: Device[]): Promise<void> {
 
 /** "That was me": trusts a new device of my account. */
 export async function acknowledgeDevice(device: Device): Promise<void> {
+  const remote = viaLeader<void>("acknowledgeDevice", device);
+  if (remote) return remote;
   const c = ctx;
   if (!c) return;
   c.trust = { ...c.trust, ownDevices: [...new Set([...c.trust.ownDevices, deviceKey(device)])].sort() };
@@ -1195,6 +1329,8 @@ export async function acknowledgeDevice(device: Device): Promise<void> {
 
 /** Removes a device from my account. */
 export async function removeOwnDevice(device: Device): Promise<void> {
+  const remote = viaLeader<void>("removeOwnDevice", device);
+  if (remote) return remote;
   const c = ctx;
   if (!c) return;
   await rest.deleteDevice(c.home, device.id);

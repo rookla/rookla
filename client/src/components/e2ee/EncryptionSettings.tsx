@@ -159,7 +159,7 @@ function Backup() {
         <>
           <p className="ok small">{t("e2ee.backupActive")}</p>
           <div className="actions start">
-            <button type="button" className="secondary" onClick={() => setShown(currentRecoveryKey())}>
+            <button type="button" className="secondary" onClick={() => void currentRecoveryKey().then(setShown)}>
               {t("e2ee.showRecoveryKey")}
             </button>
             <button type="button" className="secondary" disabled={busy} onClick={() => create(true)}>

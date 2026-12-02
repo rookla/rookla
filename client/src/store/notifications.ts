@@ -233,7 +233,7 @@ export function applyLocalMentions(server: string): void {
 }
 
 /** A message this device just decrypted. */
-function onDecrypted(channel: { key: Key; server: string }, message: Message, payload: Payload): void {
+function onDecrypted(channel: { key: Key; server: string }, message: Message, payload: Payload, remote?: boolean): void {
   if (payload.type !== "text") return;
   const chat = useChat.getState();
   const key = channel.key;
@@ -256,6 +256,8 @@ function onDecrypted(channel: { key: Key; server: string }, message: Message, pa
     }
   }
 
+  // The tab that decrypted it notifies; other tabs only count mentions.
+  if (remote) return;
   if (Date.now() - new Date(message.created_at).getTime() > NOTIFY_MAX_AGE_MS) return;
   if (!mayNotify(channel.server, message)) return;
   const prefs = channelPrefs(chat, key);
