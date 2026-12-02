@@ -22,14 +22,17 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::voice::{
-    UpdateSelfVoiceRequest, UpdateVoiceMemberRequest, VoiceJoinResponse, VoiceState,
+    MoveVoiceMemberRequest, UpdateSelfVoiceRequest, UpdateVoiceMemberRequest, VoiceJoinResponse,
+    VoiceState,
 };
 use rookla_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
 
 pub use self::livekit::VoiceConfig;
 use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
-use crate::api::{channel_access, guild_access, load_user, ChannelAccess, KIND_DM, KIND_VOICE};
+use crate::api::{
+    channel_access, guild_access, load_user, ChannelAccess, ChannelRow, KIND_DM, KIND_VOICE,
+};
 use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
@@ -267,6 +270,15 @@ pub async fn join(
                 return Err(not_voice());
             }
             access.require(Permissions::CONNECT)?;
+            if !access.permissions.has(Permissions::MOVE_MEMBERS)
+                && is_full(&state, &row, me).await?
+            {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "voice_channel_full",
+                    "the voice channel is full",
+                ));
+            }
         }
         ChannelAccess::Dm { .. } => {
             if crate::api::privacy::dm_blocked(&state, channel_id).await? {
@@ -274,20 +286,50 @@ pub async fn join(
             }
         }
     }
-    let (_, rights) = rights_for(&state, channel_id, me)
+    let grant = grant_for(&state, voice, channel_id, me)
         .await?
         .ok_or_else(ApiError::forbidden)?;
-    let user = load_user(&state, me).await?;
+    Ok(Json(grant))
+}
+
+/// Whether a voice channel has reached its user limit, not counting `me`
+/// (who may already be connected, e.g. when reconnecting).
+async fn is_full(state: &AppState, row: &ChannelRow, me: Snowflake) -> ApiResult<bool> {
+    let Some(limit) = row.user_limit else {
+        return Ok(false);
+    };
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM voice_states WHERE channel_id = $1 AND user_id <> $2",
+    )
+    .bind(row.id)
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(others >= i64::from(limit))
+}
+
+/// A LiveKit token for `user_id` to join the channel's room, or `None` if
+/// they may not connect to it.
+async fn grant_for(
+    state: &AppState,
+    voice: &Voice,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Option<VoiceJoinResponse>> {
+    let Some((_, rights)) = rights_for(state, channel_id, user_id).await? else {
+        return Ok(None);
+    };
+    let user = load_user(state, user_id).await?;
     let metadata = serde_json::json!({ "handle": user.handle }).to_string();
     let config = voice.rooms.config();
     let token = config.join_token(&JoinGrant {
-        room: &room_name(&state, channel_id),
-        identity: &identity(me),
+        room: &room_name(state, channel_id),
+        identity: &identity(user_id),
         name: &user.display_name,
         metadata: &metadata,
         rights,
     });
-    Ok(Json(VoiceJoinResponse {
+    Ok(Some(VoiceJoinResponse {
         url: config.url.clone(),
         token,
         can_speak: rights.microphone,
@@ -297,6 +339,90 @@ pub async fn join(
 
 fn not_voice() -> ApiError {
     ApiError::bad_request("invalid_channel", "not a voice channel")
+}
+
+/// `POST /guilds/{guild_id}/members/{user_id}/voice/move`: moves a
+/// connected member to another voice channel of the guild. Requires
+/// MOVE_MEMBERS, CONNECT to the target channel and (for others) a higher
+/// role; the member must be able to connect to the target too. The user
+/// limit does not apply. The member's client gets `VOICE_MOVE` with a
+/// token for the new room.
+pub async fn move_member(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+    Json(req): Json<MoveVoiceMemberRequest>,
+) -> ApiResult<StatusCode> {
+    let voice = state.voice.as_ref().ok_or_else(unavailable)?;
+    state.rate_limit(&format!("voice:{me}"), state.config.limits.voice)?;
+    guild_access(&state.db, guild_id, me)
+        .await?
+        .require(Permissions::MOVE_MEMBERS)?;
+    let target = req.channel_id;
+    let (row, access) = channel_access(&state, target, me).await?;
+    let ChannelAccess::Guild {
+        guild_id: target_guild,
+        access,
+    } = access
+    else {
+        return Err(not_voice());
+    };
+    if target_guild != guild_id {
+        return Err(ApiError::not_found("channel"));
+    }
+    if row.kind != KIND_VOICE {
+        return Err(not_voice());
+    }
+    access.require(Permissions::CONNECT)?;
+    if user_id != me {
+        check_hierarchy(&state, guild_id, me, user_id).await?;
+    }
+    let from: Option<i64> = sqlx::query_scalar(
+        "SELECT channel_id FROM voice_states WHERE guild_id = $1 AND user_id = $2",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .fetch_optional(&state.db)
+    .await?;
+    let from = from
+        .map(sf)
+        .ok_or_else(|| ApiError::not_found("voice state"))?;
+    if from == target {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let grant = grant_for(&state, voice, target, user_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                "voice_move_denied",
+                "the member cannot connect to that channel",
+            )
+        })?;
+    state.bus.publish(
+        Topic::User(user_id),
+        ServerEvent::VoiceMove {
+            guild_id,
+            from_channel_id: from,
+            channel_id: target,
+            voice: grant,
+        },
+    );
+    if user_id != me {
+        audit::record(
+            &state,
+            guild_id,
+            me,
+            audit::action::VOICE_MOVE,
+            Some(user_id),
+            &[
+                ("from", &from.to_string()),
+                ("channel", &target.to_string()),
+            ],
+        )
+        .await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /channels/{channel_id}/voice/{user_id}`: disconnects a user

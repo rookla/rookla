@@ -15,6 +15,7 @@ import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { useTyping } from "./typing";
+import { followVoiceMove } from "./voice";
 import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage } from "./notifications";
 
 interface SessionState {
@@ -93,6 +94,10 @@ export const useSession = create<SessionState>((set, get) => {
       usePresence.getState().guild(server, event.d);
     } else if (event.t === "PRESENCE_UPDATE") {
       usePresence.getState().update(server, event.d);
+      return;
+    }
+    if (event.t === "VOICE_MOVE") {
+      followVoiceMove(api, server, event.d);
       return;
     }
     if (event.t === "TYPING_START") {

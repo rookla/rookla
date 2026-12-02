@@ -88,6 +88,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/guilds/{guild_id}/members/{user_id}/voice",
             patch(crate::voice::update_member),
         )
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/voice/move",
+            post(crate::voice::move_member),
+        )
         .route("/channels/{channel_id}/voice", post(crate::voice::join))
         .route(
             "/channels/{channel_id}/voice/decline",
@@ -276,13 +280,15 @@ pub struct ChannelRow {
     pub topic: Option<String>,
     pub position: i32,
     pub encrypted: bool,
+    pub user_limit: Option<i16>,
 }
 
 pub const KIND_TEXT: i16 = 0;
 pub const KIND_DM: i16 = 1;
 pub const KIND_VOICE: i16 = 2;
 
-pub const CHANNEL_COLUMNS: &str = "id, kind, guild_id, name, topic, position, encrypted";
+pub const CHANNEL_COLUMNS: &str =
+    "id, kind, guild_id, name, topic, position, encrypted, user_limit";
 
 /// How the requesting user can access a channel.
 pub enum ChannelAccess {
@@ -409,6 +415,7 @@ pub fn channel_from_row(
         overwrites: overwrites.iter().map(PermissionOverwrite::from).collect(),
         my_permissions,
         encrypted: row.encrypted,
+        user_limit: row.user_limit.map(|l| l as u16),
     }
 }
 

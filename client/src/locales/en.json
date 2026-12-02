@@ -198,7 +198,9 @@
     "storage_full": "This server has no storage left for files.",
     "dm_hosted_elsewhere": "A conversation with this person already exists on their server.",
     "invalid_query": "This search is not valid (max. 200 characters and 8 words).",
-    "owns_guilds": "You still own guilds. Transfer ownership or delete them first."
+    "owns_guilds": "You still own guilds. Transfer ownership or delete them first.",
+    "voice_channel_full": "This voice channel is full.",
+    "voice_move_denied": "That member cannot connect to the channel."
   },
   "settings": {
     "tabs": {
@@ -217,7 +219,9 @@
       "title": "#{{name}}",
       "open": "Edit #{{name}}",
       "delete": "Delete channel",
-      "confirmDelete": "Really delete #{{name}} with all its messages? This cannot be undone."
+      "confirmDelete": "Really delete #{{name}} with all its messages? This cannot be undone.",
+      "userLimit": "User limit",
+      "noLimit": "No limit"
     },
     "roles": {
       "name": "Role name",
@@ -402,7 +406,8 @@
       "report_resolve": "handled a report",
       "voice_mute": "server-muted",
       "voice_unmute": "lifted the server mute of",
-      "voice_disconnect": "disconnected from voice"
+      "voice_disconnect": "disconnected from voice",
+      "voice_move": "moved to another voice channel:"
     }
   },
   "account": {
@@ -415,6 +420,7 @@
       "encryption": "Encryption",
       "reports": "My reports",
       "notifications": "Notifications",
+      "voice": "Voice",
       "files": "Files",
       "data": "Your data"
     },
@@ -556,7 +562,21 @@
     "incomingCall": "{{name}} is calling",
     "callingYou": "is calling you",
     "decline": "Decline",
-    "declined": "{{names}} declined the call"
+    "declined": "{{names}} declined the call",
+    "volume": "Volume: {{value}} %",
+    "moveTo": "Move to",
+    "full": "This channel is full.",
+    "occupancy": "{{count}} of {{limit}} places taken",
+    "inputMode": "Input mode",
+    "inputModes": {
+      "voice": "Voice activity",
+      "ptt": "Push to talk"
+    },
+    "pttKey": "Push-to-talk key",
+    "pressKey": "Press a key…",
+    "pttWindowOnly": "Works while this window is focused.",
+    "pttHint": "Hold {{key}} to talk",
+    "transmitting": "Transmitting…"
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

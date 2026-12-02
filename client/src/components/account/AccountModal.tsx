@@ -19,9 +19,19 @@ import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyData } from "./MyData";
 import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
+import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
 
-type Tab = "profile" | "password" | "privacy" | "notifications" | "encryption" | "files" | "reports" | "data";
+type Tab =
+  | "profile"
+  | "password"
+  | "privacy"
+  | "notifications"
+  | "voice"
+  | "encryption"
+  | "files"
+  | "reports"
+  | "data";
 
 const DM_POLICIES: DmPolicy[] = ["everyone", "shared_guilds", "nobody"];
 
@@ -301,7 +311,7 @@ function MyReports() {
 export function AccountModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "encryption", "files", "reports", "data"];
+  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "voice", "encryption", "files", "reports", "data"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
@@ -324,6 +334,11 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
         {tab === "password" && <Password />}
         {tab === "privacy" && <Privacy />}
         {tab === "notifications" && <Notifications />}
+        {tab === "voice" && (
+          <div className="stack">
+            <VoiceSettingsFields />
+          </div>
+        )}
         {tab === "encryption" && <EncryptionSettings />}
         {tab === "files" && <MyFiles />}
         {tab === "reports" && <MyReports />}

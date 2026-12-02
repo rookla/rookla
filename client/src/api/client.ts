@@ -326,7 +326,8 @@ export class ApiClient {
   unassignRole = (guildId: string, userId: string, roleId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/members/${userId}/roles/${roleId}`);
 
-  updateChannel = (channelId: string, patch: { name?: string; topic?: string }) =>
+  /** `user_limit` 0 removes a voice channel's limit. */
+  updateChannel = (channelId: string, patch: { name?: string; topic?: string; user_limit?: number }) =>
     this.request<Channel>("PATCH", `/channels/${channelId}`, patch);
   setOverwrite = (channelId: string, targetId: string, kind: OverwriteKind, allow: string, deny: string) =>
     this.request<Channel>("PUT", `/channels/${channelId}/overwrites/${targetId}`, { kind, allow, deny });
@@ -358,6 +359,9 @@ export class ApiClient {
   declineCall = (channelId: string) => this.request<void>("POST", `/channels/${channelId}/voice/decline`);
   setServerMute = (guildId: string, userId: string, muted: boolean) =>
     this.request<void>("PATCH", `/guilds/${guildId}/members/${userId}/voice`, { muted });
+  /** Moves a connected member to another voice channel (MOVE_MEMBERS). */
+  moveVoiceMember = (guildId: string, userId: string, channelId: string) =>
+    this.request<void>("POST", `/guilds/${guildId}/members/${userId}/voice/move`, { channel_id: channelId });
 
   openDm = (recipient: string) =>
     this.request<Channel>("POST", "/users/@me/channels", { recipient });

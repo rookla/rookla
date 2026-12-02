@@ -63,3 +63,12 @@ pub struct UpdateVoiceMemberRequest {
     /// Server mute (requires MUTE_MEMBERS).
     pub muted: bool,
 }
+
+/// Body of `POST /guilds/{guild_id}/members/{user_id}/voice/move`: moves a
+/// connected member to another voice channel of the guild (requires
+/// MOVE_MEMBERS, CONNECT to the target and a higher role). The member's
+/// client receives `VOICE_MOVE` with a token for the new room and switches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveVoiceMemberRequest {
+    pub channel_id: Snowflake,
+}

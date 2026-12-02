@@ -5,7 +5,8 @@ import type { Room, Track } from "livekit-client";
 import { create } from "zustand";
 
 import { ApiError, type ApiClient } from "../api/client";
-import type { ChannelEntry, Key } from "./chat";
+import type { VoiceJoinResponse } from "../api/types";
+import { keyOf, serverOf, useChat, type ChannelEntry, type Key } from "./chat";
 
 /** A participant of the room I am connected to, as rendered by the UI. */
 export interface VoiceParticipant {
@@ -46,6 +47,50 @@ function saveDevices(devices: VoiceDevices) {
   }
 }
 
+/** How my microphone transmits. */
+export type InputMode = "voice" | "ptt";
+
+export interface InputSettings {
+  mode: InputMode;
+  /** `KeyboardEvent.code` of the push-to-talk key. */
+  pttKey: string;
+}
+
+const INPUT_KEY = "rookla.voice.input";
+const DEFAULT_INPUT: InputSettings = { mode: "voice", pttKey: "Backquote" };
+
+export function loadInput(): InputSettings {
+  try {
+    const raw = localStorage.getItem(INPUT_KEY);
+    return raw ? { ...DEFAULT_INPUT, ...(JSON.parse(raw) as Partial<InputSettings>) } : DEFAULT_INPUT;
+  } catch {
+    return DEFAULT_INPUT;
+  }
+}
+
+/** Per-person playback volume (0–1), keyed by `server|user id`. */
+const VOLUMES_KEY = "rookla.voice.volumes";
+
+function loadVolumes(): Record<Key, number> {
+  try {
+    const raw = localStorage.getItem(VOLUMES_KEY);
+    return raw ? (JSON.parse(raw) as Record<Key, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Not important: defaults are used next time.
+  }
+}
+
+/** Keeps the microphone on briefly after the key is released, so the end of a word isn't cut off. */
+const PTT_RELEASE_MS = 200;
+
 const loadLiveKit = () => import("./livekit");
 
 interface VoiceState {
@@ -64,14 +109,27 @@ interface VoiceState {
   canVideo: boolean;
   /** Last error (an ApiError with a translatable code). */
   error: unknown;
+  input: InputSettings;
+  /** Push-to-talk: muted by me, so the key does nothing. */
+  pttMuted: boolean;
+  /** Push-to-talk: the key is held. */
+  pttActive: boolean;
+  volumes: Record<Key, number>;
 
-  join: (channel: ChannelEntry, guildKey: Key, api: ApiClient) => Promise<void>;
+  /** Joins a channel; `grant` is a token the server already issued (moves). */
+  join: (channel: ChannelEntry, guildKey: Key, api: ApiClient, grant?: VoiceJoinResponse) => Promise<void>;
   leave: () => Promise<void>;
   toggleMic: () => Promise<void>;
   toggleCamera: () => Promise<void>;
   toggleScreen: () => Promise<void>;
   toggleDeafen: () => Promise<void>;
   setDevice: (kind: keyof VoiceDevices, deviceId: string) => Promise<void>;
+  setInput: (input: InputSettings) => Promise<void>;
+  /** Push-to-talk key pressed or released. */
+  setPtt: (active: boolean) => void;
+  /** Playback volume (0–1) of a user on the server of my current room. */
+  setVolume: (identity: string, volume: number) => void;
+  volumeOf: (server: string, identity: string) => number;
   clearError: () => void;
 }
 
@@ -87,6 +145,7 @@ const idle = {
   screenEnabled: false,
   canSpeak: false,
   canVideo: false,
+  pttActive: false,
 };
 
 function voiceError(code: string, err?: unknown): ApiError {
@@ -96,6 +155,8 @@ function voiceError(code: string, err?: unknown): ApiError {
 
 /** Increases with every join/leave, so stale async work can bail out. */
 let generation = 0;
+
+let pttRelease: ReturnType<typeof setTimeout> | undefined;
 
 export const useVoice = create<VoiceState>((set, get) => {
   /** Re-reads the room into the store after any room event. */
@@ -113,7 +174,11 @@ export const useVoice = create<VoiceState>((set, get) => {
     deafened: false,
     error: null,
 
-    join: async (channel, guildKey, api) => {
+    input: loadInput(),
+    pttMuted: false,
+    volumes: loadVolumes(),
+
+    join: async (channel, guildKey, api, preGrant) => {
       if (get().channelKey === channel.key) return;
       await get().leave();
       const gen = ++generation;
@@ -126,11 +191,13 @@ export const useVoice = create<VoiceState>((set, get) => {
       });
       let room: Room | null = null;
       try {
-        const [grant, lk] = await Promise.all([api.joinVoice(channel.id), loadLiveKit()]);
+        const [grant, lk] = await Promise.all([preGrant ?? api.joinVoice(channel.id), loadLiveKit()]);
         if (gen !== generation) return;
+        const server = serverOf(channel.key);
         room = lk.createRoom(loadDevices(), {
           onChange: () => void refresh(),
           isDeafened: () => get().deafened,
+          volumeOf: (identity) => get().volumeOf(server, identity),
           onDisconnected: (removed) => {
             if (get().room !== room) return;
             generation++;
@@ -152,8 +219,11 @@ export const useVoice = create<VoiceState>((set, get) => {
         await room.startAudio().catch(() => {});
         if (grant.can_speak && !get().deafened) {
           // Not awaited: the permission prompt may stay open for a while.
-          void room.localParticipant
-            .setMicrophoneEnabled(true)
+          // With push-to-talk the microphone is published muted, so the
+          // first key press doesn't wait for the prompt.
+          const ptt = get().input.mode === "ptt";
+          const r = room;
+          void (ptt ? lk.publishMutedMic(r, loadDevices()) : r.localParticipant.setMicrophoneEnabled(true))
             .catch((err: unknown) => set({ error: voiceError("voice_mic_denied", err) }))
             .then(refresh);
         }
@@ -167,6 +237,7 @@ export const useVoice = create<VoiceState>((set, get) => {
     leave: async () => {
       const room = get().room;
       generation++;
+      clearTimeout(pttRelease);
       set({ ...idle });
       if (room) {
         (await loadLiveKit()).clearAudio();
@@ -175,7 +246,20 @@ export const useVoice = create<VoiceState>((set, get) => {
     },
 
     toggleMic: async () => {
-      const { room, micEnabled, deafened } = get();
+      const { room, micEnabled, deafened, input, pttMuted } = get();
+      if (input.mode === "ptt") {
+        // The button mutes push-to-talk; unmuting also undeafens.
+        const next = !(pttMuted || deafened);
+        set({ pttMuted: next });
+        if (next) get().setPtt(false);
+        if (!next && deafened && room) {
+          (await loadLiveKit()).applyDeafen(room, false);
+          set({ deafened: false });
+        }
+        if (!room) return;
+        await refresh();
+        return;
+      }
       if (!room) return;
       try {
         await room.localParticipant.setMicrophoneEnabled(!micEnabled);
@@ -233,6 +317,60 @@ export const useVoice = create<VoiceState>((set, get) => {
       if (room) await room.switchActiveDevice(kind, deviceId).catch(() => {});
     },
 
+    setInput: async (input) => {
+      const before = get().input;
+      saveJson(INPUT_KEY, input);
+      set({ input, pttActive: false });
+      clearTimeout(pttRelease);
+      const { room, deafened, canSpeak } = get();
+      if (!room || before.mode === input.mode) return;
+      if (input.mode === "ptt") {
+        // Talking stops until the key is pressed; an explicit mute carries over.
+        set({ pttMuted: !room.localParticipant.isMicrophoneEnabled && !deafened });
+        await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+      } else if (canSpeak && !get().pttMuted && !deafened) {
+        await room.localParticipant
+          .setMicrophoneEnabled(true)
+          .catch((err: unknown) => set({ error: voiceError("voice_mic_denied", err) }));
+      }
+      await refresh();
+    },
+
+    setPtt: (active) => {
+      const { room, input, pttMuted, deafened, canSpeak, pttActive } = get();
+      if (input.mode !== "ptt") return;
+      const on = active && !pttMuted && !deafened && canSpeak && !!room;
+      clearTimeout(pttRelease);
+      if (on === pttActive) return;
+      const apply = () => {
+        set({ pttActive: on });
+        const r = get().room;
+        if (!r) return;
+        void r.localParticipant
+          .setMicrophoneEnabled(on)
+          .catch((err: unknown) => on && set({ error: voiceError("voice_mic_denied", err) }))
+          .then(refresh);
+      };
+      if (on) apply();
+      else pttRelease = setTimeout(apply, PTT_RELEASE_MS);
+    },
+
+    setVolume: (identity, volume) => {
+      const { channelKey, room } = get();
+      if (!channelKey) return;
+      const key = `${serverOf(channelKey)}|${identity}`;
+      const volumes = { ...get().volumes };
+      const v = Math.min(1, Math.max(0, volume));
+      if (v === 1) delete volumes[key];
+      else volumes[key] = v;
+      saveJson(VOLUMES_KEY, volumes);
+      set({ volumes });
+      const p = room?.remoteParticipants.get(identity);
+      if (p) void loadLiveKit().then((lk) => lk.applyVolume(p, v));
+    },
+
+    volumeOf: (server, identity) => get().volumes[`${server}|${identity}`] ?? 1,
+
     clearError: () => set({ error: null }),
   };
 });
@@ -240,4 +378,21 @@ export const useVoice = create<VoiceState>((set, get) => {
 /** Lists media devices of a kind (labels need a granted permission). */
 export async function listDevices(kind: MediaDeviceKind): Promise<MediaDeviceInfo[]> {
   return (await loadLiveKit()).listDevices(kind);
+}
+
+/**
+ * `VOICE_MOVE`: a moderator moved me to another voice channel. Follows if
+ * I'm still in the channel I was moved from, with the token from the event.
+ */
+export function followVoiceMove(
+  api: ApiClient,
+  server: string,
+  move: { guild_id: string; from_channel_id: string; channel_id: string; voice: VoiceJoinResponse },
+): void {
+  const voice = useVoice.getState();
+  if (voice.channelKey !== keyOf(server, move.from_channel_id)) return;
+  const guildKey = keyOf(server, move.guild_id);
+  const channel = useChat.getState().guilds[guildKey]?.channels.find((c) => c.id === move.channel_id);
+  if (!channel) return;
+  void voice.join(channel, guildKey, api, move.voice);
 }

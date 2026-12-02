@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
-const ITEMS = '[role="menuitem"]:not([disabled])';
+// Also controls like sliders marked `data-menu-item`.
+const ITEMS = '[role="menuitem"]:not([disabled]), [data-menu-item]:not([disabled])';
 
 /**
  * A menu button with keyboard support: Enter/Space/ArrowDown open it and

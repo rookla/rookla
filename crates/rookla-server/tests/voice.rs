@@ -712,3 +712,167 @@ async fn dm_calls(db: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "dm_blocked");
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn user_limit(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let s = setup(&srv, &owner, &[&bob, &carol]).await;
+    let channels = format!("/guilds/{}/channels", s.guild);
+
+    // Only voice channels have limits, and only up to 99.
+    for body in [
+        json!({"name":"t", "user_limit": 2}),
+        json!({"name":"v", "kind":"voice", "user_limit": 100}),
+    ] {
+        let (status, _) = srv
+            .call(Method::POST, &channels, Some(&owner.token), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/channels/{}", s.text),
+            Some(&owner.token),
+            Some(json!({"user_limit": 3})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let small: Channel = srv
+        .ok(
+            Method::POST,
+            &channels,
+            &owner.token,
+            Some(json!({"name":"Duo", "kind":"voice", "user_limit": 1})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(small.user_limit, Some(1));
+    let join = format!("/channels/{}/voice", small.id);
+
+    joined(&srv, &small.id.to_string(), &bob.id, "PA_b").await;
+    // Bob may reconnect; Carol finds it full; the owner (MOVE_MEMBERS) may join.
+    let (status, _) = srv.call(Method::POST, &join, Some(&bob.token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = srv
+        .call(Method::POST, &join, Some(&carol.token), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "voice_channel_full");
+    let (status, _) = srv
+        .call(Method::POST, &join, Some(&owner.token), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Removing the limit lets Carol in.
+    let open: Channel = srv
+        .ok(
+            Method::PATCH,
+            &format!("/channels/{}", small.id),
+            &owner.token,
+            Some(json!({"user_limit": 0})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(open.user_limit, None);
+    let (status, _) = srv
+        .call(Method::POST, &join, Some(&carol.token), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn move_members(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let s = setup(&srv, &owner, &[&bob, &carol]).await;
+    let other: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/channels", s.guild),
+            &owner.token,
+            Some(json!({"name":"Stage", "kind":"voice", "user_limit": 1})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let other_id = other.id.to_string();
+    joined(&srv, &other_id, &carol.id, "PA_c").await;
+    let move_bob = format!("/guilds/{}/members/{}/voice/move", s.guild, bob.id);
+
+    // Not connected yet.
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &move_bob,
+            Some(&owner.token),
+            Some(json!({"channel_id": other_id})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    joined(&srv, &s.voice, &bob.id, "PA_b").await;
+    // Without MOVE_MEMBERS: forbidden.
+    let move_carol = format!("/guilds/{}/members/{}/voice/move", s.guild, carol.id);
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &move_carol,
+            Some(&bob.token),
+            Some(json!({"channel_id": s.voice})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Text channels are not a target.
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &move_bob,
+            Some(&owner.token),
+            Some(json!({"channel_id": s.text})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The owner moves Bob into the full channel: Bob's client gets a token.
+    let (mut ws, _) = connect(&srv, &bob.token).await;
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &move_bob,
+            Some(&owner.token),
+            Some(json!({"channel_id": other_id})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let ev = next_of(&mut ws, "VOICE_MOVE").await;
+    assert_eq!(ev["from_channel_id"], s.voice);
+    assert_eq!(ev["channel_id"], other_id);
+    let grant: VoiceJoinResponse = serde_json::from_value(ev["voice"].clone()).unwrap();
+    let claims = verify(SECRET, &grant.token).unwrap();
+    assert_eq!(claims["sub"], bob.id.as_str());
+    assert_eq!(claims["video"]["room"], room(&srv, &other_id));
+
+    // Joining the new room ends the old connection.
+    joined(&srv, &other_id, &bob.id, "PA_b2").await;
+    let states = voice_states(&srv, &owner, &s.guild).await;
+    assert_eq!(states.len(), 2);
+    assert!(states.iter().all(|v| v["channel_id"] == other_id));
+
+    // The move is audited.
+    let log: Value = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/audit-log", s.guild),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(log.to_string().contains("voice_move"), "{log}");
+}

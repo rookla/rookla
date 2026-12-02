@@ -105,8 +105,8 @@ existence is not revealed.
 `color` is `0xRRGGBB` as a number, 0 for none; names show the colour of a
 member's highest coloured role.
 | PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
-| POST   | `/guilds/{id}/channels` `{name, topic?, kind?}` (`text` or `voice`) | MANAGE_CHANNELS |
-| PATCH  | `/channels/{id}` `{name?, topic?, position?}` | MANAGE_CHANNELS |
+| POST   | `/guilds/{id}/channels` `{name, topic?, kind?, user_limit?}` (`text` or `voice`) | MANAGE_CHANNELS |
+| PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?}` (`user_limit` only for voice channels, 1–99; 0 removes it) | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
 | DELETE | `/channels/{id}/overwrites/{target}` | MANAGE_ROLES |
@@ -210,6 +210,7 @@ identities are the user's id on that server.
 | PATCH  | `/channels/{id}/voice/@me` `{self_mute?, self_deaf?, self_video?, self_stream?}` → 204; client-reported state, sent as `VOICE_STATE_UPDATE` (fields reset on every new connection; 404 if not connected) | connected to the channel |
 | POST   | `/channels/{id}/voice/decline` → 204; sends `CALL_DECLINE {channel_id, user_id}` to the DM's participants if someone else is in its call (else a no-op) | DM participant |
 | PATCH  | `/guilds/{id}/members/{user}/voice` `{muted}` | MUTE_MEMBERS + higher role |
+| POST   | `/guilds/{id}/members/{user}/voice/move` `{channel_id}` → 204; sends `VOICE_MOVE` to the member (404 if not connected, 403 `voice_move_denied` if they can't connect to the target) | MOVE_MEMBERS + CONNECT to the target + higher role |
 | POST   | `/voice/webhook` | LiveKit webhook signature |
 
 The join token is valid for 2 minutes and only allows the sources the user
@@ -223,6 +224,22 @@ overwrites, memberships or channels change (kick, ban, CONNECT revoked,
 channel deleted → removed; SPEAK/VIDEO/mute → publish rights updated),
 disconnects suspended users, and reconciles with LiveKit every 5 minutes.
 Server mutes are guild-wide and survive reconnects and rejoining.
+
+**User limits and moving.** A voice channel's `user_limit` caps how many
+users are connected at once: joining a full channel answers 403
+`voice_channel_full`, except for members with MOVE_MEMBERS (users already
+in the channel may reconnect). Lowering the limit disconnects nobody.
+Moving a member sends `VOICE_MOVE {guild_id, from_channel_id, channel_id,
+voice}` to that member's sessions only; `voice` is a join response for the
+target room (issued by the server, so the user limit doesn't apply). The
+client leaves the old room and connects to the new one, and the server
+ends the old connection when the new one starts (one voice channel per
+user and server). A client that isn't in `from_channel_id` any more
+ignores it. Moves are recorded in the audit log (`voice_move`).
+
+Push-to-talk and per-person volume are client-side only: the server sees
+an ordinary microphone track (muted while the key is up) and never learns
+someone's chosen volumes.
 
 **DM calls.** A DM's channel doubles as a call room on the DM's hosting
 server: both participants may talk and share video. Their voice states have
@@ -658,7 +675,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
-`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `CALL_DECLINE`, `MLS_WELCOME`,
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `CALL_DECLINE`, `VOICE_MOVE`, `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM
 partners), `DEVICES_UPDATE` (no payload: an

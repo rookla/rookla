@@ -30,6 +30,8 @@ pub mod limits {
     pub const SEARCH_TERMS_MAX: usize = 8;
     pub const SEARCH_LIMIT_DEFAULT: u32 = 25;
     pub const SEARCH_LIMIT_MAX: u32 = 50;
+    /// Highest user limit of a voice channel.
+    pub const VOICE_USER_LIMIT_MAX: u16 = 99;
 }
 
 // ---------------------------------------------------------------- models
@@ -111,6 +113,10 @@ pub struct Channel {
     /// End-to-end encrypted (MLS): messages carry only ciphertext.
     #[serde(default)]
     pub encrypted: bool,
+    /// Voice channels: most users connected at once; `None` = no limit.
+    /// Members with MOVE_MEMBERS may join a full channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_limit: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,6 +445,10 @@ pub struct CreateChannelRequest {
     /// `text` (default) or `voice`.
     #[serde(default)]
     pub kind: Option<ChannelKind>,
+    /// Voice channels only: 1 to [`limits::VOICE_USER_LIMIT_MAX`]; omitted
+    /// or 0 = no limit.
+    #[serde(default)]
+    pub user_limit: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -446,6 +456,9 @@ pub struct UpdateChannelRequest {
     pub name: Option<String>,
     pub topic: Option<String>,
     pub position: Option<i32>,
+    /// Voice channels only; 0 removes the limit.
+    #[serde(default)]
+    pub user_limit: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

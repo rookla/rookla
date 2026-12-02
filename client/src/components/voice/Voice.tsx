@@ -9,7 +9,14 @@ import { channelPrefs, serverOf, useChat, type ChannelEntry, type GuildEntry, ty
 import { notifyCall } from "../../store/notifications";
 import { usePresence } from "../../store/presence";
 import { useApiFor, useSession } from "../../store/session";
-import { listDevices, loadDevices, useVoice, type VoiceDevices, type VoiceParticipant } from "../../store/voice";
+import {
+  listDevices,
+  loadDevices,
+  useVoice,
+  type InputMode,
+  type VoiceDevices,
+  type VoiceParticipant,
+} from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
 import { useMenu } from "../Menu";
@@ -46,12 +53,57 @@ export function useVoiceLifecycle() {
   useEffect(() => () => void useVoice.getState().leave(), []);
 
   useSelfStateSync();
+  usePushToTalk();
 
   useEffect(() => {
     if (!error) return;
     useVoice.getState().clearError();
     void alertDialog(t("voice.title"), errorText(t, error));
   }, [error, t]);
+}
+
+/** Whether a key event comes from a field where the key would type text. */
+function typing(e: KeyboardEvent): boolean {
+  const el = e.target as HTMLElement | null;
+  if (!el) return false;
+  const editable = el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT" ||
+    (el.tagName === "INPUT" && !["checkbox", "radio", "range", "button"].includes((el as HTMLInputElement).type));
+  return editable && e.key.length === 1;
+}
+
+/**
+ * Push-to-talk: transmits while the chosen key is held in this window.
+ * Keys that would type into a text field don't count there.
+ */
+function usePushToTalk() {
+  const active = useVoice((s) => s.status === "connected" && s.input.mode === "ptt");
+  const key = useVoice((s) => s.input.pttKey);
+  useEffect(() => {
+    if (!active) return;
+    const { setPtt } = useVoice.getState();
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== key || e.repeat || typing(e)) return;
+      setPtt(true);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === key) setPtt(false);
+    };
+    const release = () => setPtt(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", release);
+      release();
+    };
+  }, [active, key]);
+}
+
+/** Whether I count as muted: push-to-talk counts as muted only when I muted it. */
+function selfMuted(s: ReturnType<typeof useVoice.getState>): boolean {
+  return s.input.mode === "ptt" ? s.pttMuted || s.deafened || !s.canSpeak : !s.micEnabled;
 }
 
 /**
@@ -64,7 +116,7 @@ function useSelfStateSync() {
     useShallow((s) =>
       s.status === "connected"
         ? {
-            self_mute: !s.micEnabled,
+            self_mute: selfMuted(s),
             self_deaf: s.deafened,
             self_video: s.cameraEnabled,
             self_stream: s.screenEnabled,
@@ -136,6 +188,124 @@ function canConnect(channel: ChannelEntry, guild: GuildEntry): boolean {
   return hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.CONNECT);
 }
 
+/** A voice channel at its user limit that I may not join anyway. */
+function isFull(channel: ChannelEntry, guild: GuildEntry, present: number): boolean {
+  if (!channel.user_limit || present < channel.user_limit) return false;
+  return !hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.MOVE_MEMBERS);
+}
+
+// ------------------------------------------------------- member actions
+
+/**
+ * Menu for someone in a voice channel: their volume (just for me) and,
+ * with the permissions, server mute, moving to another channel and
+ * disconnecting. `guild` is absent in DM calls.
+ */
+function VoiceMemberMenu({
+  identity,
+  name,
+  state,
+  guild,
+  channel,
+  className,
+}: {
+  identity: string;
+  name: string;
+  state: VoiceState | undefined;
+  guild?: GuildEntry;
+  channel: ChannelEntry;
+  className: string;
+}) {
+  const { t } = useTranslation();
+  const api = useApiFor(channel.server);
+  const menu = useMenu();
+  const myId = useChat((s) => s.meByServer[channel.server]?.id);
+  const volume = useVoice((s) => s.volumeOf(channel.server, identity));
+  const inRoom = useVoice((s) => s.channelKey === channel.key);
+  const perms = channel.my_permissions ?? guild?.my_permissions;
+  const canMute = !!guild && hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
+  const canMove = !!guild && !!perms && hasPermission(perms, Permission.MOVE_MEMBERS);
+  const me = identity === myId;
+  const targets = canMove
+    ? (guild?.channels ?? []).filter((c) => c.kind === "voice" && c.key !== channel.key && canConnect(c, guild!))
+    : [];
+  if (me || (!inRoom && !canMute && !canMove)) return null;
+
+  async function act(fn: () => Promise<void>) {
+    menu.close(false);
+    try {
+      await fn();
+    } catch (err) {
+      await alertDialog(t("common.error"), errorText(t, err));
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`icon-button ${className}`}
+        {...menu.triggerProps}
+        aria-label={t("voice.moderate", { name })}
+      >
+        ⋯
+      </button>
+      {menu.open && (
+        <div className="menu voice-menu" {...menu.menuProps}>
+          {!me && inRoom && (
+            <label className="voice-volume">
+              <span>{t("voice.volume", { value: Math.round(volume * 100) })}</span>
+              <input
+                type="range"
+                data-menu-item
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(volume * 100)}
+                onChange={(e) => useVoice.getState().setVolume(identity, Number(e.target.value) / 100)}
+              />
+            </label>
+          )}
+          {!me && canMute && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void act(() => api.setServerMute(guild!.id, identity, !state?.server_muted))}
+            >
+              {state?.server_muted ? t("voice.serverUnmute") : t("voice.serverMute")}
+            </button>
+          )}
+          {targets.length > 0 && (
+            <div role="group" aria-label={t("voice.moveTo")} className="menu-group">
+              <span className="menu-heading muted small">{t("voice.moveTo")}</span>
+              {targets.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void act(() => api.moveVoiceMember(guild!.id, identity, c.id))}
+                >
+                  <Icon name="speaker" size={14} /> {c.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {!me && canMove && (
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              onClick={() => void act(() => api.disconnectVoice(channel.id, identity))}
+            >
+              {t("voice.disconnect")}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- sidebar
 
 /** Voice channels with the people in them. */
@@ -162,6 +332,7 @@ export function VoiceChannelList({
     <ul className="channel-list">
       {channels.map((c) => {
         const present = (guild.voice_states ?? []).filter((v) => v.channel_id === c.id);
+        const full = isFull(c, guild, present.length);
         return (
           <li key={c.key} className="channel-voice">
             <div className="channel-item">
@@ -170,14 +341,22 @@ export function VoiceChannelList({
                 className={c.key === selected ? "active" : ""}
                 onClick={() => {
                   select(guild.key, c.key);
-                  if (myChannel !== c.key && canConnect(c, guild)) void join(c);
+                  if (myChannel !== c.key && canConnect(c, guild) && !full) void join(c);
                 }}
-                title={t("voice.joinChannel", { name: c.name })}
+                title={full ? t("voice.full") : t("voice.joinChannel", { name: c.name })}
               >
                 <span className="hash">
                   <Icon name="speaker" size={16} />
                 </span>
-                {c.name}
+                <span className="channel-name">{c.name}</span>
+                {!!c.user_limit && (
+                  <span
+                    className={`voice-limit${present.length >= c.user_limit ? " full" : ""}`}
+                    aria-label={t("voice.occupancy", { count: present.length, limit: c.user_limit })}
+                  >
+                    {present.length}/{c.user_limit}
+                  </span>
+                )}
               </button>
               {renderGear(c)}
             </div>
@@ -191,6 +370,14 @@ export function VoiceChannelList({
                     <Avatar name={v.user.display_name} user={v.user} size={20} />
                     <span className="voice-member-name">{v.user.display_name}</span>
                     <VoiceFlags state={v} />
+                    <VoiceMemberMenu
+                      identity={v.user.id}
+                      name={v.user.display_name}
+                      state={v}
+                      guild={guild}
+                      channel={c}
+                      className="voice-member-menu"
+                    />
                   </li>
                 ))}
               </ul>
@@ -231,6 +418,7 @@ function Controls({ compact }: { compact?: boolean }) {
   const { t } = useTranslation();
   const v = useVoice();
   const [settings, setSettings] = useState(false);
+  const muted = selfMuted(v);
 
   const run = (action: () => Promise<void>) => action();
 
@@ -256,10 +444,10 @@ function Controls({ compact }: { compact?: boolean }) {
   return (
     <div className="voice-controls">
       {button(
-        v.micEnabled ? t("voice.mute") : t("voice.unmute"),
-        v.micEnabled ? "mic" : "micOff",
+        muted ? t("voice.unmute") : t("voice.mute"),
+        muted ? "micOff" : "mic",
         () => void run(v.toggleMic),
-        { on: !v.micEnabled, disabled: !v.canSpeak },
+        { on: muted, disabled: !v.canSpeak },
       )}
       {button(
         v.deafened ? t("voice.undeafen") : t("voice.deafen"),
@@ -284,6 +472,11 @@ function Controls({ compact }: { compact?: boolean }) {
       {button(t("voice.settings"), "settings", () => setSettings(true))}
       {button(t("voice.leave"), "hangup", () => void v.leave(), { danger: true })}
       {settings && <VoiceSettings onClose={() => setSettings(false)} />}
+      {!compact && v.input.mode === "ptt" && !muted && (
+        <span className={`ptt-hint muted small${v.pttActive ? " active" : ""}`} role="status">
+          {v.pttActive ? t("voice.transmitting") : t("voice.pttHint", { key: keyLabel(v.input.pttKey) })}
+        </span>
+      )}
     </div>
   );
 }
@@ -346,22 +539,8 @@ function Tile({
   screen?: boolean;
 }) {
   const { t } = useTranslation();
-  const api = useApiFor(channel.server);
-  const menu = useMenu();
-  const canMute = !!guild && hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
-  const canMove =
-    !!guild && hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.MOVE_MEMBERS);
   const track = screen ? participant.screen : participant.camera;
   const name = state?.user.display_name ?? participant.name;
-
-  async function act(fn: () => Promise<void>) {
-    menu.close(false);
-    try {
-      await fn();
-    } catch (err) {
-      await alertDialog(t("common.error"), errorText(t, err));
-    }
-  }
 
   return (
     <div className={`voice-tile${participant.speaking && !screen ? " speaking" : ""}${screen ? " screen" : ""}`}>
@@ -375,42 +554,15 @@ function Tile({
         <span>{screen ? t("voice.screenOf", { name }) : name}</span>
         {state?.server_muted && <span className="badge">{t("voice.serverMuted")}</span>}
       </div>
-      {!participant.isLocal && !screen && (canMute || canMove) && (
-        <>
-          <button
-            type="button"
-            className="icon-button voice-tile-menu"
-            {...menu.triggerProps}
-            aria-label={t("voice.moderate", { name })}
-          >
-            ⋯
-          </button>
-          {menu.open && (
-            <div className="menu voice-menu" {...menu.menuProps}>
-              {canMute && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() =>
-                    void act(() => api.setServerMute(guild!.id, participant.identity, !state?.server_muted))
-                  }
-                >
-                  {state?.server_muted ? t("voice.serverUnmute") : t("voice.serverMute")}
-                </button>
-              )}
-              {canMove && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="danger"
-                  onClick={() => void act(() => api.disconnectVoice(channel.id, participant.identity))}
-                >
-                  {t("voice.disconnect")}
-                </button>
-              )}
-            </div>
-          )}
-        </>
+      {!participant.isLocal && !screen && (
+        <VoiceMemberMenu
+          identity={participant.identity}
+          name={name}
+          state={state}
+          guild={guild}
+          channel={channel}
+          className="voice-tile-menu"
+        />
       )}
     </div>
   );
@@ -424,6 +576,7 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
   const join = useJoinVoice(guild);
   const here = voice.channelKey === channel.key;
   const allowed = canConnect(channel, guild);
+  const full = isFull(channel, guild, present.length);
   const byId = new Map(present.map((v) => [v.user.id, v]));
 
   return (
@@ -472,10 +625,20 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
           ) : (
             <p className="muted">{t("voice.empty")}</p>
           )}
-          <button type="button" disabled={!allowed || (here && voice.status === "connecting")} onClick={() => void join(channel)}>
+          {!!channel.user_limit && (
+            <p className="muted small">
+              {t("voice.occupancy", { count: present.length, limit: channel.user_limit })}
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={!allowed || full || (here && voice.status === "connecting")}
+            onClick={() => void join(channel)}
+          >
             {here && voice.status === "connecting" ? t("voice.status.connecting") : t("voice.join")}
           </button>
           {!allowed && <p className="muted small">{t("voice.noConnect")}</p>}
+          {allowed && full && <p className="muted small">{t("voice.full")}</p>}
         </div>
       )}
     </main>
@@ -746,7 +909,71 @@ function DeviceSelect({
   );
 }
 
-export function VoiceSettings({ onClose }: { onClose: () => void }) {
+/** A readable name for a `KeyboardEvent.code`. */
+function keyLabel(code: string): string {
+  if (code.startsWith("Key")) return code.slice(3);
+  if (code.startsWith("Digit")) return code.slice(5);
+  if (code === "Backquote") return "^ / `";
+  return code;
+}
+
+/** Push-to-talk key: click, then press the key to use. */
+function KeyRecorder({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+  const { t } = useTranslation();
+  const [recording, setRecording] = useState(false);
+  return (
+    <button
+      type="button"
+      className="secondary key-recorder"
+      aria-live="polite"
+      onClick={() => setRecording(true)}
+      onBlur={() => setRecording(false)}
+      onKeyDown={(e) => {
+        if (!recording) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key !== "Escape") onChange(e.code);
+        setRecording(false);
+      }}
+    >
+      {recording ? t("voice.pressKey") : keyLabel(value)}
+    </button>
+  );
+}
+
+function InputSettingsFields() {
+  const { t } = useTranslation();
+  const input = useVoice((s) => s.input);
+  const setInput = useVoice((s) => s.setInput);
+  return (
+    <>
+      <fieldset className="kind-choice">
+        <legend>{t("voice.inputMode")}</legend>
+        {(["voice", "ptt"] as InputMode[]).map((mode) => (
+          <label key={mode} className="radio">
+            <input
+              type="radio"
+              name="voice-input-mode"
+              checked={input.mode === mode}
+              onChange={() => void setInput({ ...input, mode })}
+            />
+            {t(`voice.inputModes.${mode}`)}
+          </label>
+        ))}
+      </fieldset>
+      {input.mode === "ptt" && (
+        <div className="field-row">
+          <span>{t("voice.pttKey")}</span>
+          <KeyRecorder value={input.pttKey} onChange={(code) => void setInput({ ...input, pttKey: code })} />
+          <span className="muted small">{t("voice.pttWindowOnly")}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Devices and input mode; in the voice controls and the account dialog. */
+export function VoiceSettingsFields() {
   const { t } = useTranslation();
   const setDevice = useVoice((s) => s.setDevice);
   const [chosen, setChosen] = useState<VoiceDevices>(loadDevices);
@@ -770,29 +997,39 @@ export function VoiceSettings({ onClose }: { onClose: () => void }) {
   };
 
   return (
+    <>
+      <DeviceSelect
+        kind="audioinput"
+        label={t("voice.microphone")}
+        devices={devices.audioinput ?? []}
+        value={chosen.audioinput}
+        onChange={change}
+      />
+      <DeviceSelect
+        kind="audiooutput"
+        label={t("voice.speakers")}
+        devices={devices.audiooutput ?? []}
+        value={chosen.audiooutput}
+        onChange={change}
+      />
+      <DeviceSelect
+        kind="videoinput"
+        label={t("voice.camera")}
+        devices={devices.videoinput ?? []}
+        value={chosen.videoinput}
+        onChange={change}
+      />
+      <InputSettingsFields />
+    </>
+  );
+}
+
+export function VoiceSettings({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  return (
     <Modal title={t("voice.settings")} onClose={onClose}>
       <div className="stack">
-        <DeviceSelect
-          kind="audioinput"
-          label={t("voice.microphone")}
-          devices={devices.audioinput ?? []}
-          value={chosen.audioinput}
-          onChange={change}
-        />
-        <DeviceSelect
-          kind="audiooutput"
-          label={t("voice.speakers")}
-          devices={devices.audiooutput ?? []}
-          value={chosen.audiooutput}
-          onChange={change}
-        />
-        <DeviceSelect
-          kind="videoinput"
-          label={t("voice.camera")}
-          devices={devices.videoinput ?? []}
-          value={chosen.videoinput}
-          onChange={change}
-        />
+        <VoiceSettingsFields />
         <div className="actions">
           <button type="button" onClick={onClose}>
             {t("common.close")}

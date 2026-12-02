@@ -38,11 +38,14 @@ function Overview({ channel, canManage, onClose }: { channel: ChannelEntry; canM
   const api = useApiFor(channel.server);
   const [name, setName] = useState(channel.name ?? "");
   const [topic, setTopic] = useState(channel.topic ?? "");
+  const [limit, setLimit] = useState(channel.user_limit ?? 0);
+  const voice = channel.kind === "voice";
   const { error, busy, run } = useAction();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void run(async () => applyChannel(await api.updateChannel(channel.id, { name, topic }), channel.server));
+    const patch = voice ? { name, topic, user_limit: limit } : { name, topic };
+    void run(async () => applyChannel(await api.updateChannel(channel.id, patch), channel.server));
   };
 
   const remove = () =>
@@ -77,6 +80,23 @@ function Overview({ channel, canManage, onClose }: { channel: ChannelEntry; canM
         {t("modal.createChannel.topic")}
         <input value={topic} maxLength={1024} disabled={!canManage} onChange={(e) => setTopic(e.target.value)} />
       </label>
+      {voice && (
+        <label>
+          {t("settings.channel.userLimit")}
+          <span className="field-row">
+            <input
+              type="range"
+              min={0}
+              max={99}
+              value={limit}
+              disabled={!canManage}
+              onChange={(e) => setLimit(Number(e.target.value))}
+              aria-valuetext={limit ? String(limit) : t("settings.channel.noLimit")}
+            />
+            <span className="limit-value">{limit ? limit : t("settings.channel.noLimit")}</span>
+          </span>
+        </label>
+      )}
       {error && <p className="error">{error}</p>}
       {canManage && (
         <div className="actions">

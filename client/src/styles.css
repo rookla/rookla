@@ -2574,3 +2574,95 @@ kbd {
   background: var(--surface);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
 }
+
+/* ------------------------------------------------------- voice extras */
+
+.voice-limit {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-limit.full {
+  color: var(--error);
+}
+
+.voice-members li {
+  position: relative;
+}
+
+.channel-list .voice-members .voice-member-menu {
+  width: auto;
+  margin-left: auto;
+  padding: 0 6px;
+  visibility: hidden;
+}
+
+.voice-members li:hover .voice-member-menu,
+.voice-members .voice-member-menu:focus-visible,
+.voice-members .voice-member-menu[aria-expanded="true"] {
+  visibility: visible;
+}
+
+.voice-members .menu.voice-menu {
+  top: 100%;
+  right: 0;
+  z-index: 20;
+}
+
+.voice-volume {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  font-size: 0.85rem;
+}
+
+.menu-group {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  margin: 4px 0;
+  padding: 4px 0;
+}
+
+.menu-heading {
+  padding: 2px 8px;
+}
+
+.menu-group button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ptt-hint {
+  flex-basis: 100%;
+  text-align: center;
+}
+
+.ptt-hint.active {
+  color: var(--ok);
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.field-row input[type="range"] {
+  flex: 1;
+}
+
+.limit-value {
+  min-width: 5em;
+  font-variant-numeric: tabular-nums;
+}
+
+.key-recorder {
+  min-width: 8em;
+}

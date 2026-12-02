@@ -76,6 +76,8 @@ export interface Channel {
   my_permissions?: string;
   /** End-to-end encrypted (MLS): messages carry only ciphertext. */
   encrypted?: boolean;
+  /** Voice channels: most users connected at once (absent = no limit). */
+  user_limit?: number;
 }
 
 export type OverwriteKind = "role" | "member";
@@ -337,6 +339,8 @@ export type ServerEvent =
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id | null; channel_id: Id; user_id: Id } }
   | { t: "CALL_DECLINE"; d: { channel_id: Id; user_id: Id } }
+  /** A moderator moved me to another voice channel; connect with `voice`. */
+  | { t: "VOICE_MOVE"; d: { guild_id: Id; from_channel_id: Id; channel_id: Id; voice: VoiceJoinResponse } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" }
   | { t: "USER_UPDATE"; d: User }

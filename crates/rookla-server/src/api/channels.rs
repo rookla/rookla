@@ -41,6 +41,22 @@ fn normalize_topic(raw: Option<&str>) -> ApiResult<Option<String>> {
     }
 }
 
+/// A voice channel's user limit: 0 means none.
+fn normalize_user_limit(raw: u16) -> ApiResult<Option<i16>> {
+    match raw {
+        0 => Ok(None),
+        n if n <= limits::VOICE_USER_LIMIT_MAX => Ok(Some(n as i16)),
+        _ => Err(ApiError::bad_request(
+            "invalid_field",
+            "user_limit is out of range",
+        )),
+    }
+}
+
+fn voice_only() -> ApiError {
+    ApiError::bad_request("invalid_field", "only voice channels have a user limit")
+}
+
 pub async fn create(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -62,11 +78,16 @@ pub async fn create(
             ))
         }
     };
+    let user_limit = match req.user_limit {
+        Some(n) if n > 0 && kind != KIND_VOICE => return Err(voice_only()),
+        Some(n) => normalize_user_limit(n)?,
+        None => None,
+    };
 
     let row: ChannelRow = sqlx::query_as(&format!(
-        "INSERT INTO channels (id, kind, guild_id, name, topic, position)
+        "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit)
          VALUES ($1, $2, $3, $4, $5,
-                 (SELECT COALESCE(max(position) + 1, 0) FROM channels WHERE guild_id = $3))
+                 (SELECT COALESCE(max(position) + 1, 0) FROM channels WHERE guild_id = $3), $6)
          RETURNING {CHANNEL_COLUMNS}"
     ))
     .bind(db_id(state.ids.next()))
@@ -74,6 +95,7 @@ pub async fn create(
     .bind(db_id(guild_id))
     .bind(name)
     .bind(topic)
+    .bind(user_limit)
     .fetch_one(&state.db)
     .await?;
 
@@ -101,7 +123,7 @@ pub async fn update(
     Path(channel_id): Path<Snowflake>,
     Json(req): Json<UpdateChannelRequest>,
 ) -> ApiResult<Json<Channel>> {
-    let (_, access) = channel_access(&state, channel_id, me).await?;
+    let (current, access) = channel_access(&state, channel_id, me).await?;
     let ChannelAccess::Guild { guild_id, access } = access else {
         return Err(ApiError::bad_request(
             "invalid_channel",
@@ -109,6 +131,11 @@ pub async fn update(
         ));
     };
     access.require(Permissions::MANAGE_CHANNELS)?;
+    let (set_limit, user_limit) = match req.user_limit {
+        Some(n) if n > 0 && current.kind != KIND_VOICE => return Err(voice_only()),
+        Some(n) => (true, normalize_user_limit(n)?),
+        None => (false, None),
+    };
     let name = req.name.as_deref().map(normalize_name).transpose()?;
     // An empty topic clears it.
     let (set_topic, topic) = match req.topic.as_deref() {
@@ -119,7 +146,8 @@ pub async fn update(
     let row: ChannelRow = sqlx::query_as(&format!(
         "UPDATE channels SET name = COALESCE($2, name),
                              topic = CASE WHEN $3 THEN $4 ELSE topic END,
-                             position = COALESCE($5, position)
+                             position = COALESCE($5, position),
+                             user_limit = CASE WHEN $6 THEN $7 ELSE user_limit END
          WHERE id = $1 RETURNING {CHANNEL_COLUMNS}"
     ))
     .bind(db_id(channel_id))
@@ -127,6 +155,8 @@ pub async fn update(
     .bind(set_topic)
     .bind(topic)
     .bind(req.position)
+    .bind(set_limit)
+    .bind(user_limit)
     .fetch_one(&state.db)
     .await?;
 

@@ -4,12 +4,14 @@
 
 import {
   ConnectionState,
+  createLocalAudioTrack,
   DisconnectReason,
   Room,
   RoomEvent,
   Track,
   type LocalParticipant,
   type Participant,
+  type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
 } from "livekit-client";
@@ -32,6 +34,8 @@ export interface RoomHandlers {
   /** The room closed; `removed` if the server kicked us or deleted it. */
   onDisconnected: (removed: boolean) => void;
   isDeafened: () => boolean;
+  /** Playback volume (0–1) chosen for a remote participant. */
+  volumeOf: (identity: string) => number;
 }
 
 /** Hidden container for the <audio> elements of remote participants. */
@@ -107,23 +111,39 @@ export function applyDeafen(room: Room, deafened: boolean) {
   }
 }
 
+export function applyVolume(p: RemoteParticipant, volume: number) {
+  p.setVolume(volume, Track.Source.Microphone);
+  p.setVolume(volume, Track.Source.ScreenShareAudio);
+}
+
+const CAPTURE = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+
+/**
+ * Push-to-talk: publishes the microphone muted, so later key presses only
+ * unmute it (no permission prompt or negotiation while talking).
+ */
+export async function publishMutedMic(room: Room, devices: VoiceDevices): Promise<void> {
+  const track = await createLocalAudioTrack({ ...CAPTURE, deviceId: devices.audioinput });
+  await track.mute();
+  await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
+}
+
 /** Creates a room with the saved devices and wires its events. */
 export function createRoom(devices: VoiceDevices, handlers: RoomHandlers): Room {
   const room = new Room({
     adaptiveStream: true,
     dynacast: true,
-    audioCaptureDefaults: {
-      deviceId: devices.audioinput,
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
+    audioCaptureDefaults: { ...CAPTURE, deviceId: devices.audioinput },
     videoCaptureDefaults: { deviceId: devices.videoinput },
     audioOutput: { deviceId: devices.audiooutput },
   });
   room
-    .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication) => {
+    .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
+      applyVolume(p, handlers.volumeOf(p.identity));
+    })
+    .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
       if (track.kind === Track.Kind.Audio) {
+        applyVolume(p, handlers.volumeOf(p.identity));
         audioSink().appendChild(track.attach());
         if (handlers.isDeafened()) pub.setEnabled(false);
       }

@@ -30,6 +30,7 @@ pub mod action {
     pub const VOICE_MUTE: &str = "voice_mute";
     pub const VOICE_UNMUTE: &str = "voice_unmute";
     pub const VOICE_DISCONNECT: &str = "voice_disconnect";
+    pub const VOICE_MOVE: &str = "voice_move";
 }
 
 /// Stable action names stored in `operator_audit_log.action`.

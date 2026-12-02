@@ -176,6 +176,16 @@ pub enum ServerEvent {
         channel_id: Snowflake,
         user_id: Snowflake,
     },
+    /// A moderator moved me to another voice channel. Sent only to the
+    /// moved user, with a token for the new room; the client leaves
+    /// `from_channel_id` and connects with `voice`. Joining the new room
+    /// ends the old connection on the server either way.
+    VoiceMove {
+        guild_id: Snowflake,
+        from_channel_id: Snowflake,
+        channel_id: Snowflake,
+        voice: crate::voice::VoiceJoinResponse,
+    },
 
     /// The user's DM policy or block list changed (home server only).
     PrivacyUpdate(crate::moderation::PrivacySettings),
