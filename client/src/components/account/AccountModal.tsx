@@ -14,6 +14,7 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
+import { formatSize, useUploadLimits } from "../../store/files";
 import { Avatar, Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { ReportList } from "../moderation/ReportList";
@@ -188,6 +189,26 @@ function AvatarEditor() {
   );
 }
 
+/** How much of the home server's file storage the user's files use. */
+function StorageUsage() {
+  const { t } = useTranslation();
+  const api = useHomeApi();
+  const limits = useUploadLimits(api);
+  if (!limits) return null;
+  const used = limits.used_bytes ?? 0;
+  const quota = limits.quota_bytes ?? null;
+  return (
+    <div className="storage-usage">
+      <p className="muted small">
+        {quota === null
+          ? t("account.storageUsed", { used: formatSize(used) })
+          : t("account.storageOf", { used: formatSize(used), quota: formatSize(quota) })}
+      </p>
+      {quota !== null && <progress value={Math.min(used, quota)} max={quota} aria-label={t("account.storage")} />}
+    </div>
+  );
+}
+
 function Profile() {
   const { t } = useTranslation();
   const api = useHomeApi();
@@ -212,6 +233,7 @@ function Profile() {
   return (
     <form className="stack" onSubmit={onSubmit}>
       <AvatarEditor />
+      <StorageUsage />
       <p className="muted small">{me?.handle}</p>
       <label>
         {t("account.displayName")}

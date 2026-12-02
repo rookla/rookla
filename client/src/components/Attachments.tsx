@@ -1,15 +1,27 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ApiClient } from "../api/client";
 import type { Attachment, Message } from "../api/types";
 import type { FileRef } from "../e2ee/payload";
-import { formatSize, INLINE_IMAGES, saveAttachment, useAttachmentUrl } from "../store/files";
+import { fitInto } from "../media";
+import {
+  formatSize,
+  hasThumbnail,
+  INLINE_IMAGES,
+  mediaKind,
+  saveAttachment,
+  useAttachmentUrl,
+  useThumbnailUrl,
+} from "../store/files";
 import { errorText, Modal } from "./common";
 import { alertDialog } from "./dialogs";
 
-/** Images up to this size are loaded automatically. */
+/** Images without a preview are loaded automatically up to this size. */
 const AUTOLOAD_MAX = 10 * 1024 * 1024;
+/** Inline images fit into this box (CSS pixels). */
+const SHOW_WIDTH = 400;
+const SHOW_HEIGHT = 320;
 
 interface Item {
   attachment: Attachment;
@@ -18,6 +30,8 @@ interface Item {
   name: string;
   type: string;
   size: number;
+  width?: number;
+  height?: number;
 }
 
 function useExpiry(attachment: Attachment): string | null {
@@ -30,20 +44,40 @@ function useExpiry(attachment: Attachment): string | null {
 function ImageAttachment({ api, item }: { api: ApiClient; item: Item }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const url = useAttachmentUrl(api, item.attachment, item.ref, item.size <= AUTOLOAD_MAX);
+  const thumb = hasThumbnail(item.attachment, item.ref);
+  const preview = useThumbnailUrl(api, item.attachment, item.ref, thumb);
+  // The full image: when opened, or inline if there is no preview (and it is small).
+  const full = useAttachmentUrl(api, item.attachment, item.ref, open || (!thumb && item.size <= AUTOLOAD_MAX));
+  const inline = thumb ? preview : full;
   const expiry = useExpiry(item.attachment);
-  if (url === "error" || item.size > AUTOLOAD_MAX) return <FileAttachment api={api} item={item} />;
+  if (inline === "error" || (!thumb && item.size > AUTOLOAD_MAX)) return <FileAttachment api={api} item={item} />;
+  const box = item.width && item.height ? fitInto(item.width, item.height, SHOW_WIDTH, SHOW_HEIGHT) : null;
+  const sized = box ? { width: box.w, height: box.h } : undefined;
   return (
     <figure className="attachment-image">
       <button type="button" className="attachment-image-button" onClick={() => setOpen(true)} title={item.name} aria-label={t("files.view", { name: item.name })}>
-        {url ? <img src={url} alt={item.name} loading="lazy" /> : <span className="attachment-image-placeholder">{t("common.loading")}</span>}
+        {inline ? (
+          <img src={inline} alt={item.name} loading="lazy" {...sized} />
+        ) : (
+          <span className="attachment-image-placeholder" style={sized}>
+            {t("common.loading")}
+          </span>
+        )}
       </button>
       {expiry && <figcaption className="muted small">{expiry}</figcaption>}
-      {open && url && (
+      {open && (
         <Modal title={item.name} onClose={() => setOpen(false)} wide>
           <div className="stack">
-            <img className="attachment-full" src={url} alt={item.name} />
+            {full === "error" ? (
+              <p className="error small">{t("files.loadFailed")}</p>
+            ) : (
+              <img className="attachment-full" src={full ?? inline ?? undefined} alt={item.name} />
+            )}
             <div className="actions">
+              <span className="muted small">
+                {item.width && item.height ? `${item.width} × ${item.height} · ` : ""}
+                {formatSize(item.size)}
+              </span>
               <button type="button" onClick={() => void download(api, item, t)}>
                 {t("files.download")}
               </button>
@@ -63,36 +97,72 @@ async function download(api: ApiClient, item: Item, t: (key: string) => string) 
   }
 }
 
-function FileAttachment({ api, item }: { api: ApiClient; item: Item }) {
+function FileCard({ api, item, icon, children }: { api: ApiClient; item: Item; icon: string; children?: ReactNode }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const expiry = useExpiry(item.attachment);
   return (
     <div className="attachment-file">
-      <span className="attachment-icon" aria-hidden="true">
-        📄
-      </span>
-      <div className="attachment-meta">
-        <div className="attachment-name" title={item.name}>
-          {item.name}
+      <div className="attachment-file-row">
+        <span className="attachment-icon" aria-hidden="true">
+          {icon}
+        </span>
+        <div className="attachment-meta">
+          <div className="attachment-name" title={item.name}>
+            {item.name}
+          </div>
+          <div className="muted small">
+            {formatSize(item.size)}
+            {expiry && ` · ${expiry}`}
+          </div>
         </div>
-        <div className="muted small">
-          {formatSize(item.size)}
-          {expiry && ` · ${expiry}`}
-        </div>
+        <button
+          type="button"
+          className="secondary small"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void download(api, item, t).finally(() => setBusy(false));
+          }}
+        >
+          {t("files.download")}
+        </button>
       </div>
-      <button
-        type="button"
-        className="secondary small"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          void download(api, item, t).finally(() => setBusy(false));
-        }}
-      >
-        {t("files.download")}
-      </button>
+      {children}
     </div>
+  );
+}
+
+function FileAttachment({ api, item }: { api: ApiClient; item: Item }) {
+  return <FileCard api={api} item={item} icon="📄" />;
+}
+
+/** Video and audio: loaded and played only when asked to. */
+function MediaAttachment({ api, item, kind }: { api: ApiClient; item: Item; kind: "video" | "audio" }) {
+  const { t } = useTranslation();
+  const [play, setPlay] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const url = useAttachmentUrl(api, item.attachment, item.ref, play);
+  let body: ReactNode;
+  if (!play) {
+    body = (
+      <button type="button" className="secondary small media-play" onClick={() => setPlay(true)}>
+        ▶ {t(kind === "video" ? "files.playVideo" : "files.playAudio")}
+      </button>
+    );
+  } else if (url === "error" || failed) {
+    body = <p className="error small">{t(failed ? "files.cannotPlay" : "files.loadFailed")}</p>;
+  } else if (!url) {
+    body = <p className="muted small">{t("common.loading")}</p>;
+  } else if (kind === "video") {
+    body = <video className="attachment-video" src={url} controls autoPlay onError={() => setFailed(true)} />;
+  } else {
+    body = <audio className="attachment-audio" src={url} controls autoPlay onError={() => setFailed(true)} />;
+  }
+  return (
+    <FileCard api={api} item={item} icon={kind === "video" ? "🎬" : "🎵"}>
+      {body}
+    </FileCard>
   );
 }
 
@@ -104,28 +174,42 @@ export function MessageAttachments({ api, message, files }: { api: ApiClient; me
   const items: Item[] = message.encrypted
     ? (files ?? []).flatMap((ref) => {
         const attachment = attachments.find((a) => a.id === ref.id);
-        return attachment ? [{ attachment, ref, name: ref.name, type: ref.type, size: ref.size }] : [];
+        return attachment
+          ? [{ attachment, ref, name: ref.name, type: ref.type, size: ref.size, width: ref.w, height: ref.h }]
+          : [];
       })
-    : attachments.map((a) => ({ attachment: a, name: a.filename, type: a.content_type, size: a.size }));
+    : attachments.map((a) => ({
+        attachment: a,
+        name: a.filename,
+        type: a.content_type,
+        size: a.size,
+        width: a.width,
+        height: a.height,
+      }));
   return (
     <div className="attachments">
-      {items.map((item) =>
-        item.attachment.expired ? (
+      {items.map((item) => {
+        const media = mediaKind(item.type);
+        return item.attachment.expired ? (
           <div key={item.attachment.id} className="attachment-file expired">
-            <span className="attachment-icon" aria-hidden="true">
-              ⌛
-            </span>
-            <div className="attachment-meta">
-              <div className="attachment-name">{item.name}</div>
-              <div className="muted small">{t("files.expired")}</div>
+            <div className="attachment-file-row">
+              <span className="attachment-icon" aria-hidden="true">
+                ⌛
+              </span>
+              <div className="attachment-meta">
+                <div className="attachment-name">{item.name}</div>
+                <div className="muted small">{t("files.expired")}</div>
+              </div>
             </div>
           </div>
         ) : INLINE_IMAGES.includes(item.type) ? (
           <ImageAttachment key={item.attachment.id} api={api} item={item} />
+        ) : media ? (
+          <MediaAttachment key={item.attachment.id} api={api} item={item} kind={media} />
         ) : (
           <FileAttachment key={item.attachment.id} api={api} item={item} />
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }

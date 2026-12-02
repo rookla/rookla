@@ -103,6 +103,71 @@ export function unreadView(
   return { unread: !prefs.muted, mentions: prefs.level === "nothing" ? 0 : read!.mentions };
 }
 
+/**
+ * Replaces every copy of a user's profile that came from `server`
+ * (members, message authors, DM recipients, voice states, me).
+ */
+function withUser(s: ChatState, server: string, user: User): Partial<ChatState> {
+  const same = (u: User) => u.id === user.id;
+  const patch = <T extends { user: User }>(x: T): T => (same(x.user) ? { ...x, user: { ...x.user, ...user } } : x);
+  const out: Partial<ChatState> = {};
+
+  const members = { ...s.members };
+  let changed = false;
+  for (const [key, list] of Object.entries(s.members)) {
+    if (serverOf(key) === server && list.some((m) => same(m.user))) {
+      members[key] = list.map(patch);
+      changed = true;
+    }
+  }
+  if (changed) out.members = members;
+
+  const messages = { ...s.messages };
+  changed = false;
+  for (const [key, history] of Object.entries(s.messages)) {
+    if (serverOf(key) === server && history.items.some((m) => same(m.author))) {
+      messages[key] = {
+        ...history,
+        items: history.items.map((m) => (same(m.author) ? { ...m, author: { ...m.author, ...user } } : m)),
+      };
+      changed = true;
+    }
+  }
+  if (changed) out.messages = messages;
+
+  const dms = { ...s.dms };
+  changed = false;
+  for (const [key, dm] of Object.entries(s.dms)) {
+    if (dm.server === server && dm.recipients?.some(same)) {
+      dms[key] = { ...dm, recipients: dm.recipients.map((r) => (same(r) ? { ...r, ...user } : r)) };
+      changed = true;
+    }
+  }
+  if (changed) out.dms = dms;
+
+  const guilds = { ...s.guilds };
+  changed = false;
+  for (const [key, g] of Object.entries(s.guilds)) {
+    if (g.server === server && g.voice_states?.some((v) => same(v.user))) {
+      guilds[key] = { ...g, voice_states: g.voice_states.map(patch) };
+      changed = true;
+    }
+  }
+  if (changed) out.guilds = guilds;
+
+  // DMs hosted elsewhere are listed by handle.
+  if (s.remoteDms.some((d) => d.with === user.handle && d.with_display_name !== user.display_name)) {
+    out.remoteDms = s.remoteDms.map((d) => (d.with === user.handle ? { ...d, with_display_name: user.display_name } : d));
+  }
+
+  const mine = s.meByServer[server];
+  if (mine && same(mine)) {
+    out.meByServer = { ...s.meByServer, [server]: user };
+    if (server === s.homeServer) out.me = user;
+  }
+  return out;
+}
+
 /** `"@me"` selects the direct-message view. Both fields hold keys. */
 export type Selection = { guildId: Key | "@me"; channelId: Key | null };
 
@@ -529,6 +594,9 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "PRIVACY_UPDATE":
           if (server === s.homeServer) set({ privacy: event.d });
+          return;
+        case "USER_UPDATE":
+          set(withUser(s, server, event.d));
           return;
         case "HEARTBEAT_ACK":
           return;

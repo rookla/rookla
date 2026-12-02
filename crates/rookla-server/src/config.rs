@@ -52,6 +52,12 @@ pub struct UploadConfig {
     /// Attachments are deleted after this long at the latest
     /// (`ROOKLA_ATTACHMENT_MAX_AGE`, e.g. `1d`; default: kept until deleted).
     pub max_age: Option<std::time::Duration>,
+    /// Storage one user's attachments may use (`ROOKLA_UPLOAD_QUOTA_MB`,
+    /// default 1024; `off` = unlimited).
+    pub user_quota: Option<u64>,
+    /// Storage all attachments together may use (`ROOKLA_STORAGE_QUOTA_GB`,
+    /// default unlimited).
+    pub total_quota: Option<u64>,
 }
 
 impl Default for UploadConfig {
@@ -60,6 +66,8 @@ impl Default for UploadConfig {
             max_bytes: 25 * 1024 * 1024,
             avatar_max_bytes: 2 * 1024 * 1024,
             max_age: None,
+            user_quota: Some(1024 * 1024 * 1024),
+            total_quota: None,
         }
     }
 }
@@ -83,6 +91,16 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration> {
     Ok(std::time::Duration::from_secs(secs))
 }
 
+/// `off` (or empty/0) = no quota, else a number of `unit`s.
+fn parse_quota(v: &str, unit: u64) -> Result<Option<u64>> {
+    let v = v.trim();
+    if v.is_empty() || v == "off" {
+        return Ok(None);
+    }
+    let n: u64 = v.parse().context("expected a number")?;
+    Ok((n > 0).then(|| n.saturating_mul(unit)))
+}
+
 fn uploads_from_env() -> Result<UploadConfig> {
     let mut config = UploadConfig::default();
     if let Ok(v) = std::env::var("ROOKLA_UPLOAD_MAX_MB") {
@@ -98,6 +116,14 @@ fn uploads_from_env() -> Result<UploadConfig> {
         if !v.trim().is_empty() && v.trim() != "off" {
             config.max_age = Some(parse_duration(&v).context("invalid ROOKLA_ATTACHMENT_MAX_AGE")?);
         }
+    }
+    if let Ok(v) = std::env::var("ROOKLA_UPLOAD_QUOTA_MB") {
+        config.user_quota = parse_quota(&v, 1024 * 1024)
+            .context("ROOKLA_UPLOAD_QUOTA_MB must be a number of MB or off")?;
+    }
+    if let Ok(v) = std::env::var("ROOKLA_STORAGE_QUOTA_GB") {
+        config.total_quota = parse_quota(&v, 1024 * 1024 * 1024)
+            .context("ROOKLA_STORAGE_QUOTA_GB must be a number of GB or off")?;
     }
     Ok(config)
 }
@@ -129,6 +155,8 @@ impl Config {
     /// | `ROOKLA_S3_BUCKET`, `ROOKLA_S3_REGION`, `ROOKLA_S3_ENDPOINT`, `ROOKLA_S3_ACCESS_KEY_ID`, `ROOKLA_S3_SECRET_ACCESS_KEY`, `ROOKLA_S3_PATH_STYLE` | for `s3` |
     /// | `ROOKLA_UPLOAD_MAX_MB` | `25` |
     /// | `ROOKLA_ATTACHMENT_MAX_AGE` | none (e.g. `1d`) |
+    /// | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` per user (`off`) |
+    /// | `ROOKLA_STORAGE_QUOTA_GB` | none |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     pub fn from_env() -> Result<Self> {
         let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080");

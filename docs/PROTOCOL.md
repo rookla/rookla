@@ -210,15 +210,16 @@ Server mutes are guild-wide and survive reconnects and rejoining.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/attachments/limits` | `{max_bytes, max_age_secs, avatar_max_bytes}` |
+| GET | `/attachments/limits` | `{max_bytes, max_age_secs, avatar_max_bytes, quota_bytes, used_bytes}` |
 | POST | `/channels/{id}/attachments?filename=&expires_in=&encrypted=` | body = the file; SEND_MESSAGES + ATTACH_FILES (bit 16) |
 | GET | `/attachments/{id}` | the file; can read the message (or uploader before sending) |
+| GET | `/attachments/{id}/thumbnail` | JPEG/PNG preview if `thumbnail` is set; same access |
 | PUT / DELETE | `/users/@me/avatar` | body = PNG/JPEG/GIF/WebP, local users |
 | GET | `/avatars/{username}/{hash}` | public, immutable |
 | GET | `/avatar-proxy?handle=&hash=` | any user's avatar via the own home server |
 
 Uploads return an `Attachment {id, filename, size, content_type,
-encrypted, expires_at, expired}`; sending `attachments: [ids]` with a
+encrypted, expires_at, expired, width, height, thumbnail}`; sending `attachments: [ids]` with a
 message (also allowed with empty `content`; encrypted messages send them in
 `encrypted.attachments`) attaches them, at most 10. Unsent uploads are
 deleted after an hour. Images are recognised by their bytes; everything
@@ -228,9 +229,26 @@ sandboxing CSP. `expires_in` (seconds) is capped by the operator's
 expired files are deleted and reported as `expired` (410
 `attachment_expired` on download).
 
+Images get `width`/`height` (after EXIF rotation) and, if they are larger
+than 640×480 or 256 KB and not animated, a server-made thumbnail fitting
+640×480. Decoding is limited (dimensions, memory, two at a time).
+
+Quotas: a user's live attachments on a server may use `quota_bytes`
+(`ROOKLA_UPLOAD_QUOTA_MB`, default 1 GB); uploads beyond it fail with 413
+`quota_exceeded`. If the operator sets a total (`ROOKLA_STORAGE_QUOTA_GB`),
+uploads beyond it fail with 507 `storage_full`. Expired, unsent and deleted
+files no longer count.
+
 In encrypted channels clients encrypt each file with a fresh AES-256-GCM
 key, upload the ciphertext (`encrypted=true`, name `file`) and put
-`files: [{id, name, type, size, key, iv}]` into the MLS payload.
+`files: [{id, name, type, size, key, iv, w?, h?, thumb?}]` into the MLS
+payload. For larger images the client makes its own preview, encrypts it
+with the same key and a fresh IV, uploads it as another attachment and
+references it as `thumb: {id, iv, size}`; both ids are sent with the
+message (up to 20 attachments for encrypted messages).
+
+Clients play `video/*` and `audio/*` files in the page after the user asks
+for it (the file is downloaded first; no streaming).
 
 `User.avatar` is the hash of the current avatar. Home servers announce it
 in federation tokens (`avatar` claim). Clients load avatars only from their
@@ -584,7 +602,9 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
-`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `DEVICES_UPDATE` (no payload: an
+`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `USER_UPDATE` (a `User` whose display
+name or avatar changed; sent to the user, members of shared guilds and DM
+partners), `DEVICES_UPDATE` (no payload: an
 encryption device was added to or removed from the user's account; sent by
 the home server so the user's other devices can check it).
 Channel-scoped events are only delivered for channels the receiver can
@@ -697,6 +717,15 @@ When Bob blocks or unblocks Alice, B tells A with the signed
 `POST /s2s/dm/block {channel_id, user: "@bob:B", blocked}`; A checks that
 `user` belongs to B and is a participant of that DM and sets or clears the
 block (sending then fails with `dm_blocked`).
+
+Profile changes: home servers remember which servers know a local user
+(federation tokens issued for them, DMs in either direction). When the
+user changes their display name or avatar, the home server sends the
+signed `POST /s2s/profile {user, display_name, avatar}` to each of them
+(retried via the outbox; the newest profile wins). The receiver checks
+that `user` belongs to the origin, updates only users it already knows and
+sends `USER_UPDATE` to everyone who sees them. Federated sessions also
+update the stored profile from the federation token.
 
 ### Signed S2S requests
 

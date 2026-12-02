@@ -37,7 +37,8 @@ import { usePreviewsEnabled } from "../store/previews";
 import { uploadAttachment } from "../api/files";
 import { encryptFile } from "../e2ee/files";
 import type { FileRef } from "../e2ee/payload";
-import { formatSize, useUploadLimits } from "../store/files";
+import { inspectImage } from "../media";
+import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
 import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
@@ -281,7 +282,8 @@ export function ChatView() {
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const limits = useUploadLimits(api);
+  const [limitsVersion, setLimitsVersion] = useState(0);
+  const limits = useUploadLimits(api, limitsVersion);
   const channelMuted = useChat((s) => (channel ? channelPrefs(s, channel.key).muted : false));
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -398,6 +400,11 @@ export function ChatView() {
     if (!canAttach) return setSendError(t("files.noPermission"));
     const max = limits?.max_bytes;
     const tooBig = files.find((f) => max !== undefined && f.size > max);
+    const quota = limits?.quota_bytes;
+    const adding = [...pending.map((p) => p.file), ...files].reduce((sum, f) => sum + f.size, 0);
+    if (quota != null && (limits?.used_bytes ?? 0) + adding > quota) {
+      return setSendError(t("files.quotaExceeded", { size: formatSize(quota) }));
+    }
     if (tooBig) {
       return setSendError(t("files.tooLarge", { name: tooBig.name, size: formatSize(max!) }));
     }
@@ -434,7 +441,24 @@ export function ChatView() {
             onProgress: (v) => progress(f.key, v),
           });
           ids.push(uploaded.id);
-          refs.push({ id: uploaded.id, name: f.file.name, type: f.file.type, size: f.file.size, key: enc.key, iv: enc.iv });
+          const ref: FileRef = { id: uploaded.id, name: f.file.name, type: f.file.type, size: f.file.size, key: enc.key, iv: enc.iv };
+          // The server can't make previews of ciphertext: send our own.
+          const image = await inspectImage(f.file);
+          if (image) {
+            ref.w = image.w;
+            ref.h = image.h;
+            if (image.thumb) {
+              const encThumb = await encryptFile(await image.thumb.arrayBuffer(), enc.key);
+              const thumb = await uploadAttachment(api, channel.id, encThumb.ciphertext, {
+                filename: "file",
+                encrypted: true,
+                expiresIn: expiresIn ?? undefined,
+              });
+              ids.push(thumb.id);
+              ref.thumb = { id: thumb.id, iv: encThumb.iv, size: image.thumb.size };
+            }
+          }
+          refs.push(ref);
         } else {
           const uploaded = await uploadAttachment(api, channel.id, f.file, {
             filename: f.file.name,
@@ -456,6 +480,10 @@ export function ChatView() {
       useChat.getState().upsertMessage(sent, channel.server);
       setDraft("");
       setPending([]);
+      if (files.length) {
+        refreshUploadLimits(api.serverName);
+        setLimitsVersion((v) => v + 1);
+      }
     } catch (err) {
       setPending((p) => p.map((f) => ({ ...f, progress: null })));
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);

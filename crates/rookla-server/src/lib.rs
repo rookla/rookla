@@ -17,6 +17,7 @@ pub mod ratelimit;
 pub mod routes;
 pub mod state;
 pub mod storage;
+pub mod thumbnails;
 pub mod voice;
 
 use std::sync::Arc;

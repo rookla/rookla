@@ -117,6 +117,11 @@ export interface Attachment {
   expires_at?: string;
   /** Expired and deleted. */
   expired?: boolean;
+  /** Image size in pixels, if known. */
+  width?: number;
+  height?: number;
+  /** A preview exists at `/attachments/{id}/thumbnail`. */
+  thumbnail?: boolean;
 }
 
 export interface UploadLimits {
@@ -124,6 +129,10 @@ export interface UploadLimits {
   /** Longest availability; null = unlimited. */
   max_age_secs: number | null;
   avatar_max_bytes: number;
+  /** Storage the user may use on this server; null = unlimited. */
+  quota_bytes?: number | null;
+  /** Storage the user's files use now. */
+  used_bytes?: number;
 }
 
 /** Metadata of a web page, fetched by the home server (plain text). */
@@ -282,7 +291,8 @@ export type ServerEvent =
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
-  | { t: "DEVICES_UPDATE" };
+  | { t: "DEVICES_UPDATE" }
+  | { t: "USER_UPDATE"; d: User };
 
 /** The user's read position in one channel. */
 export interface ReadState {

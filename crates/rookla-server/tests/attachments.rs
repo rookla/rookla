@@ -469,3 +469,146 @@ async fn avatars_local_and_federated(db: PgPool) {
     let me: User = res.json().await.unwrap();
     assert!(me.avatar.is_none());
 }
+
+async fn upload_bytes(
+    srv: &TestServer,
+    token: &str,
+    channel: &str,
+    body: Vec<u8>,
+) -> reqwest::Response {
+    srv.http
+        .post(srv.url(&format!(
+            "/api/v0/channels/{channel}/attachments?filename=f.bin"
+        )))
+        .bearer_auth(token)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn user_and_server_quotas(db: PgPool) {
+    let srv = spawn_with(db, |c| {
+        c.uploads.user_quota = Some(40);
+        c.uploads.total_quota = Some(60);
+    })
+    .await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 25]).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let limits: Value = srv
+        .ok(
+            Method::GET,
+            "/attachments/limits",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(limits["quota_bytes"], 40);
+    assert_eq!(limits["used_bytes"], 25);
+
+    // Alice's own quota.
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 25]).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let err: Value = res.json().await.unwrap();
+    assert_eq!(err["code"], "quota_exceeded");
+
+    // The server's total.
+    let res = upload_bytes(&srv, &bob.token, &channel, vec![1; 30]).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = upload_bytes(&srv, &bob.token, &channel, vec![1; 10]).await;
+    assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let err: Value = res.json().await.unwrap();
+    assert_eq!(err["code"], "storage_full");
+
+    // Freed storage counts again (unsent uploads are cleaned up).
+    sqlx::query("UPDATE attachments SET created_at = now() - interval '2 hours'")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    rookla_server::api::attachments::cleanup_once(&srv.state)
+        .await
+        .unwrap();
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 35]).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
+fn big_png() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([x as u8, y as u8, 99]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn image_dimensions_and_thumbnails(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+    let mallory = srv.register("mallory").await;
+
+    let res = upload_bytes(&srv, &alice.token, &channel, big_png()).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let big: Attachment = res.json().await.unwrap();
+    assert_eq!(big.content_type, "image/png");
+    assert_eq!((big.width, big.height), (Some(1600), Some(1200)));
+    assert!(big.thumbnail);
+
+    // Tiny images are shown as they are.
+    let small = upload(&srv, &alice.token, &channel, "dot.png", PNG).await;
+    assert!(!small.thumbnail);
+    // Not every file is an image.
+    let text = upload(&srv, &alice.token, &channel, "a.txt", b"hello").await;
+    assert!(text.width.is_none() && !text.thumbnail);
+
+    let _: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content":"", "attachments":[big.id, small.id]})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let thumb = |token: String, id| {
+        let srv = &srv;
+        async move {
+            srv.http
+                .get(srv.url(&format!("/api/v0/attachments/{id}/thumbnail")))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let res = thumb(bob.token.clone(), big.id).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/jpeg");
+    let bytes = res.bytes().await.unwrap();
+    let img = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((img.width(), img.height()), (640, 480));
+    assert_eq!(
+        thumb(mallory.token.clone(), big.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        thumb(bob.token.clone(), small.id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Expired files lose their thumbnail too.
+    sqlx::query("UPDATE attachments SET expires_at = now() - interval '1 second'")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    rookla_server::api::attachments::cleanup_once(&srv.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        thumb(bob.token.clone(), big.id).await.status(),
+        StatusCode::GONE
+    );
+}

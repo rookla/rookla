@@ -152,6 +152,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/avatar-proxy", get(avatars::proxy))
         .route("/attachments/{attachment_id}", get(attachments::download))
         .route(
+            "/attachments/{attachment_id}/thumbnail",
+            get(attachments::thumbnail),
+        )
+        .route(
             "/channels/{channel_id}/messages/{message_id}",
             patch(messages::edit).delete(messages::delete),
         )

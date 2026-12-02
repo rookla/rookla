@@ -57,10 +57,17 @@ pub struct AttachmentRow {
     pub encrypted: bool,
     pub expires_at: Option<OffsetDateTime>,
     pub deleted: bool,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub thumbnail: bool,
 }
 
 const COLUMNS: &str = "id, channel_id, uploader_id, message_id, linked, filename, size, \
-                       content_type, encrypted, expires_at, deleted";
+                       content_type, encrypted, expires_at, deleted, width, height, thumbnail";
+
+pub fn thumbnail_key(id: i64) -> String {
+    format!("thumbnails/{id}")
+}
 
 impl AttachmentRow {
     fn expired(&self) -> bool {
@@ -79,8 +86,54 @@ impl AttachmentRow {
             encrypted: self.encrypted,
             expires_at: self.expires_at,
             expired: self.expired(),
+            width: self.width.and_then(|w| u32::try_from(w).ok()),
+            height: self.height.and_then(|h| u32::try_from(h).ok()),
+            thumbnail: self.thumbnail && !self.expired(),
         }
     }
+}
+
+/// Storage used by a user's live attachments, and by all attachments.
+async fn usage(state: &AppState, user: Snowflake) -> ApiResult<(u64, u64)> {
+    let mine: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
+         WHERE uploader_id = $1 AND NOT deleted",
+    )
+    .bind(db_id(user))
+    .fetch_one(&state.db)
+    .await?;
+    let total: i64 = if state.config.uploads.total_quota.is_some() {
+        sqlx::query_scalar(
+            "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments WHERE NOT deleted",
+        )
+        .fetch_one(&state.db)
+        .await?
+    } else {
+        0
+    };
+    Ok((mine.max(0) as u64, total.max(0) as u64))
+}
+
+/// Fails if `extra` more bytes would exceed a quota.
+fn check_quota(state: &AppState, (mine, total): (u64, u64), extra: u64) -> ApiResult<()> {
+    let c = &state.config.uploads;
+    if c.user_quota.is_some_and(|q| mine.saturating_add(extra) > q) {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "quota_exceeded",
+            "you have used up your storage on this server",
+        ));
+    }
+    if c.total_quota
+        .is_some_and(|q| total.saturating_add(extra) > q)
+    {
+        return Err(ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "storage_full",
+            "this server has no storage left for files",
+        ));
+    }
+    Ok(())
 }
 
 /// Attachments of the given messages, by message id.
@@ -122,7 +175,12 @@ pub async fn check_sendable(
     if ids.is_empty() {
         return Ok(());
     }
-    if ids.len() > limits::ATTACHMENTS_PER_MESSAGE {
+    let max = if encrypted_channel {
+        limits::ATTACHMENTS_PER_ENCRYPTED_MESSAGE
+    } else {
+        limits::ATTACHMENTS_PER_MESSAGE
+    };
+    if ids.len() > max {
         return Err(bad("too_many_attachments", "too many attachments"));
     }
     let mut unique: Vec<i64> = ids.iter().copied().map(db_id).collect();
@@ -224,14 +282,17 @@ pub fn expiry(requested: Option<u64>, max: Option<Duration>) -> Option<OffsetDat
 /// `GET /attachments/limits`
 pub async fn upload_limits(
     State(state): State<Arc<AppState>>,
-    AuthUser(_me): AuthUser,
-) -> Json<UploadLimits> {
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<UploadLimits>> {
     let c = &state.config.uploads;
-    Json(UploadLimits {
+    let (used, _) = usage(&state, me).await?;
+    Ok(Json(UploadLimits {
         max_bytes: c.max_bytes,
         max_age_secs: c.max_age.map(|d| d.as_secs()),
         avatar_max_bytes: c.avatar_max_bytes,
-    })
+        quota_bytes: c.user_quota,
+        used_bytes: used,
+    }))
 }
 
 /// `POST /channels/{id}/attachments?filename=&expires_in=&encrypted=`
@@ -272,16 +333,22 @@ pub async fn upload(
     if declared.is_some_and(|len| len > max) {
         return Err(too_large(max));
     }
+    check_quota(&state, usage(&state, me).await?, declared.unwrap_or(0))?;
     let data: Bytes = axum::body::to_bytes(body, max as usize)
         .await
         .map_err(|_| too_large(max))?;
     if data.is_empty() {
         return Err(bad("empty_file", "the file is empty"));
     }
+    // Again with the real size (and usage after a possibly long upload).
+    check_quota(&state, usage(&state, me).await?, data.len() as u64)?;
 
+    let sniffed = (!query.encrypted)
+        .then(|| crate::previews::sniff_image(&data))
+        .flatten();
     let content_type = if query.encrypted {
         "application/octet-stream".to_owned()
-    } else if let Some(image) = crate::previews::sniff_image(&data) {
+    } else if let Some(image) = sniffed {
         image.to_owned()
     } else {
         clean_content_type(
@@ -290,21 +357,36 @@ pub async fn upload(
                 .and_then(|v| v.to_str().ok()),
         )
     };
+    let info = match sniffed {
+        Some(_) => crate::thumbnails::analyze(data.clone()).await,
+        None => None,
+    };
     let id = db_id(state.ids.next());
     let size = data.len() as i64;
+    let store_failed = |e: crate::storage::StorageError| {
+        tracing::error!(error = %e, "storing attachment failed");
+        ApiError::internal()
+    };
     state
         .storage
         .put(&key(id), data, "application/octet-stream")
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "storing attachment failed");
-            ApiError::internal()
-        })?;
+        .map_err(store_failed)?;
+    let mut has_thumbnail = false;
+    if let Some(thumb) = info.as_ref().and_then(|i| i.thumbnail.clone()) {
+        state
+            .storage
+            .put(&thumbnail_key(id), thumb.into(), "application/octet-stream")
+            .await
+            .map_err(store_failed)?;
+        has_thumbnail = true;
+    }
+    let dimension = |v: u32| i32::try_from(v).ok();
 
     let row: AttachmentRow = sqlx::query_as(&format!(
         "INSERT INTO attachments (id, channel_id, uploader_id, filename, size, content_type,
-                                  encrypted, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {COLUMNS}"
+                                  encrypted, expires_at, width, height, thumbnail)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
     ))
     .bind(id)
     .bind(db_id(channel_id))
@@ -314,6 +396,9 @@ pub async fn upload(
     .bind(&content_type)
     .bind(query.encrypted)
     .bind(expiry(query.expires_in, state.config.uploads.max_age))
+    .bind(info.as_ref().and_then(|i| dimension(i.width)))
+    .bind(info.as_ref().and_then(|i| dimension(i.height)))
+    .bind(has_thumbnail)
     .fetch_one(&state.db)
     .await?;
     Ok((StatusCode::CREATED, Json(row.to_attachment())))
@@ -341,13 +426,9 @@ fn content_disposition(kind: &str, filename: &str) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
-/// `GET /attachments/{id}`: the file, for whoever can read its message
-/// (or, before it is sent, its uploader).
-pub async fn download(
-    State(state): State<Arc<AppState>>,
-    AuthUser(me): AuthUser,
-    Path(id): Path<Snowflake>,
-) -> ApiResult<Response> {
+/// An attachment `me` may download: whoever can read its message (or,
+/// before it is sent, its uploader). Expired files are `410 Gone`.
+async fn readable(state: &AppState, me: Snowflake, id: Snowflake) -> ApiResult<AttachmentRow> {
     let row: AttachmentRow =
         sqlx::query_as(&format!("SELECT {COLUMNS} FROM attachments WHERE id = $1"))
             .bind(db_id(id))
@@ -357,7 +438,7 @@ pub async fn download(
     match (row.message_id, row.linked) {
         (None, false) if sf(row.uploader_id) == me => {}
         (Some(_), _) => {
-            let (_, access) = channel_access(&state, sf(row.channel_id), me)
+            let (_, access) = channel_access(state, sf(row.channel_id), me)
                 .await
                 .map_err(|_| ApiError::not_found("attachment"))?;
             if let ChannelAccess::Guild { .. } = access {
@@ -375,7 +456,11 @@ pub async fn download(
             "this file has expired",
         ));
     }
-    let stream = state.storage.get(&key(row.id)).await.map_err(|e| match e {
+    Ok(row)
+}
+
+fn read_failed(e: crate::storage::StorageError) -> ApiError {
+    match e {
         crate::storage::StorageError::NotFound => ApiError::new(
             StatusCode::GONE,
             "attachment_expired",
@@ -385,28 +470,64 @@ pub async fn download(
             tracing::error!(error = %other, "reading attachment failed");
             ApiError::internal()
         }
-    })?;
+    }
+}
 
+/// `GET /attachments/{id}`
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<Snowflake>,
+) -> ApiResult<Response> {
+    let row = readable(&state, me, id).await?;
+    let stream = state.storage.get(&key(row.id)).await.map_err(read_failed)?;
     let image = !row.encrypted && row.content_type.starts_with("image/");
     let mut response = Body::from_stream(stream).into_response();
+    let content_type = if image {
+        HeaderValue::from_str(&row.content_type)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream"))
+    } else {
+        HeaderValue::from_static("application/octet-stream")
+    };
+    let disposition =
+        content_disposition(if image { "inline" } else { "attachment" }, &row.filename);
     let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        if image {
-            HeaderValue::from_str(&row.content_type)
-                .unwrap_or(HeaderValue::from_static("application/octet-stream"))
-        } else {
-            HeaderValue::from_static("application/octet-stream")
-        },
-    );
     h.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from(row.size.max(0) as u64),
     );
-    h.insert(
-        header::CONTENT_DISPOSITION,
-        content_disposition(if image { "inline" } else { "attachment" }, &row.filename),
+    file_headers(h, content_type, disposition);
+    Ok(response)
+}
+
+/// `GET /attachments/{id}/thumbnail`: a small JPEG/PNG preview of an image.
+pub async fn thumbnail(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<Snowflake>,
+) -> ApiResult<Response> {
+    let row = readable(&state, me, id).await?;
+    if !row.thumbnail {
+        return Err(ApiError::not_found("thumbnail"));
+    }
+    let bytes = state
+        .storage
+        .get_bytes(&thumbnail_key(row.id), 4 * 1024 * 1024)
+        .await
+        .map_err(read_failed)?;
+    let kind = crate::previews::sniff_image(&bytes).ok_or_else(ApiError::internal)?;
+    let mut response = Body::from(bytes).into_response();
+    file_headers(
+        response.headers_mut(),
+        HeaderValue::from_static(kind),
+        content_disposition("inline", &row.filename),
     );
+    Ok(response)
+}
+
+fn file_headers(h: &mut HeaderMap, content_type: HeaderValue, disposition: HeaderValue) {
+    h.insert(header::CONTENT_TYPE, content_type);
+    h.insert(header::CONTENT_DISPOSITION, disposition);
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -419,14 +540,13 @@ pub async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
-    Ok(response)
 }
 
 /// Deletes expired blobs and blobs of unsent or deleted attachments.
 /// Returns how many were removed.
 pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
-    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT id, message_id FROM attachments
+    let rows: Vec<(i64, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT id, message_id, thumbnail FROM attachments
          WHERE NOT deleted
            AND ((expires_at IS NOT NULL AND expires_at <= now())
                 OR (message_id IS NULL
@@ -438,10 +558,15 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
     .fetch_all(&state.db)
     .await?;
     let mut removed = 0;
-    for (id, message_id) in rows {
+    for (id, message_id, thumbnail) in rows {
         if let Err(e) = state.storage.delete(&key(id)).await {
             tracing::warn!(error = %e, attachment = id, "deleting attachment blob failed");
             continue;
+        }
+        if thumbnail {
+            if let Err(e) = state.storage.delete(&thumbnail_key(id)).await {
+                tracing::warn!(error = %e, attachment = id, "deleting thumbnail failed");
+            }
         }
         if message_id.is_some() {
             sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")

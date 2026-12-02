@@ -6,6 +6,7 @@ use axum::extract::State;
 use axum::Json;
 use rookla_proto::api::{Channel, CreateDmRequest, Guild, User};
 use rookla_proto::gateway::ServerEvent;
+use rookla_proto::Snowflake;
 
 use super::{load_channel, load_user, ChannelRow, GuildRow, CHANNEL_COLUMNS, KIND_DM};
 use crate::auth::AuthUser;
@@ -153,6 +154,47 @@ pub async fn create_dm(
     };
     let row = fetch_channel(&state, channel_id).await?;
     Ok(Json(load_channel(&state, row).await?))
+}
+
+/// Tells everyone who sees `user_id` on this server (the user, guild
+/// members, DM partners) about a profile change.
+pub async fn publish_user_update(state: &AppState, user_id: Snowflake) -> ApiResult<()> {
+    let user = load_user(state, user_id).await?;
+    let guilds: Vec<i64> = sqlx::query_scalar("SELECT guild_id FROM members WHERE user_id = $1")
+        .bind(db_id(user_id))
+        .fetch_all(&state.db)
+        .await?;
+    let partners: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT other.user_id FROM dm_participants mine
+         JOIN dm_participants other
+           ON other.channel_id = mine.channel_id AND other.user_id <> mine.user_id
+         WHERE mine.user_id = $1",
+    )
+    .bind(db_id(user_id))
+    .fetch_all(&state.db)
+    .await?;
+    let topics = std::iter::once(Topic::User(user_id))
+        .chain(guilds.into_iter().map(|g| Topic::Guild(sf(g))))
+        .chain(partners.into_iter().map(|u| Topic::User(sf(u))));
+    for topic in topics {
+        state
+            .bus
+            .publish(topic, ServerEvent::UserUpdate(user.clone()));
+    }
+    Ok(())
+}
+
+/// A local user changed their profile: tells everyone here and, in the
+/// background, the other servers that know the user.
+pub async fn profile_changed(state: &Arc<AppState>, user_id: Snowflake) -> ApiResult<()> {
+    publish_user_update(state, user_id).await?;
+    let state = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = crate::federation::forward_profile(&state, user_id).await {
+            tracing::warn!(code = e.code, "forwarding profile update failed");
+        }
+    });
+    Ok(())
 }
 
 pub(crate) async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {

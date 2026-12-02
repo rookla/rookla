@@ -65,6 +65,7 @@ pub async fn update_me(
             .bind(name)
             .execute(&state.db)
             .await?;
+        super::users::profile_changed(&state, me).await?;
     }
     Ok(Json(load_user(&state, me).await?))
 }

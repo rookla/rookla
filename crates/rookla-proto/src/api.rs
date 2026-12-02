@@ -22,6 +22,8 @@ pub mod limits {
     /// Unread counts (DM messages, mentions) are capped at this value.
     pub const UNREAD_COUNT_MAX: u32 = 99;
     pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
+    /// Encrypted messages may carry an encrypted thumbnail per file.
+    pub const ATTACHMENTS_PER_ENCRYPTED_MESSAGE: usize = 2 * ATTACHMENTS_PER_MESSAGE;
     pub const FILENAME_MAX: usize = 200;
 }
 
@@ -199,6 +201,14 @@ pub struct Attachment {
     /// The file has expired and is gone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub expired: bool,
+    /// Size of images in pixels (after EXIF rotation), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// A smaller preview is available at `GET /attachments/{id}/thumbnail`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub thumbnail: bool,
 }
 
 /// Upload limits of a server (`GET /attachments/limits`).
@@ -208,6 +218,12 @@ pub struct UploadLimits {
     /// Longest time an attachment stays available; `None` = no limit.
     pub max_age_secs: Option<u64>,
     pub avatar_max_bytes: u64,
+    /// Storage the caller may use for attachments here; `None` = no limit.
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
+    /// Storage the caller's attachments use now.
+    #[serde(default)]
+    pub used_bytes: u64,
 }
 
 /// Query of `POST /channels/{id}/attachments`; the body is the file.

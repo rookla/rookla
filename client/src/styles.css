@@ -2120,12 +2120,14 @@ kbd {
 .attachment-image img {
   display: block;
   max-width: min(400px, 100%);
+  height: auto;
   max-height: 320px;
   border-radius: 6px;
   object-fit: contain;
 }
 
 .attachment-image-placeholder {
+  max-width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2146,13 +2148,39 @@ kbd {
 
 .attachment-file {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 8px;
   width: min(420px, 100%);
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
+}
+
+.attachment-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.media-play {
+  align-self: flex-start;
+}
+
+.attachment-video {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  border-radius: 6px;
+  background: #000;
+}
+
+.attachment-audio {
+  width: 100%;
+}
+
+.storage-usage progress {
+  width: 100%;
 }
 
 .attachment-file.expired {

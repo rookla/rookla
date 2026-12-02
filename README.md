@@ -82,6 +82,8 @@ Server configuration uses environment variables:
 | `ROOKLA_S3_PATH_STYLE` | `on` | `off` uses virtual-hosted buckets (`bucket.endpoint`) |
 | `ROOKLA_UPLOAD_MAX_MB` | `25` | Largest attachment |
 | `ROOKLA_ATTACHMENT_MAX_AGE` | none | Files are deleted after this long at the latest, e.g. `1d`, `12h`; senders can choose shorter |
+| `ROOKLA_UPLOAD_QUOTA_MB` | `1024` | Storage each user's attachments may use on this server (`off` = unlimited) |
+| `ROOKLA_STORAGE_QUOTA_GB` | none | Storage all attachments together may use |
 | `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |

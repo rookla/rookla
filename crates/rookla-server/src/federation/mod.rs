@@ -22,7 +22,7 @@ use axum::{Json, Router};
 use rookla_proto::api::{limits, TokenResponse};
 use rookla_proto::federation::{
     DmBlockNotification, DmNotification, DmNotificationResponse, Empty, FederationSessionRequest,
-    FederationTokenRequest, FederationTokenResponse, RemoteDm,
+    FederationTokenRequest, FederationTokenResponse, ProfileUpdate, RemoteDm,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::user_id::validate_server_name;
@@ -57,6 +57,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/federation/session", post(open_session))
         .route("/s2s/dm", post(receive_dm_notification))
         .route("/s2s/dm/block", post(receive_dm_block))
+        .route("/s2s/profile", post(receive_profile))
         .route("/users/@me/remote-dms", get(my_remote_dms))
 }
 
@@ -90,6 +91,14 @@ pub async fn upsert_remote_user(
 ) -> ApiResult<Snowflake> {
     let display_name = validate_text(display_name, limits::DISPLAY_NAME_MAX, "display_name")
         .unwrap_or_else(|_| handle.localpart().to_owned());
+    let avatar = avatar.map(|a| a.filter(|h| crate::api::avatars::valid_hash(h)));
+    let before: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT display_name, avatar_hash FROM users WHERE username = $1 AND home_server = $2",
+    )
+    .bind(handle.localpart())
+    .bind(handle.server_name())
+    .fetch_optional(&state.db)
+    .await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO users (id, username, home_server, display_name, avatar_hash)
          VALUES ($1, $2, $3, $4, $5)
@@ -102,12 +111,132 @@ pub async fn upsert_remote_user(
     .bind(db_id(state.ids.next()))
     .bind(handle.localpart())
     .bind(handle.server_name())
-    .bind(display_name)
+    .bind(&display_name)
     .bind(avatar.flatten())
     .bind(avatar.is_some())
     .fetch_one(&state.db)
     .await?;
+    if let Some((old_name, old_avatar)) = before {
+        let avatar_changed = avatar.is_some_and(|a| a != old_avatar.as_deref());
+        if old_name != display_name || avatar_changed {
+            remote_profile_changed(state, handle, sf(id), &display_name).await?;
+        }
+    }
     Ok(sf(id))
+}
+
+/// A remote user's profile changed: tells everyone here who sees them.
+async fn remote_profile_changed(
+    state: &AppState,
+    handle: &UserId,
+    id: Snowflake,
+    display_name: &str,
+) -> ApiResult<()> {
+    // Local users with a DM hosted elsewhere show the name from remote_dms.
+    let dm_users: Vec<i64> = sqlx::query_scalar(
+        "UPDATE remote_dms SET with_display_name = $2 WHERE with_handle = $1 RETURNING user_id",
+    )
+    .bind(handle.to_string())
+    .bind(display_name)
+    .fetch_all(&state.db)
+    .await?;
+    crate::api::users::publish_user_update(state, id).await?;
+    if !dm_users.is_empty() {
+        let user = crate::api::load_user(state, id).await?;
+        for u in dm_users {
+            state
+                .bus
+                .publish(Topic::User(sf(u)), ServerEvent::UserUpdate(user.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Remembers that `server` knows local user `user_id`, so profile changes
+/// get forwarded there.
+pub async fn remember_peer(state: &AppState, user_id: Snowflake, server: &str) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO federation_peers (user_id, server) VALUES ($1, $2)
+         ON CONFLICT (user_id, server) DO UPDATE SET last_seen = now()",
+    )
+    .bind(db_id(user_id))
+    .bind(server)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+/// Sends a local user's current profile to every server that knows them
+/// (queued for retries if one is down).
+pub async fn forward_profile(state: &AppState, user_id: Snowflake) -> ApiResult<()> {
+    let servers: Vec<String> =
+        sqlx::query_scalar("SELECT server FROM federation_peers WHERE user_id = $1")
+            .bind(db_id(user_id))
+            .fetch_all(&state.db)
+            .await?;
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let row = local_user_row(state, user_id).await?;
+    let avatar = row.avatar_hash.clone();
+    let user = state.user_from_row(row);
+    let body = serde_json::to_string(&ProfileUpdate {
+        user: user.handle.clone(),
+        display_name: user.display_name,
+        avatar,
+    })
+    .map_err(anyhow::Error::from)?;
+    let dedupe = format!("profile:{}", user.handle);
+    for server in servers {
+        if state.config.federation.check(&server).is_err() {
+            continue;
+        }
+        if let Err(e) = outbox::deliver(state, &server, "/s2s/profile", &dedupe, body.clone()).await
+        {
+            tracing::warn!(%server, code = e.code, "profile update not delivered");
+        }
+    }
+    Ok(())
+}
+
+/// `POST /s2s/profile` (signed): a user of the origin server changed their
+/// profile. Only updates users this server already knows.
+async fn receive_profile(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Empty>> {
+    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
+    let origin = s2s::verify(&state, &method, uri.path(), &headers, &body).await?;
+    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
+    let update: ProfileUpdate = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("invalid_body", "invalid profile update"))?;
+    if update.user.server_name() != origin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_sender",
+            "user does not belong to the origin server",
+        ));
+    }
+    let known: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")
+            .bind(update.user.localpart())
+            .bind(&origin)
+            .fetch_optional(&state.db)
+            .await?;
+    if known.is_some() {
+        upsert_remote_user(
+            &state,
+            &update.user,
+            &update.display_name,
+            Some(update.avatar.as_deref()),
+        )
+        .await?;
+    }
+    Ok(Json(Empty {}))
 }
 
 async fn local_user_row(state: &AppState, user_id: Snowflake) -> ApiResult<UserRow> {
@@ -146,6 +275,7 @@ async fn issue_token(
         ));
     }
     state.config.federation.check(&audience)?;
+    remember_peer(&state, me, &audience).await?;
     let handle = state.user_from_row(row.clone()).handle;
     let token = tokens::issue(
         &state,
@@ -266,6 +396,7 @@ async fn receive_dm_notification(
     .bind(&with_display_name)
     .execute(&state.db)
     .await?;
+    remember_peer(&state, sf(recipient.id), &origin).await?;
 
     state.bus.publish(
         Topic::User(sf(recipient.id)),
@@ -407,6 +538,7 @@ pub async fn prepare_remote_dm(
         },
     )
     .await?;
+    remember_peer(state, me, server).await?;
     let other = upsert_remote_user(state, recipient, &response.display_name, None).await?;
     Ok((other, Some(db_id(channel_id))))
 }

@@ -29,4 +29,22 @@ describe("encrypted files", () => {
     expect(decodePayload(JSON.stringify({ v: 1, type: "text", body: "", files: "nope" }))).toBeNull();
     expect(decodePayload(JSON.stringify({ v: 1, type: "text", body: "hi" }))).toEqual({ v: 1, type: "text", body: "hi" });
   });
+
+  it("carries image sizes and encrypted thumbnails under the file's key", async () => {
+    const enc = await encryptFile(new Uint8Array([1, 2, 3]).buffer);
+    const thumb = await encryptFile(new Uint8Array([9, 9]).buffer, enc.key);
+    expect(thumb.key).toBe(enc.key);
+    expect(thumb.iv).not.toBe(enc.iv);
+    const plain = await decryptFile(await thumb.ciphertext.arrayBuffer(), enc.key, thumb.iv);
+    expect([...new Uint8Array(plain)]).toEqual([9, 9]);
+
+    const file = { id: "42", name: "a.png", type: "image/png", size: 3, key: enc.key, iv: enc.iv, w: 800, h: 600, thumb: { id: "43", iv: thumb.iv, size: 2 } };
+    const text = encodePayload({ v: 1, type: "text", body: "", files: [file] });
+    expect(decodePayload(text)).toEqual({ v: 1, type: "text", body: "", files: [file] });
+    const bad = (patch: object) => decodePayload(JSON.stringify({ v: 1, type: "text", body: "", files: [{ ...file, ...patch }] }));
+    expect(bad({ w: -1 })).toBeNull();
+    expect(bad({ h: undefined })).toBeNull();
+    expect(bad({ thumb: { id: "x", iv: thumb.iv, size: 2 } })).toBeNull();
+    expect(bad({ thumb: { id: "43", iv: "short", size: 2 } })).toBeNull();
+  });
 });

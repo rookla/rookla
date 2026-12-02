@@ -101,6 +101,7 @@ pub async fn upload(
     if let Some(old) = old.filter(|o| *o != hash) {
         let _ = state.storage.delete(&key(db_id(me), &old)).await;
     }
+    super::users::profile_changed(&state, me).await?;
     Ok(Json(load_user(&state, me).await?))
 }
 
@@ -120,6 +121,7 @@ pub async fn remove(
     if let Some(old) = old {
         let _ = state.storage.delete(&key(db_id(me), &old)).await;
     }
+    super::users::profile_changed(&state, me).await?;
     Ok(Json(load_user(&state, me).await?))
 }
 

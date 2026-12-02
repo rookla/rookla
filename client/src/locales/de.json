@@ -178,7 +178,9 @@
     "invalid_image": "Bitte wähle ein PNG-, JPEG-, GIF- oder WebP-Bild.",
     "empty_file": "Die Datei ist leer.",
     "invalid_attachment": "Eine Datei konnte nicht gesendet werden. Bitte versuche es erneut.",
-    "too_many_attachments": "Zu viele Dateien in einer Nachricht."
+    "too_many_attachments": "Zu viele Dateien in einer Nachricht.",
+    "quota_exceeded": "Dein Speicher auf diesem Server ist voll. Lösche alte Dateien oder warte, bis sie ablaufen.",
+    "storage_full": "Auf diesem Server ist kein Speicher für Dateien mehr frei."
   },
   "settings": {
     "tabs": {
@@ -398,7 +400,10 @@
     "changePassword": "Passwort ändern",
     "avatarChange": "Avatar ändern",
     "avatarRemove": "Entfernen",
-    "avatarHint": "PNG, JPEG, GIF oder WebP, bis 2 MB. Für alle sichtbar, die deine Nachrichten sehen."
+    "avatarHint": "PNG, JPEG, GIF oder WebP, bis 2 MB. Für alle sichtbar, die deine Nachrichten sehen.",
+    "storage": "Speicher für Dateien",
+    "storageUsed": "Deine Dateien belegen {{used}} auf diesem Server.",
+    "storageOf": "Deine Dateien belegen {{used}} von {{quota}} auf diesem Server."
   },
   "admin": {
     "open": "Server-Admin",
@@ -650,6 +655,11 @@
     "tooLarge": "{{name}} ist zu groß (max. {{size}}).",
     "tooMany": "Höchstens {{count}} Dateien pro Nachricht.",
     "noPermission": "Du darfst hier keine Dateien anhängen.",
-    "drop": "Dateien hier ablegen, um sie anzuhängen"
+    "drop": "Dateien hier ablegen, um sie anzuhängen",
+    "loadFailed": "Die Datei konnte nicht geladen werden.",
+    "playVideo": "Video abspielen",
+    "playAudio": "Audio abspielen",
+    "cannotPlay": "Diese Datei kann hier nicht abgespielt werden. Lade sie stattdessen herunter.",
+    "quotaExceeded": "Nicht mehr genug Speicher auf diesem Server (dein Limit: {{size}})."
   }
 }

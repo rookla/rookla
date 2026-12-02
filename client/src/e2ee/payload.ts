@@ -15,6 +15,11 @@ export interface FileRef {
   /** AES-256-GCM key and IV (base64url). */
   key: string;
   iv: string;
+  /** Image size in pixels. */
+  w?: number;
+  h?: number;
+  /** An encrypted preview image (same key, own IV), sent as attachment too. */
+  thumb?: { id: Id; iv: string; size: number };
 }
 
 /** What travels inside an MLS application message. */
@@ -31,6 +36,10 @@ export function encodePayload(payload: Payload): string {
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const FILES_MAX = 10;
+
+function dimension(v: unknown): boolean {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v <= 100_000;
+}
 
 /** Validates file references; null if invalid, [] if absent. */
 function decodeFiles(value: unknown): FileRef[] | null {
@@ -57,7 +66,29 @@ function decodeFiles(value: unknown): FileRef[] | null {
       f.iv.length === 16 &&
       B64URL.test(f.iv);
     if (!ok) return null;
-    out.push({ id: f.id as string, name: f.name as string, type: f.type as string, size: f.size as number, key: f.key as string, iv: f.iv as string });
+    const ref: FileRef = { id: f.id as string, name: f.name as string, type: f.type as string, size: f.size as number, key: f.key as string, iv: f.iv as string };
+    if (f.w !== undefined || f.h !== undefined) {
+      if (!dimension(f.w) || !dimension(f.h)) return null;
+      ref.w = f.w as number;
+      ref.h = f.h as number;
+    }
+    if (f.thumb !== undefined) {
+      const t = f.thumb as Record<string, unknown> | null;
+      const thumbOk =
+        typeof t === "object" &&
+        t !== null &&
+        typeof t.id === "string" &&
+        /^\d{1,20}$/.test(t.id) &&
+        typeof t.iv === "string" &&
+        t.iv.length === 16 &&
+        B64URL.test(t.iv) &&
+        typeof t.size === "number" &&
+        Number.isSafeInteger(t.size) &&
+        t.size >= 0;
+      if (!thumbOk) return null;
+      ref.thumb = { id: t.id as string, iv: t.iv as string, size: t.size as number };
+    }
+    out.push(ref);
   }
   return out;
 }

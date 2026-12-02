@@ -300,3 +300,29 @@ describe("mention kinds and notification settings", () => {
     expect(view("11")).toEqual({ unread: true, mentions: 1 });
   });
 });
+
+describe("profile updates", () => {
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+  });
+
+  it("replaces a user everywhere on that server only", () => {
+    const s = useChat.getState();
+    s.apply(ready([guild()]), HOME);
+    s.apply(ready([guild()]), REMOTE);
+    const member = { user, roles: [], joined_at: "2026-01-01T00:00:00Z" };
+    s.setMembers(keyOf(HOME, "100"), [member]);
+    s.setMembers(keyOf(REMOTE, "100"), [member]);
+    useChat.setState({ messages: { [keyOf(HOME, "10")]: { items: [msg("5")], hasMore: false, loading: false } } });
+
+    const renamed = { ...user, display_name: "Ada", avatar: "0123456789abcdef" };
+    s.apply({ t: "USER_UPDATE", d: renamed }, HOME);
+    const after = useChat.getState();
+    expect(after.members[keyOf(HOME, "100")]?.[0]?.user.display_name).toBe("Ada");
+    expect(after.members[keyOf(REMOTE, "100")]?.[0]?.user.display_name).toBe("A");
+    expect(after.messages[keyOf(HOME, "10")]?.items[0]?.author.avatar).toBe("0123456789abcdef");
+    expect(after.me?.display_name).toBe("Ada");
+    expect(after.meByServer[REMOTE]?.display_name).toBe("A");
+  });
+});

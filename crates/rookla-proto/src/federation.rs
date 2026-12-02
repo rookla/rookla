@@ -107,6 +107,16 @@ pub struct DmBlockNotification {
     pub blocked: bool,
 }
 
+/// `POST /s2s/profile`: a user of the origin server changed their public
+/// profile. Servers that know the user update their copy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileUpdate {
+    pub user: UserId,
+    pub display_name: String,
+    /// Hash of the current avatar, `None` = no avatar.
+    pub avatar: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Empty {}
 

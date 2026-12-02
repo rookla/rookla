@@ -178,7 +178,9 @@
     "invalid_image": "Please choose a PNG, JPEG, GIF or WebP image.",
     "empty_file": "The file is empty.",
     "invalid_attachment": "A file could not be sent. Please try again.",
-    "too_many_attachments": "Too many files in one message."
+    "too_many_attachments": "Too many files in one message.",
+    "quota_exceeded": "You have used up your storage on this server. Delete old files or wait until they expire.",
+    "storage_full": "This server has no storage left for files."
   },
   "settings": {
     "tabs": {
@@ -398,7 +400,10 @@
     "changePassword": "Change password",
     "avatarChange": "Change avatar",
     "avatarRemove": "Remove",
-    "avatarHint": "PNG, JPEG, GIF or WebP, up to 2 MB. Visible to everyone who sees your messages."
+    "avatarHint": "PNG, JPEG, GIF or WebP, up to 2 MB. Visible to everyone who sees your messages.",
+    "storage": "Storage for files",
+    "storageUsed": "Your files use {{used}} on this server.",
+    "storageOf": "Your files use {{used}} of {{quota}} on this server."
   },
   "admin": {
     "open": "Server admin",
@@ -650,6 +655,11 @@
     "tooLarge": "{{name}} is too large (max. {{size}}).",
     "tooMany": "At most {{count}} files per message.",
     "noPermission": "You can't attach files here.",
-    "drop": "Drop files to attach them"
+    "drop": "Drop files to attach them",
+    "loadFailed": "The file could not be loaded.",
+    "playVideo": "Play video",
+    "playAudio": "Play audio",
+    "cannotPlay": "This file can't be played here. Download it instead.",
+    "quotaExceeded": "Not enough storage left on this server (your limit is {{size}})."
   }
 }

@@ -23,8 +23,14 @@ export interface EncryptedFile {
   iv: string;
 }
 
-export async function encryptFile(data: ArrayBuffer): Promise<EncryptedFile> {
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+/**
+ * Encrypts a file with a fresh key, or with `existingKey` (e.g. a thumbnail
+ * under its file's key; every call uses a fresh IV).
+ */
+export async function encryptFile(data: ArrayBuffer, existingKey?: string): Promise<EncryptedFile> {
+  const key = existingKey
+    ? await crypto.subtle.importKey("raw", fromB64Url(existingKey), { name: "AES-GCM" }, true, ["encrypt"])
+    : await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
