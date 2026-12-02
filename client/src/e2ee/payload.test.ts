@@ -27,6 +27,9 @@ describe("payload", () => {
     expect(decodePayload(JSON.stringify({ v: 2, type: "text", body: "x" }))).toBeNull();
     expect(decodePayload(JSON.stringify({ v: 1, type: "edit", target: "abc", body: "x" }))).toBeNull();
     expect(decodePayload(JSON.stringify({ v: 1, type: "text", body: "x".repeat(4001) }))).toBeNull();
+    const fk = "A".repeat(43);
+    expect(decodePayload(JSON.stringify({ v: 1, type: "text", body: "x", fk }))).toEqual({ v: 1, type: "text", body: "x", fk });
+    expect(decodePayload(JSON.stringify({ v: 1, type: "text", body: "x", fk: "short" }))).toBeNull();
   });
 });
 
@@ -59,6 +62,29 @@ describe("resolveMessages", () => {
       ["7", null, false, "pending"],
       ["8", null, false, "mls"],
       ["9", "plain 9", false, undefined],
+    ]);
+  });
+
+  it("checks franking tags", () => {
+    const tagged = (id: string, tag?: string): Message => {
+      const m = msg(id, alice, "application");
+      return { ...m, encrypted: { ...m.encrypted!, ...(tag ? { franking_tag: tag } : {}) } };
+    };
+    const fk = "K".repeat(43);
+    const text = (body: string) => ({ v: 1 as const, type: "text" as const, body, fk });
+    const items = [tagged("1", "T1"), tagged("2", "T2"), tagged("3"), tagged("4", "T4"), tagged("5", "bad")];
+    const d: Record<string, Decrypted> = {
+      "1": { sender: sender(alice), payload: text("ok"), franking: "T1" },
+      "2": { sender: sender(alice), payload: text("lie"), franking: "other" },
+      "3": { sender: sender(alice), payload: { v: 1, type: "text", body: "old" } },
+      "4": { sender: sender(alice), payload: { v: 1, type: "edit", target: "1", body: "edited", fk }, franking: "T4" },
+      "5": { sender: sender(alice), payload: { v: 1, type: "edit", target: "3", body: "forged", fk }, franking: "T5" },
+    };
+    const out = resolveMessages(items, (id) => d[id]);
+    expect(out.map((m) => [m.message.id, m.body, m.problem, m.franking?.message])).toEqual([
+      ["1", "edited", undefined, "4"],
+      ["2", null, "franking_mismatch", undefined],
+      ["3", "old", undefined, undefined],
     ]);
   });
 });

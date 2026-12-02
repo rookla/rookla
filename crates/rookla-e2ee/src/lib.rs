@@ -7,6 +7,7 @@
 pub mod backup;
 pub mod cert;
 pub mod device;
+pub mod franking;
 mod storage;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

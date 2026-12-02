@@ -22,11 +22,16 @@ export interface FileRef {
   thumb?: { id: Id; iv: string; size: number };
 }
 
-/** What travels inside an MLS application message. */
+/**
+ * What travels inside an MLS application message. `fk` is the message's
+ * franking key: the sender also sends `HMAC(fk, body)` to the server in
+ * the clear (`franking_tag`), recipients check it, and a report reveals
+ * body and key so the server can verify what the author sent.
+ */
 export type Payload =
-  | { v: 1; type: "text"; body: string; files?: FileRef[] }
+  | { v: 1; type: "text"; body: string; files?: FileRef[]; fk?: string }
   /** Replaces the body of an earlier message by the same user. */
-  | { v: 1; type: "edit"; target: Id; body: string };
+  | { v: 1; type: "edit"; target: Id; body: string; fk?: string };
 
 const BODY_MAX = 4000;
 
@@ -103,13 +108,15 @@ export function decodePayload(text: string): Payload | null {
   if (typeof value !== "object" || value === null) return null;
   const p = value as Record<string, unknown>;
   if (p.v !== 1 || typeof p.body !== "string" || p.body.length > BODY_MAX) return null;
+  if (p.fk !== undefined && !(typeof p.fk === "string" && p.fk.length === 43 && B64URL.test(p.fk))) return null;
+  const fk = p.fk === undefined ? {} : { fk: p.fk as string };
   if (p.type === "text") {
     const files = decodeFiles(p.files);
     if (files === null) return null;
-    return files.length ? { v: 1, type: "text", body: p.body, files } : { v: 1, type: "text", body: p.body };
+    return files.length ? { v: 1, type: "text", body: p.body, files, ...fk } : { v: 1, type: "text", body: p.body, ...fk };
   }
   if (p.type === "edit" && typeof p.target === "string" && /^\d+$/.test(p.target)) {
-    return { v: 1, type: "edit", target: p.target, body: p.body };
+    return { v: 1, type: "edit", target: p.target, body: p.body, ...fk };
   }
   return null;
 }
@@ -121,6 +128,8 @@ export interface Decrypted {
   payload?: Payload;
   /** Stable error code if the message could not be decrypted. */
   error?: string;
+  /** Franking tag computed from the payload's `fk` and body. */
+  franking?: string;
 }
 
 /** A message ready to render. */
@@ -133,6 +142,8 @@ export interface DisplayMessage {
   edited: boolean;
   /** Why `body` is missing: `pending` (not decrypted yet) or an error code. */
   problem?: string;
+  /** What a report needs to prove `body`: the message it came from and its franking key. */
+  franking?: { message: Id; key: string };
 }
 
 /**
@@ -140,7 +151,8 @@ export interface DisplayMessage {
  * shown as they are. For encrypted ones, commits are hidden, edits are
  * applied to their target (only from the same user) and hidden, and a
  * message whose MLS sender differs from the author the server claims is
- * flagged instead of shown.
+ * flagged instead of shown, as is one whose franking tag doesn't match
+ * its body (the server could not verify a report of it).
  */
 export function resolveMessages(
   items: Message[],
@@ -173,16 +185,23 @@ export function resolveMessages(
       continue;
     }
     const payload = d.payload;
+    const tag = enc.franking_tag;
+    const frankingOk = (tag ?? null) === (d.franking ?? null);
+    const franking = payload.fk && tag ? { message: message.id, key: payload.fk } : undefined;
     if (payload.type === "edit") {
       const at = index.get(payload.target);
       const target = at === undefined ? undefined : out[at];
-      if (target && target.body !== null && target.message.author.handle === d.sender.user) {
-        out[at!] = { ...target, body: payload.body, edited: true };
+      if (frankingOk && target && target.body !== null && target.message.author.handle === d.sender.user) {
+        out[at!] = { ...target, body: payload.body, edited: true, franking };
       }
       continue;
     }
     index.set(message.id, out.length);
-    out.push({ message, body: payload.body, edited: false, files: payload.files });
+    if (!frankingOk) {
+      out.push({ message, body: null, edited: false, problem: "franking_mismatch" });
+      continue;
+    }
+    out.push({ message, body: payload.body, edited: false, files: payload.files, franking });
   }
   return out;
 }

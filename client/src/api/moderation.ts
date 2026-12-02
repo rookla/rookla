@@ -141,12 +141,15 @@ export const reportMessage = (
   escalate: boolean,
   /** Decrypted content of an encrypted message. */
   content?: string,
+  /** Franking key (and the message whose tag covers `content`) to verify it. */
+  franking?: { message: Id; key: string },
 ) =>
   api.request<Report>("POST", `/channels/${channelId}/messages/${messageId}/report`, {
     category,
     reason,
     escalate,
     ...(content !== undefined ? { content } : {}),
+    ...(franking ? { franking_key: franking.key, franking_message: franking.message } : {}),
   });
 export const guildReports = (api: ApiClient, guildId: Id, status: ReportStatus = "open") =>
   api.request<Report[]>("GET", `/guilds/${guildId}/reports${q({ status })}`);

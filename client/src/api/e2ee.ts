@@ -99,9 +99,11 @@ export const sendEncrypted = (
   edit = false,
   /** Encrypted attachments referenced by the message. */
   attachments: Id[] = [],
+  /** Franking tag of the body. */
+  frankingTag?: string,
 ) =>
   api.request<Message>("POST", `/channels/${channelId}/messages`, {
-    encrypted: { data, device_id: deviceId, edit, attachments },
+    encrypted: { data, device_id: deviceId, edit, attachments, franking_tag: frankingTag },
     nonce,
   });
 

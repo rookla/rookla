@@ -243,6 +243,8 @@ function MessageItem({
         ? t("e2ee.beforeJoin")
       : display.problem === "sender_mismatch"
         ? t("e2ee.senderMismatch")
+      : display.problem === "franking_mismatch"
+        ? t("e2ee.frankingMismatch")
         : display.problem
           ? t("e2ee.undecryptable")
           : null;
@@ -298,7 +300,7 @@ function MessageItem({
             </button>
           </div>
         ) : problem ? (
-          <div className={`content muted ${display.problem === "sender_mismatch" ? "error" : ""}`}>
+          <div className={`content muted ${display.problem === "sender_mismatch" || display.problem === "franking_mismatch" ? "error" : ""}`}>
             <span aria-hidden="true">🔒 </span>
             {problem}
           </div>
@@ -336,6 +338,7 @@ function MessageItem({
           message={message}
           content={display.body ?? ""}
           encrypted={encrypted}
+          franking={display.franking}
           onClose={() => setReporting(false)}
         />
       )}

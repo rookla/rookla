@@ -178,6 +178,8 @@
     "not_encrypted": "Dieses Gespräch ist nicht Ende-zu-Ende-verschlüsselt.",
     "stale_epoch": "Das Gespräch hat sich inzwischen geändert. Bitte versuche es noch einmal.",
     "content_required": "Für die Meldung wird der entschlüsselte Nachrichtentext benötigt.",
+    "invalid_franking": "Der gemeldete Text stimmt nicht mit dem überein, was gesendet wurde.",
+    "franking_required": "Die Nachricht konnte nicht gesendet werden: Bitte aktualisiere die App.",
     "too_many_devices": "Du hast zu viele Geräte. Entferne eines unter Konto → Verschlüsselung.",
     "device_exists": "Dieses Gerät ist bereits registriert.",
     "invalid_key_package": "Ungültiger Verschlüsselungsschlüssel.",
@@ -382,7 +384,7 @@
     "dismiss": "Ablehnen",
     "escalateAction": "An Betreiber eskalieren",
     "unverified": "Inhalt ungeprüft",
-    "unverifiedHint": "Die Nachricht war Ende-zu-Ende-verschlüsselt; der Text stammt von der meldenden Person und konnte nicht geprüft werden."
+    "unverifiedHint": "Die Nachricht war Ende-zu-Ende-verschlüsselt; der Text stammt von der meldenden Person und konnte nicht geprüft werden (gesendet, bevor Meldungen prüfbar waren)."
   },
   "audit": {
     "empty": "Noch keine Einträge.",
@@ -628,7 +630,8 @@
     "decrypting": "Wird entschlüsselt …",
     "undecryptable": "Diese Nachricht kann auf diesem Gerät nicht entschlüsselt werden.",
     "senderMismatch": "Der Absender dieser Nachricht konnte nicht bestätigt werden.",
-    "reportHint": "Diese Nachricht ist Ende-zu-Ende-verschlüsselt. Der Text oben wird mit deiner Meldung gesendet, damit die Moderation ihn lesen kann.",
+    "frankingMismatch": "Diese Nachricht wurde so gesendet, dass Meldungen dazu nicht prüfbar wären, und wird deshalb ausgeblendet.",
+    "reportHint": "Diese Nachricht ist Ende-zu-Ende-verschlüsselt. Der Text oben wird mit deiner Meldung gesendet, zusammen mit einem Schlüssel, der belegt, dass er so gesendet wurde. So kann die Moderation ihn lesen und ihm vertrauen.",
     "beforeJoin": "Gesendet, bevor dieses Gerät dem Gespräch beigetreten ist.",
     "thisDeviceLabel": "Dieses Gerät",
     "enableConfirmChannel": "Ab jetzt sind Nachrichten in diesem Kanal Ende-zu-Ende-verschlüsselt. Das lässt sich nicht rückgängig machen. Frühere Nachrichten bleiben unverschlüsselt. Wer später dazukommt, kann nur Nachrichten ab dem eigenen Beitritt lesen, und der Kanal ist auf 200 Geräte begrenzt."

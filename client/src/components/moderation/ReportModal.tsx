@@ -11,6 +11,7 @@ export function ReportModal({
   message,
   content = message.content,
   encrypted = false,
+  franking,
   onClose,
 }: {
   message: Message;
@@ -18,6 +19,8 @@ export function ReportModal({
   content?: string;
   /** The server only has ciphertext: the decrypted text goes along. */
   encrypted?: boolean;
+  /** Lets the server verify the decrypted text (message franking). */
+  franking?: { message: string; key: string };
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -39,6 +42,7 @@ export function ReportModal({
         reason.trim(),
         escalate,
         encrypted ? content : undefined,
+        encrypted ? franking : undefined,
       );
       setDone(true);
     });

@@ -261,6 +261,14 @@ pub struct CreateReportRequest {
     /// the reporter (the server only has ciphertext).
     #[serde(default)]
     pub content: Option<String>,
+    /// Franking key from the decrypted payload: lets the server verify
+    /// `content` against the tag stored with the message.
+    #[serde(default)]
+    pub franking_key: Option<String>,
+    /// The message whose tag covers `content`, if not the reported one
+    /// (the latest edit of it, by the same author in the same channel).
+    #[serde(default)]
+    pub franking_message: Option<Snowflake>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

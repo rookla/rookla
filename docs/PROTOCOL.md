@@ -703,10 +703,34 @@ hosting server fetches them with signed `POST /s2s/keys/query` and
 receiving server, max 10). Remote participants talk to the hosting server
 with their federated session as for plaintext DMs.
 
+### Message franking
+
+Every encrypted application message commits to its body so that reports
+can be verified without the server reading anything else:
+
+- The sender picks a random 32-byte franking key per message and puts it
+  into the encrypted payload as `fk` (base64url).
+- Next to the ciphertext it sends `encrypted.franking_tag` =
+  base64url(HMAC-SHA256(fk, "rookla-franking-v1\0" || body)) (UTF-8
+  body exactly as in the payload). The hosting server requires the tag
+  (400 `franking_required` / `invalid_franking`), stores it with the
+  message, bound to the authenticated author and the channel, and returns
+  it in `Message.encrypted.franking_tag`.
+- Recipients recompute the tag after decrypting. A message whose tag
+  doesn't match (or that has a tag but no `fk`, or the other way round) is
+  not shown, and such an edit is ignored: every visible message carries a
+  valid commitment. Messages from before franking have neither.
+
 ### Reports
 
-Reports of encrypted messages must include the decrypted `content`; the
-report is marked `content_unverified` because the server cannot check it.
+Reports of encrypted messages must include the decrypted `content`. With
+`franking_key` (the payload's `fk`) the server recomputes the tag and
+compares it with the one stored for the message, or for
+`franking_message` when the shown text comes from a later edit (same
+author, same channel, declared as edit). A match stores the content
+exactly as sent and leaves `content_unverified` false; a mismatch is
+rejected with 400 `invalid_franking`. Without a key (messages from before
+franking) the report is marked `content_unverified`.
 
 ## Gateway – *implemented*
 

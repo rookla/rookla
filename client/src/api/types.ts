@@ -210,6 +210,8 @@ export interface EncryptedContent {
   epoch: number;
   /** Declared by the sender as an edit of an earlier message. */
   edit?: boolean;
+  /** Commitment to the body (see `e2ee/payload.ts`, message franking). */
+  franking_tag?: string;
 }
 
 export interface DeviceCertificate {

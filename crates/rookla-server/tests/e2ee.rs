@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use common::{second_database, spawn, Session, TestServer};
+use common::{second_database, spawn, spawn_with, Session, TestServer};
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -141,6 +141,13 @@ async fn submit(
     .await
 }
 
+/// Franking key used by the tests (any 32 bytes, base64url).
+const FRANKING_KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+fn franking_tag(body: &str) -> String {
+    rookla_e2ee::franking::tag(FRANKING_KEY, body).unwrap()
+}
+
 async fn send(
     srv: &TestServer,
     token: &str,
@@ -154,7 +161,11 @@ async fn send(
         Method::POST,
         &format!("/channels/{channel}/messages"),
         token,
-        Some(json!({"encrypted": {"data": out.data, "device_id": client.device.id}})),
+        Some(json!({"encrypted": {
+            "data": out.data,
+            "device_id": client.device.id,
+            "franking_tag": franking_tag(text),
+        }})),
         StatusCode::CREATED,
     )
     .await
@@ -168,7 +179,10 @@ fn decrypt(client: &mut Client, group: &[u8], message: &Message, trust: &Trust) 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn encrypted_dm_lifecycle(db: PgPool) {
     let pool = db.clone();
-    let srv = spawn(db).await;
+    let srv = spawn_with(db, |c| {
+        c.limits.messages = rookla_server::ratelimit::Rule::new(100, 60);
+    })
+    .await;
     let alice = srv.register_open("alice").await;
     let bob = srv.register_open("bob").await;
     let keys = server_keys(&[&srv]).await;
@@ -366,6 +380,25 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "foreign device id");
+    // Every message must commit to its body.
+    let out = alice1.mls.encrypt(&group, b"x").unwrap();
+    for (tag, code) in [
+        (None, "franking_required"),
+        (Some("short"), "invalid_franking"),
+    ] {
+        let (s, body) = srv
+            .call(
+                Method::POST,
+                &messages,
+                Some(&alice.token),
+                Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "franking_tag": tag}})),
+            )
+            .await;
+        assert_eq!(
+            (s, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(code))
+        );
+    }
     // Edits are declared as such and don't make the DM unread.
     let before_edit = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages")
         .fetch_one(&pool)
@@ -377,7 +410,7 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
             Method::POST,
             &messages,
             &alice.token,
-            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "edit": true}})),
+            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "edit": true, "franking_tag": franking_tag("edited")}})),
             StatusCode::CREATED,
         )
         .await;
@@ -421,7 +454,7 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
             Method::POST,
             &messages,
             &alice.token,
-            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "attachments": [file.id]}})),
+            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "attachments": [file.id], "franking_tag": franking_tag("")}})),
             StatusCode::CREATED,
         )
         .await;
@@ -471,6 +504,77 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
         .await;
     assert!(report.content_unverified);
     assert_eq!(report.message_content, "hallo bob");
+
+    // With the franking key the server verifies the reported content,
+    // also when it comes from a later edit by the author.
+    let franked = send(&srv, &alice.token, dm.id, &mut alice1, &group, " franked ").await;
+    let franked_path = format!("{messages}/{}/report", franked.id);
+    for (content, source) in [
+        ("franked", franked.id),
+        (" franked ", sent.id),
+        ("edited", franked.id),
+    ] {
+        let (s, body) = srv
+            .call(
+                Method::POST,
+                &franked_path,
+                Some(&bob.token),
+                Some(json!({
+                    "category": "spam",
+                    "content": content,
+                    "franking_key": FRANKING_KEY,
+                    "franking_message": source,
+                })),
+            )
+            .await;
+        assert_eq!(
+            (s, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_franking")),
+            "{content:?} from {source}"
+        );
+    }
+    let report: Report = srv
+        .ok(
+            Method::POST,
+            &franked_path,
+            &bob.token,
+            Some(json!({"category": "spam", "content": " franked ", "franking_key": FRANKING_KEY})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert!(!report.content_unverified);
+    assert_eq!(report.message_content, " franked ");
+    // A report of an edited message verifies against the edit.
+    let first = send(&srv, &alice.token, dm.id, &mut alice1, &group, "before").await;
+    let out = alice1.mls.encrypt(&group, b"after").unwrap();
+    let edit2: Message = srv
+        .ok(
+            Method::POST,
+            &messages,
+            &alice.token,
+            Some(json!({"encrypted": {"data": out.data, "device_id": alice1.device.id, "edit": true, "franking_tag": franking_tag("after")}})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(
+        edit2.encrypted.as_ref().unwrap().franking_tag.as_deref(),
+        Some(franking_tag("after").as_str())
+    );
+    let report: Report = srv
+        .ok(
+            Method::POST,
+            &format!("{messages}/{}/report", first.id),
+            &bob.token,
+            Some(json!({
+                "category": "spam",
+                "content": "after",
+                "franking_key": FRANKING_KEY,
+                "franking_message": edit2.id,
+            })),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert!(!report.content_unverified);
 
     // Bob's second device joins on its own via external commit.
     let mut bob2 = device(&srv, &bob, "Bob laptop").await;

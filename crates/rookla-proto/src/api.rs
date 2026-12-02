@@ -555,6 +555,10 @@ pub struct EncryptedMessageRequest {
     /// unread). Visible to the server.
     #[serde(default)]
     pub edit: bool,
+    /// Franking tag committing to the message body (base64url, 32 bytes;
+    /// see PROTOCOL "Message franking"). Required.
+    #[serde(default)]
+    pub franking_tag: Option<String>,
     /// Encrypted attachments referenced by the message (their keys are
     /// inside the encrypted content).
     #[serde(default)]

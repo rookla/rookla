@@ -388,6 +388,13 @@ pub fn recovery_key_check(recovery_key: &str) -> Result<String, JsError> {
         .map_err(js)
 }
 
+/// The franking tag of a message body (see `franking`); `undefined` for a
+/// malformed key.
+#[wasm_bindgen(js_name = frankingTag)]
+pub fn franking_tag(key: &str, body: &str) -> Option<String> {
+    crate::franking::tag(key, body)
+}
+
 /// Decrypts a backup entry.
 #[wasm_bindgen(js_name = backupOpen)]
 pub fn backup_open(

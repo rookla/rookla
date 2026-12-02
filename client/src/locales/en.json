@@ -178,6 +178,8 @@
     "not_encrypted": "This conversation is not end-to-end encrypted.",
     "stale_epoch": "The conversation changed meanwhile. Please try again.",
     "content_required": "The decrypted message text is required for the report.",
+    "invalid_franking": "The reported text does not match what the author sent.",
+    "franking_required": "This message could not be sent: please update the app.",
     "too_many_devices": "You have too many devices. Remove one under Account → Encryption.",
     "device_exists": "This device is already registered.",
     "invalid_key_package": "Invalid encryption key.",
@@ -382,7 +384,7 @@
     "dismiss": "Dismiss",
     "escalateAction": "Escalate to operators",
     "unverified": "Unverified content",
-    "unverifiedHint": "The message was end-to-end encrypted; its text was supplied by the reporter and could not be checked."
+    "unverifiedHint": "The message was end-to-end encrypted; its text was supplied by the reporter and could not be checked (sent before reports could be verified)."
   },
   "audit": {
     "empty": "Nothing has been logged yet.",
@@ -628,7 +630,8 @@
     "decrypting": "Decrypting…",
     "undecryptable": "This message can't be decrypted on this device.",
     "senderMismatch": "The sender of this message could not be verified.",
-    "reportHint": "This message is end-to-end encrypted. The text above is sent with your report so moderators can read it.",
+    "frankingMismatch": "This message was sent in a way that would make reports of it unverifiable, so it is hidden.",
+    "reportHint": "This message is end-to-end encrypted. The text above is sent with your report, together with a key that proves the author sent it, so moderators can read and trust it.",
     "beforeJoin": "Sent before this device joined the conversation.",
     "thisDeviceLabel": "This device",
     "enableConfirmChannel": "From now on, messages in this channel are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted. Members who join later can only read messages sent after they joined, and the channel is limited to 200 devices."

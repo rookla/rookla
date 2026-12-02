@@ -157,13 +157,34 @@ pub async fn create(
     .await?
     .ok_or_else(|| ApiError::not_found("message"))?;
     // The server only has ciphertext of encrypted messages: the reporter
-    // supplies the decrypted content, which is marked as unverified.
-    let unverified = mls_kind.is_some();
+    // supplies the decrypted content. With the franking key it is checked
+    // against the tag the author sent; otherwise it is marked unverified.
+    let mut unverified = mls_kind.is_some();
     let content = match (mls_kind, req.content) {
         (None, _) => content,
         (Some(crate::api::e2ee::MLS_APPLICATION), Some(text)) => {
-            let text = text.trim().to_owned();
-            if text.is_empty() || text.chars().count() > rookla_proto::api::limits::MESSAGE_MAX {
+            if let Some(key) = &req.franking_key {
+                verify_franking(
+                    &state,
+                    channel_id,
+                    req.franking_message.unwrap_or(message_id),
+                    message_id,
+                    author,
+                    key,
+                    &text,
+                )
+                .await?;
+                unverified = false;
+            }
+            // Verified text is kept exactly as committed.
+            let text = if unverified {
+                text.trim().to_owned()
+            } else {
+                text
+            };
+            if text.trim().is_empty()
+                || text.chars().count() > rookla_proto::api::limits::MESSAGE_MAX
+            {
                 return Err(ApiError::bad_request(
                     "invalid_content",
                     "reported content must be 1-4000 characters",
@@ -221,6 +242,48 @@ pub async fn create(
     tracing::info!(report_id = %id, %channel_id, escalated, "message reported");
     let row = fetch_report(&state, id).await?;
     Ok((StatusCode::CREATED, Json(to_report(&state, row))))
+}
+
+/// Checks reported content of an encrypted message against the franking
+/// tag of `source`: the reported message itself or a later edit of it by
+/// the same author in the same channel.
+async fn verify_franking(
+    state: &AppState,
+    channel_id: Snowflake,
+    source: Snowflake,
+    reported: Snowflake,
+    author: i64,
+    key: &str,
+    content: &str,
+) -> ApiResult<()> {
+    let invalid = || {
+        ApiError::bad_request(
+            "invalid_franking",
+            "the reported content does not match what the author sent",
+        )
+    };
+    if source != reported && source.0 < reported.0 {
+        return Err(invalid());
+    }
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT franking_tag, mls_edit FROM messages
+         WHERE id = $1 AND channel_id = $2 AND author_id = $3 AND mls_kind = $4",
+    )
+    .bind(db_id(source))
+    .bind(db_id(channel_id))
+    .bind(author)
+    .bind(crate::api::e2ee::MLS_APPLICATION)
+    .fetch_optional(&state.db)
+    .await?;
+    match row {
+        Some((Some(tag), edit))
+            if (source == reported || edit)
+                && rookla_e2ee::franking::verify(key, content, &tag) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
 }
 
 /// `GET /users/@me/reports`: the reporter's own reports and their status.

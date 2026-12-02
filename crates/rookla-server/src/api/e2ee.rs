@@ -1158,12 +1158,23 @@ pub async fn store_application_message(
     state: &AppState,
     channel_id: Snowflake,
     me: Snowflake,
-    data: &str,
-    device_id: Snowflake,
+    message: &rookla_proto::api::EncryptedMessageRequest,
     dm: bool,
-    edit: bool,
 ) -> ApiResult<Snowflake> {
+    let data = message.data.as_str();
+    let device_id = message.device_id;
+    let edit = message.edit;
     check_size(data, limits::MLS_MESSAGE_BYTES_MAX, "data")?;
+    // Every message commits to its body, so reports can be verified.
+    let franking_tag = message.franking_tag.as_deref().ok_or_else(|| {
+        bad(
+            "franking_required",
+            "encrypted messages need a franking tag",
+        )
+    })?;
+    if rookla_e2ee::franking::decode(franking_tag).is_none() {
+        return Err(bad("invalid_franking", "malformed franking tag"));
+    }
     check_sender_device(state, me, device_id).await?;
     let framing = inspect::message(data)
         .filter(|f| f.kind == inspect::Kind::Application && f.private)
@@ -1190,8 +1201,8 @@ pub async fn store_application_message(
     let id = state.ids.next();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, author_id, content, mls_kind, mls_data, mls_epoch,
-                               sender_device, mls_edit)
-         VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8)",
+                               sender_device, mls_edit, franking_tag)
+         VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8, $9)",
     )
     .bind(db_id(id))
     .bind(db_id(channel_id))
@@ -1201,6 +1212,7 @@ pub async fn store_application_message(
     .bind(epoch)
     .bind(db_id(device_id))
     .bind(edit)
+    .bind(franking_tag)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1223,6 +1235,7 @@ pub fn encrypted_content(
         device_id: sf(device?),
         epoch: epoch? as u64,
         edit: false,
+        franking_tag: None,
     })
 }
 

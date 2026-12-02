@@ -254,6 +254,10 @@ pub struct EncryptedContent {
     /// Declared by the sender as an edit of an earlier message.
     #[serde(default, skip_serializing_if = "crate::api::is_false")]
     pub edit: bool,
+    /// Franking tag of application messages; recipients reject a message
+    /// whose decrypted body and franking key don't match it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub franking_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

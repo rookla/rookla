@@ -838,7 +838,9 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
   }
   if (result.kind === "application") {
     const payload = decodePayload(result.plaintext ?? "");
-    const value: Decrypted = payload ? { sender: result.sender, payload } : { error: "invalid_payload" };
+    const value: Decrypted = payload
+      ? { sender: result.sender, payload, ...franked(c.wasm, payload) }
+      : { error: "invalid_payload" };
     setDecrypted(channel.key, channel.server, message.id, value);
     if (payload) {
       backupLater(channel, message.id, value);
@@ -1014,7 +1016,13 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
             c.wasm.backupOpen(c.recoveryKey!, channel.server, channel.id, e.message_id, e.data),
           ) as Decrypted;
           const payload = value.payload ? decodePayload(JSON.stringify(value.payload)) : null;
-          if (payload && value.sender) setDecrypted(channel.key, channel.server, e.message_id, { sender: value.sender, payload });
+          if (payload && value.sender) {
+            setDecrypted(channel.key, channel.server, e.message_id, {
+              sender: value.sender,
+              payload,
+              ...franked(c.wasm, payload),
+            });
+          }
         } catch {
           // Entry from another key or tampered with: ignore.
         }
@@ -1023,6 +1031,17 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
       before = entries[entries.length - 1]?.message_id;
     }
   })().catch((err) => console.warn("[e2ee] backup restore failed", err));
+}
+
+/** The franking tag of a decrypted payload, if it carries a key. */
+function franked(wasm: Wasm, payload: Payload): { franking?: string } {
+  const tag = payload.fk ? wasm.frankingTag(payload.fk, payload.body) : undefined;
+  return tag ? { franking: tag } : {};
+}
+
+function randomB64url(bytes: number): string {
+  const raw = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /** Encrypts and sends a text message or an edit. */
@@ -1035,8 +1054,11 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
     if (!live.has(channel.key)) await prepare(channel);
     const gid = groupIdOf(c.wasm, channel);
     const api = clientFor(channel.server);
+    // A fresh franking key per message (see `e2ee/payload.ts`).
+    const sealed: Payload = { ...payload, fk: randomB64url(32) };
+    const { franking } = franked(c.wasm, sealed);
     for (let attempt = 0; ; attempt++) {
-      const out = JSON.parse(c.device.encrypt(gid, encodePayload(payload))) as { data: string };
+      const out = JSON.parse(c.device.encrypt(gid, encodePayload(sealed))) as { data: string };
       // The ratchet moved: persist before the ciphertext leaves.
       await persist();
       try {
@@ -1048,8 +1070,9 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
           crypto.randomUUID(),
           payload.type === "edit",
           attachments,
+          franking,
         );
-        const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload };
+        const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload: sealed, franking };
         setDecrypted(channel.key, channel.server, message.id, value);
         backupLater(channel, message.id, value);
         return message;
