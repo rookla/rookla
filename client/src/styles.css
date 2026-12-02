@@ -842,16 +842,21 @@ button.full {
   position: relative;
 }
 
-.channel-gear {
+/* Only as wide as the icon: `.channel-list button` makes buttons full
+   width, which let the gear cover the whole row on hover, so clicking a
+   channel opened its settings. */
+.channel-list button.channel-gear {
   position: absolute;
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
   display: none;
+  width: auto;
+  padding: 4px;
 }
 
-.channel-item:hover .channel-gear,
-.channel-gear:focus-visible {
+.channel-item:hover button.channel-gear,
+.channel-list button.channel-gear:focus-visible {
   display: block;
 }
 

@@ -104,6 +104,15 @@ ROOKLA_LIVEKIT_API_SECRET=rookla-dev-only-livekit-secret-change-me \
 cargo run -p rookla-server
 ```
 
+By default LiveKit announces `127.0.0.1` for media, which works in Chrome
+and the desktop app. Firefox ignores loopback ICE candidates, so for
+Firefox announce this machine's LAN address instead: run
+`docker/dev-lan-ip.sh` (or `docker\dev-lan-ip.ps1` on Windows), which
+writes `ROOKLA_DEV_LAN_IP` to `.env`, then `docker compose up -d livekit`.
+The media ports (UDP 50000–50060, TCP 7881) then listen on that address,
+reachable from your network; signalling stays on loopback. Rerun the
+script when the address changes.
+
 Two federated servers plus Postgres, LiveKit and NATS:
 
 ```sh

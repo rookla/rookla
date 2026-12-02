@@ -1,12 +1,14 @@
 # LiveKit SFU for local development. NOT for production: the key below is
-# public, and media is only reachable from this machine (node_ip 127.0.0.1).
+# public. The address announced for media comes from NODE_IP, which
+# docker-compose.yml sets to ROOKLA_DEV_LAN_IP or 127.0.0.1 (don't set
+# rtc.node_ip here: it would take precedence). Firefox ignores loopback
+# candidates, so it needs the LAN address (docker/dev-lan-ip.sh / .ps1).
 port: 7880
 rtc:
   tcp_port: 7881
   port_range_start: 50000
   port_range_end: 50060
   use_external_ip: false
-  node_ip: 127.0.0.1
 keys:
   rookla-dev: rookla-dev-only-livekit-secret-change-me
 logging:
