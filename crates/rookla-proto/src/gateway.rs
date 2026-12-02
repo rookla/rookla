@@ -80,6 +80,9 @@ pub enum ServerEvent {
         /// in each guild's `presences`. Offline users are left out.
         #[serde(default)]
         presences: Vec<Presence>,
+        /// Users in calls of the user's DMs on this server.
+        #[serde(default)]
+        dm_voice_states: Vec<VoiceState>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -157,7 +160,8 @@ pub enum ServerEvent {
     VoiceStateUpdate(VoiceState),
     /// A user left a voice channel.
     VoiceStateRemove {
-        guild_id: Snowflake,
+        /// `None` for calls in DMs.
+        guild_id: Option<Snowflake>,
         channel_id: Snowflake,
         user_id: Snowflake,
     },

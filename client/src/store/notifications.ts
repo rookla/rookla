@@ -136,6 +136,22 @@ function show(server: string, message: Message, body: string): void {
   }
 }
 
+/** Tells about an incoming DM call if the user isn't looking. */
+export function notifyCall(key: Key, caller: string): void {
+  if (!useNotifications.getState().enabled || currentPermission() !== "granted") return;
+  if (doNotDisturb() || looking()) return;
+  try {
+    const n = new Notification(caller, { body: i18n.t("voice.callingYou"), tag: `rookla:call:${key}` });
+    n.onclick = () => {
+      window.focus();
+      useChat.getState().select("@me", key);
+      n.close?.();
+    };
+  } catch {
+    // See `show`.
+  }
+}
+
 /** Common checks: notifications on, not mine, author not blocked. */
 function mayNotify(server: string, message: Message): boolean {
   if (!useNotifications.getState().enabled || currentPermission() !== "granted") return false;

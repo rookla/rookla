@@ -8,7 +8,7 @@ import { OwnDeviceAlert } from "./components/e2ee/OwnDeviceAlert";
 import { GuildRail } from "./components/GuildRail";
 import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
-import { VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
+import { IncomingCalls, VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
 import { useReadTracking } from "./store/notifications";
 import { useSession } from "./store/session";
@@ -55,6 +55,7 @@ function Shell() {
       )}
       {guildId !== "@me" && <MemberList guildId={guildId} />}
       <OwnDeviceAlert />
+      <IncomingCalls />
     </div>
   );
 }

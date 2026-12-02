@@ -205,8 +205,8 @@ identities are the user's id on that server.
 
 | Method | Path | Permission |
 |--------|------|------------|
-| POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT |
-| DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role |
+| POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT (voice channels); DM participant, not blocked (DM calls) |
+| DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role (in DMs only yourself) |
 | PATCH  | `/channels/{id}/voice/@me` `{self_mute?, self_deaf?, self_video?, self_stream?}` → 204; client-reported state, sent as `VOICE_STATE_UPDATE` (fields reset on every new connection; 404 if not connected) | connected to the channel |
 | PATCH  | `/guilds/{id}/members/{user}/voice` `{muted}` | MUTE_MEMBERS + higher role |
 | POST   | `/voice/webhook` | LiveKit webhook signature |
@@ -221,6 +221,14 @@ overwrites, memberships or channels change (kick, ban, CONNECT revoked,
 channel deleted → removed; SPEAK/VIDEO/mute → publish rights updated),
 disconnects suspended users, and reconciles with LiveKit every 5 minutes.
 Server mutes are guild-wide and survive reconnects and rejoining.
+
+**DM calls.** A DM's channel doubles as a call room on the DM's hosting
+server: both participants may talk and share video. Their voice states have
+`guild_id: null` and go to the participants' user topics; `READY` carries
+`dm_voice_states` (calls in the user's DMs on that server). There is no
+separate ring/decline signalling: someone being in a DM call *is* the ring,
+clients show it until the user joins or dismisses it locally. Blocking ends
+a running call and refuses new joins (403 `dm_blocked`).
 
 ### Attachments and avatars – *implemented*
 
@@ -620,7 +628,7 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
    "status"?:"online"}}` within 10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
    remote_dms, privacy?, read_states, notification_settings, presences,
-   heartbeat_interval_ms}}` (`privacy` only for users of this server;
+   dm_voice_states, heartbeat_interval_ms}}` (`privacy` only for users of this server;
    `presences` covers DM partners and the user, each guild carries the
    `presences` of its members; offline users are left out).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the

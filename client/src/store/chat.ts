@@ -13,6 +13,7 @@ import type {
   RemoteDm,
   ServerEvent,
   User,
+  VoiceState,
 } from "../api/types";
 import { mentionsMe } from "../mentions";
 
@@ -181,6 +182,8 @@ interface ChatState {
   guilds: Record<Key, GuildEntry>;
   guildOrder: Key[];
   dms: Record<Key, ChannelEntry>;
+  /** Who is in a DM call, by DM channel key. */
+  dmVoice: Record<Key, VoiceState[]>;
   /** DMs hosted on other servers, as announced by the home server. */
   remoteDms: RemoteDm[];
   members: Record<Key, Member[]>;
@@ -225,6 +228,8 @@ const initial = {
   messages: {},
   selection: { guildId: "@me", channelId: null } as Selection,
   privacy: null as PrivacySettings | null,
+  /** Who is in a DM call, by DM channel key. */
+  dmVoice: {} as Record<Key, VoiceState[]>,
   readStates: {} as Record<Key, ChannelRead>,
   notificationSettings: {} as Record<Key, NotificationSetting>,
 };
@@ -270,6 +275,12 @@ export function guildEntry(guild: GuildDetail | GuildEntry, server: string): Gui
 /** The channel to open with a guild: the first text channel. */
 function firstChannel(guild: GuildEntry | undefined): Key | null {
   return (guild?.channels.find((c) => c.kind !== "voice") ?? guild?.channels[0])?.key ?? null;
+}
+
+function groupBy<T>(items: T[], key: (item: T) => Key): Record<Key, T[]> {
+  const out: Record<Key, T[]> = {};
+  for (const item of items) (out[key(item)] ??= []).push(item);
+  return out;
 }
 
 /** Drops all keys belonging to `server` from a record. */
@@ -397,6 +408,7 @@ export const useChat = create<ChatState>((set, get) => {
           guilds: without(s.guilds, server),
           guildOrder: s.guildOrder.filter((k) => serverOf(k) !== server),
           dms: without(s.dms, server),
+          dmVoice: without(s.dmVoice, server),
           members: without(s.members, server),
           messages: without(s.messages, server),
           readStates: without(s.readStates, server),
@@ -439,6 +451,10 @@ export const useChat = create<ChatState>((set, get) => {
               ...event.d.guilds.map((g) => gk(g.id)),
             ],
             dms,
+            dmVoice: {
+              ...without(s.dmVoice, server),
+              ...groupBy(event.d.dm_voice_states ?? [], (v) => gk(v.channel_id)),
+            },
             readStates: {
               ...without(s.readStates, server),
               ...Object.fromEntries((event.d.read_states ?? []).map((r) => [gk(r.channel_id), readEntry(r)])),
@@ -592,9 +608,16 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "VOICE_STATE_UPDATE":
         case "VOICE_STATE_REMOVE": {
+          const userId = event.t === "VOICE_STATE_UPDATE" ? event.d.user.id : event.d.user_id;
+          if (event.d.guild_id === null) {
+            const key = gk(event.d.channel_id);
+            const states = (s.dmVoice[key] ?? []).filter((v) => v.user.id !== userId);
+            if (event.t === "VOICE_STATE_UPDATE") states.push(event.d);
+            set({ dmVoice: { ...s.dmVoice, [key]: states } });
+            return;
+          }
           const g = s.guilds[gk(event.d.guild_id)];
           if (!g) return;
-          const userId = event.t === "VOICE_STATE_UPDATE" ? event.d.user.id : event.d.user_id;
           const states = (g.voice_states ?? []).filter(
             (v) => !(v.channel_id === event.d.channel_id && v.user.id === userId),
           );

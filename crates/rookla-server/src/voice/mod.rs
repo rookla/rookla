@@ -29,7 +29,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub use self::livekit::VoiceConfig;
 use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
-use crate::api::{channel_access, guild_access, load_user, ChannelAccess, KIND_VOICE};
+use crate::api::{channel_access, guild_access, load_user, ChannelAccess, KIND_DM, KIND_VOICE};
 use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
@@ -91,7 +91,7 @@ const VOICE_SELECT: &str = "SELECT v.channel_id, v.guild_id, v.joined_at,
 #[derive(sqlx::FromRow)]
 struct VoiceRow {
     channel_id: i64,
-    guild_id: i64,
+    guild_id: Option<i64>,
     joined_at: time::OffsetDateTime,
     id: i64,
     username: String,
@@ -108,7 +108,7 @@ struct VoiceRow {
 impl AppState {
     fn voice_state_from_row(&self, row: VoiceRow) -> VoiceState {
         VoiceState {
-            guild_id: sf(row.guild_id),
+            guild_id: row.guild_id.map(sf),
             channel_id: sf(row.channel_id),
             server_muted: row.server_muted,
             self_mute: row.self_mute,
@@ -146,6 +146,46 @@ pub async fn guild_voice_states(
         .collect())
 }
 
+/// Users in calls of the user's DMs.
+pub async fn dm_voice_states(state: &AppState, user_id: Snowflake) -> ApiResult<Vec<VoiceState>> {
+    let rows: Vec<VoiceRow> = sqlx::query_as(&format!(
+        "{VOICE_SELECT} WHERE v.guild_id IS NULL AND v.channel_id IN (
+             SELECT channel_id FROM dm_participants WHERE user_id = $1)
+         ORDER BY v.joined_at"
+    ))
+    .bind(db_id(user_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| state.voice_state_from_row(r))
+        .collect())
+}
+
+/// Sends a voice event to everyone who sees the channel: the guild, or the
+/// participants of a DM.
+async fn publish(
+    state: &AppState,
+    guild_id: Option<Snowflake>,
+    channel_id: Snowflake,
+    event: ServerEvent,
+) {
+    match guild_id {
+        Some(g) => state.bus.publish(Topic::Guild(g), event),
+        None => {
+            let users: Vec<i64> =
+                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
+                    .bind(db_id(channel_id))
+                    .fetch_all(&state.db)
+                    .await
+                    .unwrap_or_default();
+            for u in users {
+                state.bus.publish(Topic::User(sf(u)), event.clone());
+            }
+        }
+    }
+}
+
 async fn load_voice_state(
     state: &AppState,
     channel_id: Snowflake,
@@ -177,21 +217,32 @@ async fn rights_for(
     state: &AppState,
     channel_id: Snowflake,
     user_id: Snowflake,
-) -> ApiResult<Option<(Snowflake, PublishRights)>> {
+) -> ApiResult<Option<(Option<Snowflake>, PublishRights)>> {
     let (row, access) = match channel_access(state, channel_id, user_id).await {
         Ok(v) => v,
         Err(e) if e.status == StatusCode::NOT_FOUND => return Ok(None),
         Err(e) => return Err(e),
     };
     let ChannelAccess::Guild { guild_id, access } = access else {
-        return Ok(None);
+        // DM calls: both participants may talk and show video, unless
+        // one of them blocks the other.
+        if row.kind != KIND_DM || crate::api::privacy::dm_blocked(state, channel_id).await? {
+            return Ok(None);
+        }
+        return Ok(Some((
+            None,
+            PublishRights {
+                microphone: true,
+                video: true,
+            },
+        )));
     };
     if row.kind != KIND_VOICE || !access.permissions.has(Permissions::CONNECT) {
         return Ok(None);
     }
     let muted = is_muted(state, guild_id, user_id).await?;
     Ok(Some((
-        guild_id,
+        Some(guild_id),
         PublishRights {
             microphone: access.permissions.has(Permissions::SPEAK) && !muted,
             video: access.permissions.has(Permissions::VIDEO),
@@ -210,13 +261,19 @@ pub async fn join(
     let voice = state.voice.as_ref().ok_or_else(unavailable)?;
     state.rate_limit(&format!("voice:{me}"), state.config.limits.voice)?;
     let (row, access) = channel_access(&state, channel_id, me).await?;
-    let ChannelAccess::Guild { access, .. } = access else {
-        return Err(not_voice());
-    };
-    if row.kind != KIND_VOICE {
-        return Err(not_voice());
+    match access {
+        ChannelAccess::Guild { access, .. } => {
+            if row.kind != KIND_VOICE {
+                return Err(not_voice());
+            }
+            access.require(Permissions::CONNECT)?;
+        }
+        ChannelAccess::Dm { .. } => {
+            if crate::api::privacy::dm_blocked(&state, channel_id).await? {
+                return Err(crate::api::privacy::dm_blocked_error());
+            }
+        }
     }
-    access.require(Permissions::CONNECT)?;
     let (_, rights) = rights_for(&state, channel_id, me)
         .await?
         .ok_or_else(ApiError::forbidden)?;
@@ -250,13 +307,18 @@ pub async fn disconnect(
     Path((channel_id, user_id)): Path<(Snowflake, Snowflake)>,
 ) -> ApiResult<StatusCode> {
     let (_, access) = channel_access(&state, channel_id, me).await?;
-    let ChannelAccess::Guild { guild_id, access } = access else {
-        return Err(not_voice());
+    let guild_id = match access {
+        ChannelAccess::Guild { guild_id, access } => {
+            if user_id != me {
+                access.require(Permissions::MOVE_MEMBERS)?;
+                check_hierarchy(&state, guild_id, me, user_id).await?;
+            }
+            Some(guild_id)
+        }
+        // In DMs everyone only hangs up themselves.
+        ChannelAccess::Dm { .. } if user_id == me => None,
+        ChannelAccess::Dm { .. } => return Err(ApiError::forbidden()),
     };
-    if user_id != me {
-        access.require(Permissions::MOVE_MEMBERS)?;
-        check_hierarchy(&state, guild_id, me, user_id).await?;
-    }
     if load_voice_state(&state, channel_id, user_id)
         .await?
         .is_none()
@@ -264,7 +326,7 @@ pub async fn disconnect(
         return Err(ApiError::not_found("voice state"));
     }
     remove(&state, guild_id, channel_id, user_id).await;
-    if user_id != me {
+    if let (true, Some(guild_id)) = (user_id != me, guild_id) {
         audit::record(
             &state,
             guild_id,
@@ -291,7 +353,7 @@ pub async fn update_self(
         &format!("voice-self:{me}"),
         crate::ratelimit::Rule::new(20, 10),
     )?;
-    let guild: Option<i64> = sqlx::query_scalar(
+    let guild: Option<Option<i64>> = sqlx::query_scalar(
         "UPDATE voice_states SET self_mute = COALESCE($3, self_mute),
                 self_deaf = COALESCE($4, self_deaf), self_video = COALESCE($5, self_video),
                 self_stream = COALESCE($6, self_stream)
@@ -307,10 +369,13 @@ pub async fn update_self(
     .await?;
     let guild_id = guild.ok_or_else(|| ApiError::not_found("voice state"))?;
     if let Some(vs) = load_voice_state(&state, channel_id, me).await? {
-        state.bus.publish(
-            Topic::Guild(sf(guild_id)),
+        publish(
+            &state,
+            guild_id.map(sf),
+            channel_id,
             ServerEvent::VoiceStateUpdate(vs),
-        );
+        )
+        .await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -450,18 +515,22 @@ async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -
     )
     .bind(db_id(channel_id))
     .bind(db_id(user_id))
-    .bind(db_id(guild_id))
+    .bind(guild_id.map(db_id))
     .bind(&p.sid)
     .execute(&state.db)
     .await?;
     if let Some(vs) = load_voice_state(state, channel_id, user_id).await? {
-        state
-            .bus
-            .publish(Topic::Guild(guild_id), ServerEvent::VoiceStateUpdate(vs));
+        publish(
+            state,
+            guild_id,
+            channel_id,
+            ServerEvent::VoiceStateUpdate(vs),
+        )
+        .await;
     }
 
     // One voice channel per user and server: leave the others.
-    let others: Vec<(i64, i64)> = sqlx::query_as(
+    let others: Vec<(i64, Option<i64>)> = sqlx::query_as(
         "SELECT channel_id, guild_id FROM voice_states WHERE user_id = $1 AND channel_id <> $2",
     )
     .bind(db_id(user_id))
@@ -469,7 +538,7 @@ async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -
     .fetch_all(&state.db)
     .await?;
     for (other, other_guild) in others {
-        remove(state, sf(other_guild), sf(other), user_id).await;
+        remove(state, other_guild.map(sf), sf(other), user_id).await;
     }
     Ok(())
 }
@@ -478,7 +547,7 @@ async fn on_leave(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) 
     let Ok(user_id) = p.identity.parse::<u64>().map(Snowflake) else {
         return Ok(());
     };
-    let guild: Option<i64> = sqlx::query_scalar(
+    let guild: Option<Option<i64>> = sqlx::query_scalar(
         "DELETE FROM voice_states WHERE channel_id = $1 AND user_id = $2 AND participant_sid = $3
          RETURNING guild_id",
     )
@@ -488,42 +557,50 @@ async fn on_leave(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) 
     .fetch_optional(&state.db)
     .await?;
     if let Some(guild_id) = guild {
-        publish_remove(state, sf(guild_id), channel_id, user_id);
+        publish_remove(state, guild_id.map(sf), channel_id, user_id).await;
     }
     Ok(())
 }
 
 async fn on_room_finished(state: &AppState, channel_id: Snowflake) -> ApiResult<()> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
+    let rows: Vec<(Option<i64>, i64)> = sqlx::query_as(
         "DELETE FROM voice_states WHERE channel_id = $1 RETURNING guild_id, user_id",
     )
     .bind(db_id(channel_id))
     .fetch_all(&state.db)
     .await?;
     for (guild_id, user_id) in rows {
-        publish_remove(state, sf(guild_id), channel_id, sf(user_id));
+        publish_remove(state, guild_id.map(sf), channel_id, sf(user_id)).await;
     }
     Ok(())
 }
 
-fn publish_remove(
+async fn publish_remove(
     state: &AppState,
-    guild_id: Snowflake,
+    guild_id: Option<Snowflake>,
     channel_id: Snowflake,
     user_id: Snowflake,
 ) {
-    state.bus.publish(
-        Topic::Guild(guild_id),
+    publish(
+        state,
+        guild_id,
+        channel_id,
         ServerEvent::VoiceStateRemove {
             guild_id,
             channel_id,
             user_id,
         },
-    );
+    )
+    .await;
 }
 
 /// Removes a participant from LiveKit and forgets their voice state.
-async fn remove(state: &AppState, guild_id: Snowflake, channel_id: Snowflake, user_id: Snowflake) {
+async fn remove(
+    state: &AppState,
+    guild_id: Option<Snowflake>,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) {
     if let Some(voice) = &state.voice {
         if let Err(err) = voice
             .rooms
@@ -539,7 +616,9 @@ async fn remove(state: &AppState, guild_id: Snowflake, channel_id: Snowflake, us
         .execute(&state.db)
         .await;
     match deleted {
-        Ok(r) if r.rows_affected() > 0 => publish_remove(state, guild_id, channel_id, user_id),
+        Ok(r) if r.rows_affected() > 0 => {
+            publish_remove(state, guild_id, channel_id, user_id).await
+        }
         Ok(_) => {}
         Err(err) => tracing::error!(error = %err, "failed to delete voice state"),
     }
@@ -547,7 +626,7 @@ async fn remove(state: &AppState, guild_id: Snowflake, channel_id: Snowflake, us
 
 /// Disconnects a user from every voice channel on this server (suspension).
 pub async fn disconnect_everywhere(state: &AppState, user_id: Snowflake) {
-    let rows: Vec<(i64, i64)> =
+    let rows: Vec<(i64, Option<i64>)> =
         match sqlx::query_as("SELECT channel_id, guild_id FROM voice_states WHERE user_id = $1")
             .bind(db_id(user_id))
             .fetch_all(&state.db)
@@ -560,7 +639,21 @@ pub async fn disconnect_everywhere(state: &AppState, user_id: Snowflake) {
             }
         };
     for (channel_id, guild_id) in rows {
-        remove(state, sf(guild_id), sf(channel_id), user_id).await;
+        remove(state, guild_id.map(sf), sf(channel_id), user_id).await;
+    }
+}
+
+/// Ends a DM call, e.g. after one participant blocked the other.
+pub async fn end_dm_call(state: &AppState, channel_id: Snowflake) {
+    let users: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM voice_states WHERE channel_id = $1 AND guild_id IS NULL",
+    )
+    .bind(db_id(channel_id))
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    for user in users {
+        remove(state, None, channel_id, sf(user)).await;
     }
 }
 
@@ -614,11 +707,11 @@ async fn try_enforce(state: &AppState, guild_id: Snowflake, scope: Scope) -> Api
                     tracing::warn!(error = %err, "failed to delete voice room");
                 }
             }
-            remove(state, guild_id, channel_id, user_id).await;
+            remove(state, Some(guild_id), channel_id, user_id).await;
             continue;
         }
         match rights_for(state, channel_id, user_id).await? {
-            None => remove(state, guild_id, channel_id, user_id).await,
+            None => remove(state, Some(guild_id), channel_id, user_id).await,
             Some((_, rights)) => {
                 if let Err(err) = voice
                     .rooms
@@ -703,7 +796,7 @@ pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    let rows: Vec<(i64, i64, i64, time::OffsetDateTime)> =
+    let rows: Vec<(i64, i64, Option<i64>, time::OffsetDateTime)> =
         sqlx::query_as("SELECT channel_id, user_id, guild_id, joined_at FROM voice_states")
             .fetch_all(&state.db)
             .await?;
@@ -719,7 +812,7 @@ pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             .execute(&state.db)
             .await?;
             if deleted.rows_affected() > 0 {
-                publish_remove(state, sf(guild_id), sf(channel_id), sf(user_id));
+                publish_remove(state, guild_id.map(sf), sf(channel_id), sf(user_id)).await;
             }
         }
     }

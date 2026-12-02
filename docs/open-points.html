@@ -221,8 +221,8 @@ const ITEMS = [
     note: "rookla.org is registered at Cloudflare: set up email routing (e.g. contact@rookla.org) and a simple landing page." },
 
   // ---------------------------------------------------------------- Later milestones
-  { area: "Voice", status: "open", priority: "normal", title: "Voice calls in DMs",
-    note: "M4 covers guild voice channels only. DM calls need a room per DM on the hosting server and a ring/accept flow." },
+  { area: "Voice", status: "done", priority: "normal", title: "Voice calls in DMs",
+    note: "Done: the DM channel is the call room on its hosting server; voice states with guild_id null go to the participants, READY has dm_voice_states; header call button, in-DM call view, incoming-call toast + desktop notification; blocking ends the call. Follow-ups: group DM calls, ringtone, explicit decline, hide call button on servers without LiveKit." },
   { area: "Voice", status: "done", priority: "normal", title: "Self mute/deafen and video state visible outside the room",
     note: "Done: clients report mic/sound/camera/screen via PATCH /channels/{id}/voice/@me; voice states carry self_mute/self_deaf/self_video/self_stream and the sidebar shows icons and a LIVE badge. Not browser-tested against a real LiveKit yet." },
   { area: "Voice", status: "done", priority: "normal", title: "Voice states for newly visible channels",

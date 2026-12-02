@@ -2526,3 +2526,51 @@ kbd {
   font-size: 0.65rem;
   font-weight: 700;
 }
+
+.dm-call {
+  display: flex;
+  flex-direction: column;
+  max-height: 55%;
+  min-height: 220px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.dm-call .voice-grid {
+  flex: 1;
+  overflow: auto;
+}
+
+.dm-call-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--active);
+}
+
+.dm-call-banner span {
+  flex: 1;
+}
+
+.incoming-calls {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 50;
+}
+
+.incoming-call {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}

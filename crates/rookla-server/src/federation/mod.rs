@@ -460,6 +460,9 @@ async fn receive_dm_block(
     if updated.rows_affected() == 0 {
         return Err(ApiError::not_found("channel"));
     }
+    if note.blocked {
+        crate::voice::end_dm_call(&state, note.channel_id).await;
+    }
     Ok(Json(Empty {}))
 }
 

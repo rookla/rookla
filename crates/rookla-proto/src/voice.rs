@@ -15,7 +15,8 @@ use crate::Snowflake;
 /// A user connected to a voice channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceState {
-    pub guild_id: Snowflake,
+    /// `None` for calls in DMs.
+    pub guild_id: Option<Snowflake>,
     pub channel_id: Snowflake,
     pub user: User,
     /// Muted by a moderator (guild-wide, persists across reconnects).

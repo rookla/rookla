@@ -10,6 +10,8 @@ const PATHS = {
   camera: "M3 7h12v10H3z M15 10l6-3v10l-6-3",
   cameraOff: "M3 7h12v10H3z M15 10l6-3v10l-6-3 M3 3l18 18",
   screen: "M3 4h18v12H3z M8 20h8 M12 16v4",
+  phone:
+    "M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z",
   hangup: "M3 14c5-5 13-5 18 0l-3 3-3-2v-3a9 9 0 0 0-6 0v3l-3 2z",
   settings:
     "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M12 2v3 M12 19v3 M4.9 4.9l2.1 2.1 M17 17l2.1 2.1 M2 12h3 M19 12h3 M4.9 19.1L7 17 M17 7l2.1-2.1",

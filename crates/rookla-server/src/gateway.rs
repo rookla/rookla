@@ -341,6 +341,9 @@ impl Session {
                     Route::Skip
                 }
             }
+            // DM calls come on the user's own topic.
+            ServerEvent::VoiceStateUpdate(vs) if vs.guild_id.is_none() => Route::Forward,
+            ServerEvent::VoiceStateRemove { guild_id: None, .. } => Route::Forward,
             ServerEvent::VoiceStateUpdate(vs) => {
                 if self.can_view(vs.channel_id) {
                     Route::Forward
@@ -464,6 +467,9 @@ async fn build_ready(
     let notification_settings = crate::api::notification_settings::load(state, user_id, &targets)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
+    let dm_voice_states = crate::voice::dm_voice_states(state, user_id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let presences = crate::presence::dm_presences(state, user_id)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
@@ -487,6 +493,7 @@ async fn build_ready(
             read_states,
             notification_settings,
             presences,
+            dm_voice_states,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

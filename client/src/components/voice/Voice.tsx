@@ -4,12 +4,14 @@ import { useTranslation } from "react-i18next";
 import type { Track } from "livekit-client";
 
 import { hasPermission, Permission, type VoiceState } from "../../api/types";
-import { useChat, type ChannelEntry, type GuildEntry } from "../../store/chat";
+import { serverOf, useChat, type ChannelEntry, type GuildEntry, type Key } from "../../store/chat";
+import { notifyCall } from "../../store/notifications";
 import { useApiFor, useSession } from "../../store/session";
 import { listDevices, loadDevices, useVoice, type VoiceDevices, type VoiceParticipant } from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
 import { useMenu } from "../Menu";
+import { dmTitle } from "../Sidebar";
 import { Icon } from "./icons";
 
 /** Voice states of one channel, in join order. */
@@ -29,6 +31,7 @@ export function useVoiceLifecycle() {
   const channelKey = useVoice((s) => s.channelKey);
   const channelGone = useChat((s) => {
     if (!guildKey || !channelKey) return false;
+    if (guildKey === "@me") return !(channelKey in s.dms);
     const g = s.guilds[guildKey];
     return !g || !g.channels.some((c) => c.key === channelKey);
   });
@@ -70,13 +73,22 @@ function useSelfStateSync() {
   const channelKey = useVoice((s) => s.channelKey);
   const remote = useChat(
     useShallow((s) => {
-      const guild = guildKey ? s.guilds[guildKey] : undefined;
-      const channel = guild?.channels.find((c) => c.key === channelKey);
-      const myId = guild ? s.meByServer[guild.server]?.id : undefined;
-      const vs = guild?.voice_states?.find((v) => v.channel_id === channel?.id && v.user.id === myId);
+      const server = channelKey ? serverOf(channelKey) : undefined;
+      const myId = server ? s.meByServer[server]?.id : undefined;
+      let channelId: string | undefined;
+      let states: VoiceState[] = [];
+      if (guildKey === "@me" && channelKey) {
+        channelId = s.dms[channelKey]?.id;
+        states = s.dmVoice[channelKey] ?? [];
+      } else if (guildKey) {
+        const guild = s.guilds[guildKey];
+        channelId = guild?.channels.find((c) => c.key === channelKey)?.id;
+        states = (guild?.voice_states ?? []).filter((v) => v.channel_id === channelId);
+      }
+      const vs = states.find((v) => v.user.id === myId);
       return {
-        server: guild?.server,
-        channelId: channel?.id,
+        server,
+        channelId,
         known: !!vs,
         self_mute: !!vs?.self_mute,
         self_deaf: !!vs?.self_deaf,
@@ -99,7 +111,6 @@ function useSelfStateSync() {
       local.self_stream === remote.self_stream;
     if (same) return;
     sending.current = true;
-    // The VOICE_STATE_UPDATE echo re-runs this effect if more changed meanwhile.
     void api
       .updateVoiceSelf(remote.channelId, local)
       .catch(() => {})
@@ -281,7 +292,13 @@ export function VoicePanel() {
   const channelKey = useVoice((s) => s.channelKey);
   const guildKey = useVoice((s) => s.guildKey);
   const channelName = useVoice((s) => s.channelName);
-  const guildName = useChat((s) => (guildKey ? s.guilds[guildKey]?.name : undefined));
+  const place = useChat((s) => {
+    if (guildKey === "@me") {
+      const dm = channelKey ? s.dms[channelKey] : undefined;
+      return dm ? t("voice.callWith", { name: dmTitle(dm, s.me) }) : "";
+    }
+    return `${channelName ?? ""} · ${guildKey ? (s.guilds[guildKey]?.name ?? "") : ""}`;
+  });
   const select = useChat((s) => s.select);
   if (status === "idle" || !guildKey || !channelKey) return null;
 
@@ -289,9 +306,7 @@ export function VoicePanel() {
     <section className="voice-panel" aria-label={t("voice.title")}>
       <button type="button" className="voice-panel-info" onClick={() => select(guildKey, channelKey)}>
         <span className={`voice-status status-${status}`}>{t(`voice.status.${status}`)}</span>
-        <span className="muted small">
-          {channelName} · {guildName}
-        </span>
+        <span className="muted small">{place}</span>
       </button>
       <Controls compact />
     </section>
@@ -322,15 +337,17 @@ function Tile({
 }: {
   participant: VoiceParticipant;
   state: VoiceState | undefined;
-  guild: GuildEntry;
+  /** Absent in DM calls, which have no moderation. */
+  guild?: GuildEntry;
   channel: ChannelEntry;
   screen?: boolean;
 }) {
   const { t } = useTranslation();
-  const api = useApiFor(guild.server);
+  const api = useApiFor(channel.server);
   const menu = useMenu();
-  const canMute = hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
-  const canMove = hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.MOVE_MEMBERS);
+  const canMute = !!guild && hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
+  const canMove =
+    !!guild && hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.MOVE_MEMBERS);
   const track = screen ? participant.screen : participant.camera;
   const name = state?.user.display_name ?? participant.name;
 
@@ -372,7 +389,7 @@ function Tile({
                   type="button"
                   role="menuitem"
                   onClick={() =>
-                    void act(() => api.setServerMute(guild.id, participant.identity, !state?.server_muted))
+                    void act(() => api.setServerMute(guild!.id, participant.identity, !state?.server_muted))
                   }
                 >
                   {state?.server_muted ? t("voice.serverUnmute") : t("voice.serverMute")}
@@ -459,6 +476,160 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
         </div>
       )}
     </main>
+  );
+}
+
+// --------------------------------------------------------------- DM calls
+
+/** Starts or joins the call of a DM. */
+export function useJoinCall(channel: ChannelEntry) {
+  const api = useApiFor(channel.server);
+  return () => useVoice.getState().join(channel, "@me", api);
+}
+
+/** Header button of a DM: start or join its call. */
+export function CallButton({ channel }: { channel: ChannelEntry }) {
+  const { t } = useTranslation();
+  const join = useJoinCall(channel);
+  const here = useVoice((s) => s.channelKey === channel.key);
+  const active = useChat((s) => (s.dmVoice[channel.key]?.length ?? 0) > 0);
+  if (here) return null;
+  const label = active ? t("voice.joinCall") : t("voice.startCall");
+  return (
+    <button type="button" className="icon-button header-call" title={label} aria-label={label} onClick={() => void join()}>
+      <Icon name="phone" size={16} />
+    </button>
+  );
+}
+
+/** The call of a DM, above its messages: tiles while I'm in it, otherwise who is. */
+export function DmCall({ channel }: { channel: ChannelEntry }) {
+  const { t } = useTranslation();
+  const voice = useVoice();
+  const present = useChat(useShallow((s) => s.dmVoice[channel.key] ?? []));
+  const join = useJoinCall(channel);
+  const here = voice.channelKey === channel.key;
+  const byId = new Map(present.map((v) => [v.user.id, v]));
+
+  if (here && voice.status !== "connecting") {
+    return (
+      <section className="dm-call" aria-label={t("voice.dmCall")}>
+        <div className="voice-grid">
+          {voice.participants
+            .filter((p) => p.screen)
+            .map((p) => (
+              <Tile key={`${p.identity}:screen`} participant={p} state={byId.get(p.identity)} channel={channel} screen />
+            ))}
+          {voice.participants.map((p) => (
+            <Tile key={p.identity} participant={p} state={byId.get(p.identity)} channel={channel} />
+          ))}
+        </div>
+        <footer className="voice-footer">
+          {voice.participants.length < 2 && <span className="muted">{t("voice.waiting")}</span>}
+          {voice.status === "reconnecting" && <span className="muted">{t("voice.status.reconnecting")}</span>}
+          <Controls />
+        </footer>
+      </section>
+    );
+  }
+  if (present.length === 0 && !here) return null;
+  return (
+    <section className="dm-call-banner" aria-label={t("voice.dmCall")}>
+      <Icon name="phone" size={16} />
+      <span>{t("voice.inCall", { names: present.map((v) => v.user.display_name).join(", ") })}</span>
+      <button type="button" disabled={here} onClick={() => void join()}>
+        {here ? t("voice.status.connecting") : t("voice.joinCall")}
+      </button>
+    </section>
+  );
+}
+
+/**
+ * Calls in my DMs that I'm not in: a toast to join or ignore (ignoring is
+ * local; a later call rings again) and a desktop notification.
+ */
+export function IncomingCalls() {
+  const { t } = useTranslation();
+  // Strings, so the shallow comparison keeps the selection stable.
+  const ringIds = useChat(
+    useShallow((s) => {
+      const out: string[] = [];
+      for (const [key, states] of Object.entries(s.dmVoice)) {
+        const myId = s.meByServer[serverOf(key)]?.id;
+        const first = states[0];
+        if (!first || states.some((v) => v.user.id === myId) || !s.dms[key]) continue;
+        out.push(JSON.stringify([key, first.user.display_name, first.joined_at]));
+      }
+      return out;
+    }),
+  );
+  const rings = ringIds.map((id) => {
+    const [key, caller, since] = JSON.parse(id) as [Key, string, string];
+    return { key, caller, since };
+  });
+  const myCall = useVoice((s) => s.channelKey);
+  // The open DM shows its call in a banner instead.
+  const open = useChat((s) => s.selection.channelId);
+  const [ignored, setIgnored] = useState<Set<string>>(() => new Set());
+  const visible = rings.filter((r) => r.key !== myCall && r.key !== open && !ignored.has(`${r.key}@${r.since}`));
+  const notified = useRef(new Set<string>());
+
+  useEffect(() => {
+    for (const r of visible) {
+      const id = `${r.key}@${r.since}`;
+      if (notified.current.has(id)) continue;
+      notified.current.add(id);
+      notifyCall(r.key, r.caller);
+    }
+  }, [visible]);
+
+  if (visible.length === 0) return null;
+  return (
+    <div className="incoming-calls" role="status">
+      {visible.map((r) => (
+        <IncomingCall
+          key={r.key}
+          channelKey={r.key}
+          caller={r.caller}
+          onIgnore={() => setIgnored((s) => new Set(s).add(`${r.key}@${r.since}`))}
+          label={t("voice.incomingCall", { name: r.caller })}
+        />
+      ))}
+    </div>
+  );
+}
+
+function IncomingCall({
+  channelKey,
+  caller,
+  label,
+  onIgnore,
+}: {
+  channelKey: Key;
+  caller: string;
+  label: string;
+  onIgnore: () => void;
+}) {
+  const { t } = useTranslation();
+  const channel = useChat((s) => s.dms[channelKey]);
+  const api = useApiFor(serverOf(channelKey));
+  return (
+    <div className="incoming-call">
+      <Avatar name={caller} size={32} />
+      <span>{label}</span>
+      <button
+        type="button"
+        onClick={() => {
+          useChat.getState().select("@me", channelKey);
+          if (channel) void useVoice.getState().join(channel, "@me", api);
+        }}
+      >
+        {t("voice.joinCall")}
+      </button>
+      <button type="button" className="secondary" onClick={onIgnore}>
+        {t("voice.ignore")}
+      </button>
+    </div>
   );
 }
 

@@ -546,7 +546,16 @@
     "sharingScreen": "Teilt den Bildschirm",
     "selfMuted": "Stummgeschaltet",
     "selfDeafened": "Ton aus",
-    "cameraIsOn": "Kamera an"
+    "cameraIsOn": "Kamera an",
+    "startCall": "Anruf starten",
+    "joinCall": "Anruf beitreten",
+    "dmCall": "Anruf",
+    "callWith": "Anruf mit {{name}}",
+    "inCall": "Im Anruf: {{names}}",
+    "waiting": "Warte, bis jemand beitritt …",
+    "incomingCall": "{{name}} ruft an",
+    "callingYou": "ruft dich an",
+    "ignore": "Ignorieren"
   },
   "e2ee": {
     "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",

@@ -41,7 +41,8 @@ export type ChannelKind = "text" | "dm" | "voice";
 
 /** A user connected to a voice channel (`crates/rookla-proto/src/voice.rs`). */
 export interface VoiceState {
-  guild_id: Id;
+  /** `null` for calls in DMs. */
+  guild_id: Id | null;
   channel_id: Id;
   user: User;
   server_muted: boolean;
@@ -304,6 +305,8 @@ export type ServerEvent =
         notification_settings?: NotificationSetting[];
         /** DM partners and me, if not offline. */
         presences?: Presence[];
+        /** Who is in calls of my DMs on this server. */
+        dm_voice_states?: VoiceState[];
         heartbeat_interval_ms: number;
       };
     }
@@ -330,7 +333,7 @@ export type ServerEvent =
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }
   | { t: "VOICE_STATE_UPDATE"; d: VoiceState }
-  | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
+  | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id | null; channel_id: Id; user_id: Id } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" }
   | { t: "USER_UPDATE"; d: User }

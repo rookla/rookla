@@ -50,6 +50,7 @@ import { MentionTextarea, MessageText } from "./MentionInput";
 import { NotificationSettingsModal } from "./NotificationSettings";
 import { SearchModal } from "./SearchModal";
 import { dmTitle } from "./Sidebar";
+import { CallButton, DmCall } from "./voice/Voice";
 import { toggleBlock, UserCard } from "./UserCard";
 
 const PAGE_SIZE = 50;
@@ -684,6 +685,7 @@ export function ChatView() {
             🔓 {t("e2ee.notEncrypted")}
           </button>
         )}
+        {isDm && <CallButton channel={channel} />}
         <button
           type="button"
           className="icon-button header-search"
@@ -714,6 +716,7 @@ export function ChatView() {
           </button>
         )}
       </header>
+      {isDm && <DmCall channel={channel} />}
       {encrypted && backupLocked && (
         <div className="banner">
           <span>{t("e2ee.backupLockedBanner")}</span>

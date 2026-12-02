@@ -157,18 +157,24 @@ async fn set_dm_block(
     blocked: bool,
 ) -> ApiResult<()> {
     let home = (other.server_name() != state.config.server_name).then(|| other.server_name());
-    sqlx::query(
+    let local: Vec<i64> = sqlx::query_scalar(
         "UPDATE dm_participants SET blocked = $3
          WHERE user_id = $1 AND channel_id IN (
              SELECT p.channel_id FROM dm_participants p JOIN users u ON u.id = p.user_id
-             WHERE u.username = $2 AND u.home_server IS NOT DISTINCT FROM $4)",
+             WHERE u.username = $2 AND u.home_server IS NOT DISTINCT FROM $4)
+         RETURNING channel_id",
     )
     .bind(db_id(me))
     .bind(other.localpart())
     .bind(blocked)
     .bind(home)
-    .execute(&state.db)
+    .fetch_all(&state.db)
     .await?;
+    if blocked {
+        for channel_id in local {
+            crate::voice::end_dm_call(state, crate::state::sf(channel_id)).await;
+        }
+    }
 
     let remote: Vec<(String, i64)> = sqlx::query_as(
         "SELECT server, channel_id FROM remote_dms WHERE user_id = $1 AND with_handle = $2",

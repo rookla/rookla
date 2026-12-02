@@ -546,7 +546,16 @@
     "sharingScreen": "Sharing their screen",
     "selfMuted": "Muted",
     "selfDeafened": "Sound off",
-    "cameraIsOn": "Camera on"
+    "cameraIsOn": "Camera on",
+    "startCall": "Start call",
+    "joinCall": "Join call",
+    "dmCall": "Call",
+    "callWith": "Call with {{name}}",
+    "inCall": "In call: {{names}}",
+    "waiting": "Waiting for others to join…",
+    "incomingCall": "{{name}} is calling",
+    "callingYou": "is calling you",
+    "ignore": "Ignore"
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

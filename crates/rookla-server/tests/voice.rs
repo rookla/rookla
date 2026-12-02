@@ -586,3 +586,108 @@ async fn self_state_is_shared(db: PgPool) {
     assert_eq!(states[0]["self_mute"], false);
     assert_eq!(states[0]["self_video"], false);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn dm_calls(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let carol = srv.register_open("carol").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+            StatusCode::OK,
+        )
+        .await;
+    let dm_id = dm.id.to_string();
+
+    // Both participants may join with full rights; others don't see it.
+    let join: VoiceJoinResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{dm_id}/voice"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(join.can_speak && join.can_video);
+    assert_eq!(
+        verify(SECRET, &join.token).unwrap()["video"]["room"],
+        room(&srv, &dm_id)
+    );
+    let (status, _) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{dm_id}/voice"),
+            Some(&carol.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Bob is told when Alice is in the call (that's the ring).
+    let (mut ws, _) = connect(&srv, &bob.token).await;
+    joined(&srv, &dm_id, &alice.id, "PA_A").await;
+    let vs = next_of(&mut ws, "VOICE_STATE_UPDATE").await;
+    assert_eq!(vs["channel_id"], dm_id);
+    assert_eq!(vs["user"]["id"], alice.id);
+    assert!(vs["guild_id"].is_null());
+    let (_, ready) = connect(&srv, &bob.token).await;
+    assert_eq!(ready["d"]["dm_voice_states"][0]["user"]["id"], alice.id);
+    let (_, ready) = connect(&srv, &carol.token).await;
+    assert_eq!(ready["d"]["dm_voice_states"], json!([]));
+
+    // Self state works in DMs too.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/channels/{dm_id}/voice/@me"),
+            Some(&alice.token),
+            Some(json!({"self_mute": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_of(&mut ws, "VOICE_STATE_UPDATE").await["self_mute"],
+        true
+    );
+
+    // Nobody hangs up for someone else in a DM.
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{dm_id}/voice/{}", alice.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Blocking ends the call and closes it.
+    let encoded = bob.handle.replace('@', "%40").replace(':', "%3A");
+    let (status, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/users/@me/blocks/{encoded}"),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let gone = next_of(&mut ws, "VOICE_STATE_REMOVE").await;
+    assert_eq!(gone["user_id"], alice.id);
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{dm_id}/voice"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "dm_blocked");
+}
