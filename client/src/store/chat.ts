@@ -557,6 +557,16 @@ export const useChat = create<ChatState>((set, get) => {
         case "MESSAGE_UPDATE":
           s.upsertMessage(event.d, server);
           return;
+        case "ATTACHMENT_DELETE": {
+          const current = s.messages[gk(event.d.channel_id)];
+          const message = current?.items.find((m) => m.id === event.d.message_id);
+          if (!message) return;
+          const attachments = (message.attachments ?? []).map((a) =>
+            a.id === event.d.id ? { ...a, expired: true, thumbnail: false } : a,
+          );
+          s.upsertMessage({ ...message, attachments }, server);
+          return;
+        }
         case "MESSAGE_ACK":
           s.markRead(gk(event.d.channel_id), event.d.message_id);
           return;

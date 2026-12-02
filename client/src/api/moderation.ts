@@ -63,6 +63,11 @@ export interface AdminUser {
   suspended: boolean;
   suspension_reason: string | null;
   created_at: string;
+  storage_used_bytes?: number;
+  /** null = no limit. */
+  quota_bytes?: number | null;
+  /** Set by an operator (else the server default applies). */
+  quota_override?: boolean;
 }
 
 export interface ResolveRequest {
@@ -155,3 +160,8 @@ export const suspendUser = (api: ApiClient, userId: Id, reason?: string) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/suspension`, { reason: reason || null });
 export const unsuspendUser = (api: ApiClient, userId: Id) =>
   api.request<AdminUser>("DELETE", `/admin/users/${userId}/suspension`);
+/** A storage quota for one user; null = no limit. */
+export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | null) =>
+  api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });
+export const resetUserQuota = (api: ApiClient, userId: Id) =>
+  api.request<AdminUser>("DELETE", `/admin/users/${userId}/quota`);

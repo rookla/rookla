@@ -24,13 +24,17 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rookla_proto::api::{limits, Attachment, UploadLimits, UploadQuery};
+use rookla_proto::api::{
+    limits, Attachment, OwnAttachment, OwnAttachmentQuery, UploadLimits, UploadQuery,
+};
+use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, KIND_DM, KIND_VOICE};
 use crate::auth::AuthUser;
 use crate::error::{strip_bidi_overrides, ApiError, ApiResult};
+use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
 
 /// Uploads that are never sent are removed after this long.
@@ -93,8 +97,8 @@ impl AttachmentRow {
     }
 }
 
-/// Storage used by a user's live attachments, and by all attachments.
-async fn usage(state: &AppState, user: Snowflake) -> ApiResult<(u64, u64)> {
+/// Storage used by a user's live attachments.
+pub async fn used_bytes(state: &AppState, user: Snowflake) -> ApiResult<u64> {
     let mine: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
          WHERE uploader_id = $1 AND NOT deleted",
@@ -102,36 +106,54 @@ async fn usage(state: &AppState, user: Snowflake) -> ApiResult<(u64, u64)> {
     .bind(db_id(user))
     .fetch_one(&state.db)
     .await?;
-    let total: i64 = if state.config.uploads.total_quota.is_some() {
-        sqlx::query_scalar(
-            "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments WHERE NOT deleted",
-        )
-        .fetch_one(&state.db)
-        .await?
-    } else {
-        0
-    };
-    Ok((mine.max(0) as u64, total.max(0) as u64))
+    Ok(mine.max(0) as u64)
 }
 
-/// Fails if `extra` more bytes would exceed a quota.
-fn check_quota(state: &AppState, (mine, total): (u64, u64), extra: u64) -> ApiResult<()> {
-    let c = &state.config.uploads;
-    if c.user_quota.is_some_and(|q| mine.saturating_add(extra) > q) {
+/// The quota of a user: an operator's override (stored as bytes, `-1` =
+/// no limit) or the server default. `None` = no limit.
+pub fn effective_quota(state: &AppState, stored: Option<i64>) -> Option<u64> {
+    match stored {
+        None => state.config.uploads.user_quota,
+        Some(q) if q < 0 => None,
+        Some(q) => Some(q as u64),
+    }
+}
+
+async fn user_quota(state: &AppState, user: Snowflake) -> ApiResult<Option<u64>> {
+    let stored: Option<i64> = sqlx::query_scalar("SELECT storage_quota FROM users WHERE id = $1")
+        .bind(db_id(user))
+        .fetch_optional(&state.db)
+        .await?
+        .flatten();
+    Ok(effective_quota(state, stored))
+}
+
+/// Fails if `extra` more bytes would exceed the user's or the server's quota.
+async fn check_quota(state: &AppState, user: Snowflake, extra: u64) -> ApiResult<()> {
+    let over = match user_quota(state, user).await? {
+        Some(q) => used_bytes(state, user).await?.saturating_add(extra) > q,
+        None => false,
+    };
+    if over {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "quota_exceeded",
             "you have used up your storage on this server",
         ));
     }
-    if c.total_quota
-        .is_some_and(|q| total.saturating_add(extra) > q)
-    {
-        return Err(ApiError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "storage_full",
-            "this server has no storage left for files",
-        ));
+    if let Some(q) = state.config.uploads.total_quota {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments WHERE NOT deleted",
+        )
+        .fetch_one(&state.db)
+        .await?;
+        if (total.max(0) as u64).saturating_add(extra) > q {
+            return Err(ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "storage_full",
+                "this server has no storage left for files",
+            ));
+        }
     }
     Ok(())
 }
@@ -285,13 +307,12 @@ pub async fn upload_limits(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<UploadLimits>> {
     let c = &state.config.uploads;
-    let (used, _) = usage(&state, me).await?;
     Ok(Json(UploadLimits {
         max_bytes: c.max_bytes,
         max_age_secs: c.max_age.map(|d| d.as_secs()),
         avatar_max_bytes: c.avatar_max_bytes,
-        quota_bytes: c.user_quota,
-        used_bytes: used,
+        quota_bytes: user_quota(&state, me).await?,
+        used_bytes: used_bytes(&state, me).await?,
     }))
 }
 
@@ -333,7 +354,7 @@ pub async fn upload(
     if declared.is_some_and(|len| len > max) {
         return Err(too_large(max));
     }
-    check_quota(&state, usage(&state, me).await?, declared.unwrap_or(0))?;
+    check_quota(&state, me, declared.unwrap_or(0)).await?;
     let data: Bytes = axum::body::to_bytes(body, max as usize)
         .await
         .map_err(|_| too_large(max))?;
@@ -341,7 +362,7 @@ pub async fn upload(
         return Err(bad("empty_file", "the file is empty"));
     }
     // Again with the real size (and usage after a possibly long upload).
-    check_quota(&state, usage(&state, me).await?, data.len() as u64)?;
+    check_quota(&state, me, data.len() as u64).await?;
 
     let sniffed = (!query.encrypted)
         .then(|| crate::previews::sniff_image(&data))
@@ -540,6 +561,133 @@ fn file_headers(h: &mut HeaderMap, content_type: HeaderValue, disposition: Heade
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
+}
+
+#[derive(sqlx::FromRow)]
+struct OwnRow {
+    #[sqlx(flatten)]
+    row: AttachmentRow,
+    guild_id: Option<i64>,
+    created_at: OffsetDateTime,
+}
+
+/// `GET /users/@me/attachments?before=`: the caller's files that still
+/// take up storage here, newest first.
+pub async fn own(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<OwnAttachmentQuery>,
+) -> ApiResult<Json<Vec<OwnAttachment>>> {
+    let columns = COLUMNS
+        .split(", ")
+        .map(|c| format!("a.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows: Vec<OwnRow> = sqlx::query_as(&format!(
+        "SELECT {columns}, c.guild_id, a.created_at
+         FROM attachments a LEFT JOIN channels c ON c.id = a.channel_id
+         WHERE a.uploader_id = $1 AND NOT a.deleted AND a.id < $2
+         ORDER BY a.id DESC LIMIT 50"
+    ))
+    .bind(db_id(me))
+    .bind(query.before.map(db_id).unwrap_or(i64::MAX))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| OwnAttachment {
+                attachment: r.row.to_attachment(),
+                channel_id: sf(r.row.channel_id),
+                guild_id: r.guild_id.map(sf),
+                message_id: r.row.message_id.map(sf),
+                created_at: r.created_at,
+            })
+            .collect(),
+    ))
+}
+
+/// `DELETE /attachments/{id}`: the uploader removes a file. A sent file
+/// stays listed in its message as gone, like an expired one.
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    let row: AttachmentRow = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM attachments WHERE id = $1 AND uploader_id = $2 AND NOT deleted"
+    ))
+    .bind(db_id(id))
+    .bind(db_id(me))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("attachment"))?;
+    remove_blobs(&state, &row).await.map_err(|e| {
+        tracing::error!(error = %e, attachment = row.id, "deleting attachment blob failed");
+        ApiError::internal()
+    })?;
+    match row.message_id {
+        Some(message_id) => {
+            sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")
+                .bind(row.id)
+                .execute(&state.db)
+                .await?;
+            publish_delete(&state, row.id, row.channel_id, message_id).await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM attachments WHERE id = $1")
+                .bind(row.id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_blobs(
+    state: &AppState,
+    row: &AttachmentRow,
+) -> Result<(), crate::storage::StorageError> {
+    state.storage.delete(&key(row.id)).await?;
+    if row.thumbnail {
+        state.storage.delete(&thumbnail_key(row.id)).await?;
+    }
+    Ok(())
+}
+
+/// Tells everyone who can see the channel that a sent file is gone.
+async fn publish_delete(
+    state: &AppState,
+    id: i64,
+    channel_id: i64,
+    message_id: i64,
+) -> ApiResult<()> {
+    let Some(guild_id): Option<Option<i64>> =
+        sqlx::query_scalar("SELECT guild_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(&state.db)
+            .await?
+    else {
+        return Ok(());
+    };
+    let event = ServerEvent::AttachmentDelete {
+        id: sf(id),
+        channel_id: sf(channel_id),
+        message_id: sf(message_id),
+    };
+    match guild_id {
+        Some(g) => state.bus.publish(Topic::Guild(sf(g)), event),
+        None => {
+            let users: Vec<i64> =
+                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
+                    .bind(channel_id)
+                    .fetch_all(&state.db)
+                    .await?;
+            for u in users {
+                state.bus.publish(Topic::User(sf(u)), event.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Deletes expired blobs and blobs of unsent or deleted attachments.

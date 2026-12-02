@@ -249,6 +249,22 @@ pub struct AdminUser {
     pub suspension_reason: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Storage the user's attachments on this server use.
+    #[serde(default)]
+    pub storage_used_bytes: u64,
+    /// The quota that applies to the user; `None` = no limit.
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
+    /// An operator set the quota (else the server default applies).
+    #[serde(default)]
+    pub quota_override: bool,
+}
+
+/// `PUT /admin/users/{user}/quota`; `DELETE` restores the server default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SetQuotaRequest {
+    /// `None` = no limit.
+    pub quota_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

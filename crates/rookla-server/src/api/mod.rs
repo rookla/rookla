@@ -43,6 +43,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/account", get(account::account))
         .route("/users/@me/password", post(account::change_password))
         .route("/users/@me/reports", get(reports::mine))
+        .route("/users/@me/attachments", get(attachments::own))
         .route("/users/@me/guilds", get(users::my_guilds))
         .route("/link-preview", get(crate::previews::preview))
         .route("/link-preview/image", get(crate::previews::image))
@@ -114,6 +115,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/admin/users/{user_id}/suspension",
             put(admin::suspend).delete(admin::unsuspend),
         )
+        .route(
+            "/admin/users/{user_id}/quota",
+            put(admin::set_quota).delete(admin::reset_quota),
+        )
         .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))
         .route(
             "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
@@ -150,7 +155,10 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/avatars/{username}/{hash}", get(avatars::get))
         .route("/avatar-proxy", get(avatars::proxy))
-        .route("/attachments/{attachment_id}", get(attachments::download))
+        .route(
+            "/attachments/{attachment_id}",
+            get(attachments::download).delete(attachments::delete),
+        )
         .route(
             "/attachments/{attachment_id}/thumbnail",
             get(attachments::thumbnail),

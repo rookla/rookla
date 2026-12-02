@@ -198,7 +198,9 @@ export function MessageAttachments({ api, message, files }: { api: ApiClient; me
               </span>
               <div className="attachment-meta">
                 <div className="attachment-name">{item.name}</div>
-                <div className="muted small">{t("files.expired")}</div>
+                <div className="muted small">
+                  {item.attachment.expires_at && new Date(item.attachment.expires_at) <= new Date() ? t("files.expired") : t("files.removed")}
+                </div>
               </div>
             </div>
           </div>

@@ -612,3 +612,210 @@ async fn image_dimensions_and_thumbnails(db: PgPool) {
         StatusCode::GONE
     );
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn list_and_delete_own_files(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, bob, guild, channel) = setup(&srv).await;
+    let sent = upload(&srv, &alice.token, &channel, "sent.txt", b"hello").await;
+    let unsent = upload(&srv, &alice.token, &channel, "draft.txt", b"draft").await;
+    let message: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content":"file","attachments":[sent.id.to_string()]})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let bobs = upload(&srv, &bob.token, &channel, "bob.txt", b"bob").await;
+
+    // Newest first, only the caller's files, with where they were sent.
+    let list: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/attachments",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["attachment"]["id"], unsent.id.to_string());
+    assert!(list[0]["message_id"].is_null());
+    assert_eq!(list[1]["attachment"]["filename"], "sent.txt");
+    assert_eq!(list[1]["message_id"], message.id.to_string());
+    assert_eq!(list[1]["guild_id"], guild.guild.id.to_string());
+    assert_eq!(list[1]["channel_id"], channel);
+    let page: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            &format!("/users/@me/attachments?before={}", unsent.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page.len(), 1);
+
+    // Only the uploader may delete a file.
+    let res = srv
+        .call(
+            Method::DELETE,
+            &format!("/attachments/{}", bobs.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NOT_FOUND);
+
+    // Deleting a sent file tells the channel and keeps it listed as gone.
+    let mut events = srv.state.bus.subscribe();
+    let res = srv
+        .call(
+            Method::DELETE,
+            &format!("/attachments/{}", sent.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NO_CONTENT);
+    let envelope = events.recv().await.unwrap();
+    let event: Value = serde_json::from_str(&envelope.json).unwrap();
+    assert_eq!(event["t"], "ATTACHMENT_DELETE");
+    assert_eq!(event["d"]["id"], sent.id.to_string());
+    assert_eq!(event["d"]["message_id"], message.id.to_string());
+    assert_eq!(
+        download(&srv, &bob.token, sent.id).await.status(),
+        StatusCode::GONE
+    );
+    let history: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{channel}/messages"),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(history[0].attachments[0].expired);
+    let res = srv
+        .call(
+            Method::DELETE,
+            &format!("/attachments/{}", sent.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NOT_FOUND);
+
+    // An unsent upload disappears completely.
+    let res = srv
+        .call(
+            Method::DELETE,
+            &format!("/attachments/{}", unsent.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NO_CONTENT);
+    let list: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/attachments",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(list.is_empty());
+    let limits: Value = srv
+        .ok(
+            Method::GET,
+            "/attachments/limits",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(limits["used_bytes"], 0);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operator_quota_overrides(db: PgPool) {
+    let srv = spawn_with(db, |c| c.uploads.user_quota = Some(10)).await;
+    let (alice, _bob, _, channel) = setup(&srv).await;
+    let admin = srv.register("admin").await;
+    let alice_id: Value = srv
+        .ok(
+            Method::GET,
+            "/users/@me",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let path = format!("/admin/users/{}/quota", alice_id["id"].as_str().unwrap());
+
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 20]).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Only operators may change quotas.
+    let res = srv
+        .call(
+            Method::PUT,
+            &path,
+            Some(&alice.token),
+            Some(json!({"quota_bytes": null})),
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::FORBIDDEN);
+
+    let user: Value = srv
+        .ok(
+            Method::PUT,
+            &path,
+            &admin.token,
+            Some(json!({"quota_bytes": 30})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(user["quota_bytes"], 30);
+    assert_eq!(user["quota_override"], true);
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 20]).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let limits: Value = srv
+        .ok(
+            Method::GET,
+            "/attachments/limits",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(limits["quota_bytes"], 30);
+
+    // No limit.
+    let user: Value = srv
+        .ok(
+            Method::PUT,
+            &path,
+            &admin.token,
+            Some(json!({"quota_bytes": null})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(user["quota_bytes"].is_null());
+    assert_eq!(user["storage_used_bytes"], 20);
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 50]).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Back to the server default.
+    let user: Value = srv
+        .ok(Method::DELETE, &path, &admin.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(user["quota_bytes"], 10);
+    assert_eq!(user["quota_override"], false);
+    let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 1]).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}

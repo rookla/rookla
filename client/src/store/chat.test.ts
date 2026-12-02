@@ -81,6 +81,19 @@ describe("chat store", () => {
     expect(useChat.getState().messages[keyOf(HOME, "10")]?.items.map((m) => m.id)).toEqual(["5"]);
   });
 
+  it("marks a deleted attachment as gone", () => {
+    const { apply, setLoading, prependHistory } = useChat.getState();
+    const file = (id: string) => ({ id, filename: `${id}.png`, size: 3, content_type: "image/png", thumbnail: true });
+    setLoading(keyOf(HOME, "10"), true);
+    prependHistory(keyOf(HOME, "10"), [{ ...msg("4"), attachments: [file("7"), file("8")] }], false);
+    apply({ t: "ATTACHMENT_DELETE", d: { id: "7", channel_id: "10", message_id: "4" } });
+    const [m] = useChat.getState().messages[keyOf(HOME, "10")]!.items;
+    expect(m?.attachments?.map((a) => [a.id, !!a.expired, !!a.thumbnail])).toEqual([
+      ["7", true, false],
+      ["8", false, true],
+    ]);
+  });
+
   it("leaves the guild view when the guild is deleted", () => {
     const { apply, select } = useChat.getState();
     apply({ t: "GUILD_CREATE", d: guild() });

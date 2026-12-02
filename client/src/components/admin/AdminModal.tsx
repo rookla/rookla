@@ -5,12 +5,15 @@ import {
   adminReports,
   adminResolveReport,
   adminUsers,
+  resetUserQuota,
+  setUserQuota,
   suspendUser,
   unsuspendUser,
   type AdminUser,
   type Report,
   type ReportStatus,
 } from "../../api/moderation";
+import { formatSize } from "../../store/files";
 import { useApi } from "../../store/session";
 import { Avatar, Modal } from "../common";
 import { ReportList } from "../moderation/ReportList";
@@ -56,6 +59,63 @@ function Reports() {
   );
 }
 
+const MB = 1024 * 1024;
+
+/** Storage use of a user and an operator-set quota. */
+function QuotaEditor({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser) => void }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const quota = user.quota_bytes ?? null;
+  const [mb, setMb] = useState(quota === null ? "" : String(Math.round(quota / MB)));
+  const { error, busy, run } = useAction();
+  const used = formatSize(user.storage_used_bytes ?? 0);
+  const value = mb.trim();
+  const valid = value === "" || /^\d{1,9}$/.test(value);
+
+  return (
+    <div className="stack">
+      <div className="muted small">
+        {quota === null ? t("admin.storageUnlimited", { used }) : t("admin.storage", { used, quota: formatSize(quota) })} (
+        {user.quota_override ? t("admin.quotaCustom") : t("admin.quotaDefault")})
+      </div>
+      <div className="chips">
+        <input
+          value={mb}
+          inputMode="numeric"
+          aria-label={t("admin.quotaMb")}
+          placeholder={t("admin.quotaMb")}
+          onChange={(e) => setMb(e.target.value)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || !valid}
+          onClick={() => void run(async () => onChange(await setUserQuota(api, user.user.id, value === "" ? null : Number(value) * MB)))}
+        >
+          {t("admin.setQuota")}
+        </button>
+        {user.quota_override && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const updated = await resetUserQuota(api, user.user.id);
+                setMb(updated.quota_bytes == null ? "" : String(Math.round(updated.quota_bytes / MB)));
+                onChange(updated);
+              })
+            }
+          >
+            {t("admin.resetQuota")}
+          </button>
+        )}
+      </div>
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
+
 function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser) => void }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -72,6 +132,7 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
           {user.suspended && <span className="badge warn">{t("admin.suspended")}</span>}
         </div>
         {user.suspension_reason && <div className="muted small">{user.suspension_reason}</div>}
+        <QuotaEditor user={user} onChange={onChange} />
         {!user.is_admin && (
           <div className="chips">
             {user.suspended ? (

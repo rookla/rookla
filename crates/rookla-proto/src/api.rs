@@ -226,6 +226,25 @@ pub struct UploadLimits {
     pub used_bytes: u64,
 }
 
+/// One of the caller's own uploads (`GET /users/@me/attachments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnAttachment {
+    pub attachment: Attachment,
+    pub channel_id: Snowflake,
+    /// `None` for DMs.
+    pub guild_id: Option<Snowflake>,
+    /// `None` while the file has not been sent yet.
+    pub message_id: Option<Snowflake>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Query of `GET /users/@me/attachments` (newest first, 50 per page).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OwnAttachmentQuery {
+    pub before: Option<Snowflake>,
+}
+
 /// Query of `POST /channels/{id}/attachments`; the body is the file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UploadQuery {

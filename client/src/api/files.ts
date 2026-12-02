@@ -2,7 +2,7 @@
 // because fetch can't report upload progress.
 
 import { ApiError, type ApiClient } from "./client";
-import type { Attachment, ErrorBody, UploadLimits, User } from "./types";
+import type { Attachment, ErrorBody, OwnAttachment, UploadLimits, User } from "./types";
 
 export interface UploadOptions {
   filename: string;
@@ -51,6 +51,13 @@ export async function uploadAttachment(api: ApiClient, channelId: string, data: 
 }
 
 export const uploadLimits = (api: ApiClient) => api.request<UploadLimits>("GET", "/attachments/limits");
+
+/** The user's own files on a server, newest first (50 per page). */
+export const ownAttachments = (api: ApiClient, before?: string) =>
+  api.request<OwnAttachment[]>("GET", `/users/@me/attachments${before ? `?before=${before}` : ""}`);
+
+/** Deletes one of the user's own files (for everyone). */
+export const deleteAttachment = (api: ApiClient, id: string) => api.request<void>("DELETE", `/attachments/${id}`);
 
 /** The (possibly encrypted) bytes of an attachment. */
 export const downloadAttachment = (api: ApiClient, id: string) => api.requestBlob(`/attachments/${id}`);

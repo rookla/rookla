@@ -214,6 +214,8 @@ Server mutes are guild-wide and survive reconnects and rejoining.
 | POST | `/channels/{id}/attachments?filename=&expires_in=&encrypted=` | body = the file; SEND_MESSAGES + ATTACH_FILES (bit 16) |
 | GET | `/attachments/{id}` | the file; can read the message (or uploader before sending) |
 | GET | `/attachments/{id}/thumbnail` | JPEG/PNG preview if `thumbnail` is set; same access |
+| DELETE | `/attachments/{id}` | uploader only; a sent file stays in its message with `expired: true` and `ATTACHMENT_DELETE {id, channel_id, message_id}` goes to the channel |
+| GET | `/users/@me/attachments?before=` | the caller's files that count towards the quota, newest first, 50 per page: `[{attachment, channel_id, guild_id, message_id, created_at}]` |
 | PUT / DELETE | `/users/@me/avatar` | body = PNG/JPEG/GIF/WebP, local users |
 | GET | `/avatars/{username}/{hash}` | public, immutable |
 | GET | `/avatar-proxy?handle=&hash=` | any user's avatar via the own home server |
@@ -375,6 +377,8 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | GET    | `/admin/users?q=` | username prefix search |
 | PUT    | `/admin/users/{u}/suspension` `{reason?}` | operators cannot be suspended |
 | DELETE | `/admin/users/{u}/suspension` | lift suspension |
+| PUT    | `/admin/users/{u}/quota` `{quota_bytes}` | storage quota for one user; `null` = no limit |
+| DELETE | `/admin/users/{u}/quota` | back to the server default (`ROOKLA_UPLOAD_QUOTA_MB`) |
 | DELETE | `/admin/guilds/{id}` | delete a guild hosted here |
 
 A suspended account cannot log in or refresh (403 `account_suspended`,
@@ -600,7 +604,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
-`MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
+`ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM

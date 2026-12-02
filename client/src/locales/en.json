@@ -387,7 +387,8 @@
       "privacy": "Privacy",
       "encryption": "Encryption",
       "reports": "My reports",
-      "notifications": "Notifications"
+      "notifications": "Notifications",
+      "files": "Files"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -403,7 +404,18 @@
     "avatarHint": "PNG, JPEG, GIF or WebP, up to 2 MB. Visible to everyone who sees your messages.",
     "storage": "Storage for files",
     "storageUsed": "Your files use {{used}} on this server.",
-    "storageOf": "Your files use {{used}} of {{quota}} on this server."
+    "storageOf": "Your files use {{used}} of {{quota}} on this server.",
+    "filesHint": "Files you uploaded to this server. Deleting a file removes it for everyone; the message stays.",
+    "filesServer": "Server",
+    "noFiles": "You have no files on this server.",
+    "loadMore": "Load more",
+    "encryptedFile": "Encrypted file",
+    "fileInChannel": "#{{channel}} in {{guild}}",
+    "fileInDm": "Direct message with {{name}}",
+    "fileUnknownPlace": "Deleted channel",
+    "fileNotSent": "Not sent yet",
+    "deleteFile": "Delete file",
+    "deleteFileConfirm": "Delete {{name}}? Everyone will see it as removed. This can't be undone."
   },
   "admin": {
     "open": "Server admin",
@@ -420,7 +432,14 @@
     "suspended": "Suspended",
     "suspend": "Suspend",
     "unsuspend": "Lift suspension",
-    "suspendHint": "Suspended accounts are signed out everywhere and cannot log in."
+    "suspendHint": "Suspended accounts are signed out everywhere and cannot log in.",
+    "storage": "Storage: {{used}} of {{quota}}",
+    "storageUnlimited": "Storage: {{used}} (no limit)",
+    "quotaDefault": "server default",
+    "quotaCustom": "custom",
+    "quotaMb": "Quota in MB (empty = no limit)",
+    "setQuota": "Set quota",
+    "resetQuota": "Use default"
   },
   "voice": {
     "title": "Voice",
@@ -660,6 +679,7 @@
     "playVideo": "Play video",
     "playAudio": "Play audio",
     "cannotPlay": "This file can't be played here. Download it instead.",
-    "quotaExceeded": "Not enough storage left on this server (your limit is {{size}})."
+    "quotaExceeded": "Not enough storage left on this server (your limit is {{size}}).",
+    "removed": "This file is no longer available."
   }
 }

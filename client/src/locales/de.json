@@ -387,7 +387,8 @@
       "privacy": "Privatsphäre",
       "encryption": "Verschlüsselung",
       "reports": "Meine Meldungen",
-      "notifications": "Benachrichtigungen"
+      "notifications": "Benachrichtigungen",
+      "files": "Dateien"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -403,7 +404,18 @@
     "avatarHint": "PNG, JPEG, GIF oder WebP, bis 2 MB. Für alle sichtbar, die deine Nachrichten sehen.",
     "storage": "Speicher für Dateien",
     "storageUsed": "Deine Dateien belegen {{used}} auf diesem Server.",
-    "storageOf": "Deine Dateien belegen {{used}} von {{quota}} auf diesem Server."
+    "storageOf": "Deine Dateien belegen {{used}} von {{quota}} auf diesem Server.",
+    "filesHint": "Dateien, die du auf diesen Server hochgeladen hast. Löschen entfernt die Datei für alle; die Nachricht bleibt.",
+    "filesServer": "Server",
+    "noFiles": "Du hast keine Dateien auf diesem Server.",
+    "loadMore": "Mehr laden",
+    "encryptedFile": "Verschlüsselte Datei",
+    "fileInChannel": "#{{channel}} in {{guild}}",
+    "fileInDm": "Direktnachricht mit {{name}}",
+    "fileUnknownPlace": "Gelöschter Kanal",
+    "fileNotSent": "Noch nicht gesendet",
+    "deleteFile": "Datei löschen",
+    "deleteFileConfirm": "{{name}} löschen? Alle sehen die Datei dann als entfernt. Das lässt sich nicht rückgängig machen."
   },
   "admin": {
     "open": "Server-Admin",
@@ -420,7 +432,14 @@
     "suspended": "Gesperrt",
     "suspend": "Konto sperren",
     "unsuspend": "Kontosperre aufheben",
-    "suspendHint": "Gesperrte Konten werden überall abgemeldet und können sich nicht mehr anmelden."
+    "suspendHint": "Gesperrte Konten werden überall abgemeldet und können sich nicht mehr anmelden.",
+    "storage": "Speicher: {{used}} von {{quota}}",
+    "storageUnlimited": "Speicher: {{used}} (kein Limit)",
+    "quotaDefault": "Server-Standard",
+    "quotaCustom": "individuell",
+    "quotaMb": "Kontingent in MB (leer = kein Limit)",
+    "setQuota": "Kontingent setzen",
+    "resetQuota": "Standard verwenden"
   },
   "voice": {
     "title": "Sprache",
@@ -660,6 +679,7 @@
     "playVideo": "Video abspielen",
     "playAudio": "Audio abspielen",
     "cannotPlay": "Diese Datei kann hier nicht abgespielt werden. Lade sie stattdessen herunter.",
-    "quotaExceeded": "Nicht mehr genug Speicher auf diesem Server (dein Limit: {{size}})."
+    "quotaExceeded": "Nicht mehr genug Speicher auf diesem Server (dein Limit: {{size}}).",
+    "removed": "Diese Datei ist nicht mehr verfügbar."
   }
 }

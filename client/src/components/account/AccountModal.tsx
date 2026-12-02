@@ -14,13 +14,13 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
-import { formatSize, useUploadLimits } from "../../store/files";
 import { Avatar, Modal } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
+import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "profile" | "password" | "privacy" | "notifications" | "encryption" | "reports";
+type Tab = "profile" | "password" | "privacy" | "notifications" | "encryption" | "files" | "reports";
 
 const DM_POLICIES: DmPolicy[] = ["everyone", "shared_guilds", "nobody"];
 
@@ -189,26 +189,6 @@ function AvatarEditor() {
   );
 }
 
-/** How much of the home server's file storage the user's files use. */
-function StorageUsage() {
-  const { t } = useTranslation();
-  const api = useHomeApi();
-  const limits = useUploadLimits(api);
-  if (!limits) return null;
-  const used = limits.used_bytes ?? 0;
-  const quota = limits.quota_bytes ?? null;
-  return (
-    <div className="storage-usage">
-      <p className="muted small">
-        {quota === null
-          ? t("account.storageUsed", { used: formatSize(used) })
-          : t("account.storageOf", { used: formatSize(used), quota: formatSize(quota) })}
-      </p>
-      {quota !== null && <progress value={Math.min(used, quota)} max={quota} aria-label={t("account.storage")} />}
-    </div>
-  );
-}
-
 function Profile() {
   const { t } = useTranslation();
   const api = useHomeApi();
@@ -233,7 +213,7 @@ function Profile() {
   return (
     <form className="stack" onSubmit={onSubmit}>
       <AvatarEditor />
-      <StorageUsage />
+      <StorageUsage api={api} />
       <p className="muted small">{me?.handle}</p>
       <label>
         {t("account.displayName")}
@@ -320,7 +300,7 @@ function MyReports() {
 export function AccountModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "encryption", "reports"];
+  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "encryption", "files", "reports"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -343,6 +323,7 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
         {tab === "privacy" && <Privacy />}
         {tab === "notifications" && <Notifications />}
         {tab === "encryption" && <EncryptionSettings />}
+        {tab === "files" && <MyFiles />}
         {tab === "reports" && <MyReports />}
       </div>
     </Modal>

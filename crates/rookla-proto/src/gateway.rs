@@ -87,6 +87,13 @@ pub enum ServerEvent {
         channel_id: Snowflake,
     },
 
+    /// The uploader deleted an attachment; clients show it as gone.
+    AttachmentDelete {
+        id: Snowflake,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+    },
+
     /// The user read a channel up to `message_id` (on any device).
     MessageAck {
         channel_id: Snowflake,

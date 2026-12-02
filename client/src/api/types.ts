@@ -135,6 +135,17 @@ export interface UploadLimits {
   used_bytes?: number;
 }
 
+/** One of the user's own uploads (`GET /users/@me/attachments`). */
+export interface OwnAttachment {
+  attachment: Attachment;
+  channel_id: Id;
+  /** null for DMs (or deleted channels). */
+  guild_id: Id | null;
+  /** null while not sent yet. */
+  message_id: Id | null;
+  created_at: string;
+}
+
 /** Metadata of a web page, fetched by the home server (plain text). */
 export interface LinkPreview {
   url: string;
@@ -285,6 +296,7 @@ export type ServerEvent =
   | { t: "MESSAGE_UPDATE"; d: Message }
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
   | { t: "MESSAGE_ACK"; d: { channel_id: Id; message_id: Id } }
+  | { t: "ATTACHMENT_DELETE"; d: { id: Id; channel_id: Id; message_id: Id } }
   | { t: "NOTIFICATION_SETTING_UPDATE"; d: NotificationSetting }
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }

@@ -12,7 +12,7 @@ use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{
     AdminUser, AdminUserQuery, Report, ReportQuery, ReportStatus, ResolveReportRequest,
-    SuspendRequest,
+    SetQuotaRequest, SuspendRequest,
 };
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
@@ -88,10 +88,15 @@ struct AdminUserRow {
     suspended_at: Option<OffsetDateTime>,
     suspension_reason: Option<String>,
     created_at: OffsetDateTime,
+    storage_quota: Option<i64>,
+    storage_used: i64,
 }
 
 const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, suspended_at,
-            suspension_reason, created_at FROM users";
+            suspension_reason, created_at, storage_quota,
+            (SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
+             WHERE uploader_id = users.id AND NOT deleted) AS storage_used
+            FROM users";
 
 fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
     let is_admin = state.is_admin_username(&r.username, r.home_server.as_deref());
@@ -107,6 +112,9 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
         suspended: r.suspended_at.is_some(),
         suspension_reason: r.suspension_reason,
         created_at: r.created_at,
+        storage_used_bytes: r.storage_used.max(0) as u64,
+        quota_bytes: super::attachments::effective_quota(state, r.storage_quota),
+        quota_override: r.storage_quota.is_some(),
     }
 }
 
@@ -226,4 +234,45 @@ pub async fn delete_guild(
     );
     tracing::warn!(%guild_id, operator = %me, "guild deleted by operator");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /admin/users/{user}/quota`: a storage quota for one user.
+pub async fn set_quota(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+    Json(req): Json<SetQuotaRequest>,
+) -> ApiResult<Json<AdminUser>> {
+    let stored = match req.quota_bytes {
+        None => -1,
+        Some(q) => i64::try_from(q)
+            .map_err(|_| ApiError::bad_request("invalid_field", "quota is too large"))?,
+    };
+    store_quota(&state, me, user_id, Some(stored)).await
+}
+
+/// `DELETE /admin/users/{user}/quota`: back to the server default.
+pub async fn reset_quota(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<AdminUser>> {
+    store_quota(&state, me, user_id, None).await
+}
+
+async fn store_quota(
+    state: &AppState,
+    me: Snowflake,
+    user_id: Snowflake,
+    stored: Option<i64>,
+) -> ApiResult<Json<AdminUser>> {
+    require_admin(state, me).await?;
+    fetch_admin_user(state, user_id).await?;
+    sqlx::query("UPDATE users SET storage_quota = $2 WHERE id = $1")
+        .bind(db_id(user_id))
+        .bind(stored)
+        .execute(&state.db)
+        .await?;
+    tracing::warn!(%user_id, operator = %me, quota = ?stored, "storage quota changed");
+    Ok(Json(fetch_admin_user(state, user_id).await?))
 }

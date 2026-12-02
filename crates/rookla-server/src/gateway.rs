@@ -297,7 +297,10 @@ impl Session {
                     Route::Skip
                 }
             }
-            ServerEvent::MessageDelete { channel_id, .. } if guild_topic => {
+            ServerEvent::MessageDelete { channel_id, .. }
+            | ServerEvent::AttachmentDelete { channel_id, .. }
+                if guild_topic =>
+            {
                 if self.can_view(*channel_id) {
                     Route::Forward
                 } else {
