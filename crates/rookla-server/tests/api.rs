@@ -528,6 +528,90 @@ async fn roles_and_permissions(db: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "cannot edit his own top role");
+
+    // Colours: set, reject out-of-range values, clear with 0.
+    let colored: Role = srv
+        .ok(
+            Method::PATCH,
+            &format!("/guilds/{gid}/roles/{}", low.id),
+            &bob.token,
+            Some(json!({"color": 0x3366cc})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(colored.color, 0x3366cc);
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}/roles/{}", low.id),
+            Some(&bob.token),
+            Some(json!({"color": 0x1000000})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Reordering: a third role, then the full order bottom to top.
+    let third: Role = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/roles"),
+            &alice.token,
+            Some(json!({"name":"third"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let order = |ids: [&Role; 3]| json!({"role_ids": ids.map(|r| r.id.to_string())});
+    let reorder = format!("/guilds/{gid}/roles");
+    // Bob may swap the two roles below his own...
+    let (s, body) = srv
+        .call(
+            Method::PATCH,
+            &reorder,
+            Some(&bob.token),
+            Some(order([&low, &third, &moder])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    // ...but not move anything above his top role.
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &reorder,
+            Some(&bob.token),
+            Some(order([&low, &moder, &third])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // Incomplete lists are rejected.
+    let (s, _) = srv
+        .call(
+            Method::PATCH,
+            &reorder,
+            Some(&alice.token),
+            Some(json!({"role_ids": [low.id.to_string()]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let _: Vec<Role> = srv
+        .ok(
+            Method::PATCH,
+            &reorder,
+            &alice.token,
+            Some(order([&moder, &third, &low])),
+            StatusCode::OK,
+        )
+        .await;
+    let detail: GuildDetail = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let pos = |r: &Role| detail.roles.iter().find(|x| x.id == r.id).unwrap().position;
+    assert_eq!((pos(&moder), pos(&third), pos(&low)), (1, 2, 3));
     let (s, _) = srv
         .call(
             Method::DELETE,

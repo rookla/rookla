@@ -99,7 +99,8 @@
       "title": "Join a guild",
       "code": "Invite",
       "placeholder": "code@chat.example.org",
-      "preview": "{{name}} · {{count}} members",
+      "preview_one": "{{name}} · {{count}} member",
+      "preview_other": "{{name}} · {{count}} members",
       "join": "Join",
       "check": "Check invite",
       "remote": "on {{server}}",
@@ -214,7 +215,11 @@
       "confirmDelete": "Really delete the role {{name}}?",
       "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole guild.",
       "mentionable": "Anyone can mention this role",
-      "mentionableHint": "Otherwise only members with “Mention everyone” can."
+      "mentionableHint": "Otherwise only members with “Mention everyone” can.",
+      "color": "Colour",
+      "noColor": "No colour",
+      "moveUp": "Move {{name}} up",
+      "moveDown": "Move {{name}} down"
     },
     "members": {
       "addRole": "+ Role",

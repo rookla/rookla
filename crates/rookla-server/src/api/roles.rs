@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use rookla_proto::api::{limits, CreateRoleRequest, Role, UpdateRoleRequest};
+use rookla_proto::api::{limits, CreateRoleRequest, ReorderRolesRequest, Role, UpdateRoleRequest};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 
@@ -21,7 +21,17 @@ use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, AppState};
 
-const ROLE_COLUMNS: &str = "id, guild_id, name, permissions, position, mentionable";
+const ROLE_COLUMNS: &str = "id, guild_id, name, permissions, position, mentionable, color";
+
+fn check_color(color: u32) -> ApiResult<i32> {
+    if color > 0xFF_FFFF {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "color must be 0xRRGGBB",
+        ));
+    }
+    Ok(color as i32)
+}
 
 fn check_grantable(access: &GuildAccess, wanted: Permissions) -> ApiResult<()> {
     if access.permissions.has(Permissions::ADMINISTRATOR) || wanted.0 & !access.permissions.0 == 0 {
@@ -66,6 +76,7 @@ pub async fn create(
     let name = validate_text(&req.name, limits::ROLE_NAME_MAX, "name")?;
     let permissions = req.permissions.truncate();
     check_grantable(&access, permissions)?;
+    let color = check_color(req.color)?;
 
     // New roles go to the bottom, directly above @everyone.
     let mut tx = state.db.begin().await?;
@@ -74,8 +85,8 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     let row: RoleRow = sqlx::query_as(&format!(
-        "INSERT INTO roles (id, guild_id, name, permissions, position, mentionable)
-         VALUES ($1, $2, $3, $4, 1, $5)
+        "INSERT INTO roles (id, guild_id, name, permissions, position, mentionable, color)
+         VALUES ($1, $2, $3, $4, 1, $5, $6)
          RETURNING {ROLE_COLUMNS}"
     ))
     .bind(db_id(state.ids.next()))
@@ -83,6 +94,7 @@ pub async fn create(
     .bind(&name)
     .bind(permissions.0 as i64)
     .bind(req.mentionable)
+    .bind(color)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -131,6 +143,7 @@ pub async fn update(
     if let Some(p) = permissions {
         check_grantable(&access, p)?;
     }
+    let color = req.color.map(check_color).transpose()?;
     let position = match req.position {
         Some(_) if is_everyone => {
             return Err(ApiError::bad_request(
@@ -146,7 +159,8 @@ pub async fn update(
         "UPDATE roles SET name = COALESCE($3, name),
                           permissions = COALESCE($4, permissions),
                           position = COALESCE($5, position),
-                          mentionable = COALESCE($6, mentionable)
+                          mentionable = COALESCE($6, mentionable),
+                          color = COALESCE($7, color)
          WHERE id = $1 AND guild_id = $2 RETURNING {ROLE_COLUMNS}"
     ))
     .bind(db_id(role_id))
@@ -155,6 +169,7 @@ pub async fn update(
     .bind(permissions.map(|p| p.0 as i64))
     .bind(position)
     .bind(req.mentionable)
+    .bind(color)
     .fetch_one(&state.db)
     .await?;
 
@@ -174,6 +189,84 @@ pub async fn update(
     )
     .await;
     Ok(Json(role))
+}
+
+/// Reorders all roles at once (positions 1..n, bottom to top), so
+/// positions never collide. Roles at or above the caller's top role must
+/// keep their place.
+pub async fn reorder(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+    Json(req): Json<ReorderRolesRequest>,
+) -> ApiResult<Json<Vec<Role>>> {
+    let access = guild_access(&state.db, guild_id, me)
+        .await?
+        .require(Permissions::MANAGE_ROLES)?;
+    let mut tx = state.db.begin().await?;
+    // Lock the guild's roles so concurrent edits can't interleave.
+    let current: Vec<RoleRow> = sqlx::query_as(&format!(
+        "SELECT {ROLE_COLUMNS} FROM roles WHERE guild_id = $1 AND id <> $1
+         ORDER BY position, id FOR UPDATE"
+    ))
+    .bind(db_id(guild_id))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut wanted: Vec<i64> = req.role_ids.iter().map(|id| db_id(*id)).collect();
+    let mut have: Vec<i64> = current.iter().map(|r| r.id).collect();
+    let order = wanted.clone();
+    wanted.sort_unstable();
+    have.sort_unstable();
+    if wanted != have {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "role_ids must list every role except @everyone exactly once",
+        ));
+    }
+    let mut changed = Vec::new();
+    for (index, id) in order.iter().enumerate() {
+        let new_position = index as i32 + 1;
+        let old = current.iter().find(|r| r.id == *id).expect("checked above");
+        // Old positions may collide; compare by rank for roles at the top.
+        let old_rank = current.iter().position(|r| r.id == *id).expect("checked") as i32 + 1;
+        let protected = old.position >= access.top_position || new_position >= access.top_position;
+        if protected && old_rank != new_position {
+            return Err(ApiError::forbidden());
+        }
+        if old.position != new_position {
+            changed.push((*id, new_position));
+        }
+    }
+    let mut roles = Vec::new();
+    for (id, position) in changed {
+        let row: RoleRow = sqlx::query_as(&format!(
+            "UPDATE roles SET position = $2 WHERE id = $1 RETURNING {ROLE_COLUMNS}"
+        ))
+        .bind(id)
+        .bind(position)
+        .fetch_one(&mut *tx)
+        .await?;
+        roles.push(Role::from(row));
+    }
+    tx.commit().await?;
+    for role in &roles {
+        state.bus.publish(
+            Topic::Guild(guild_id),
+            ServerEvent::RoleUpdate(role.clone()),
+        );
+    }
+    if !roles.is_empty() {
+        crate::audit::record(
+            &state,
+            guild_id,
+            me,
+            crate::audit::action::ROLE_UPDATE,
+            None,
+            &[("reordered", &roles.len().to_string())],
+        )
+        .await;
+    }
+    Ok(Json(roles))
 }
 
 pub async fn delete(

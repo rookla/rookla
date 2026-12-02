@@ -77,6 +77,8 @@ export interface Role {
   position: number;
   /** Everyone may mention it (others need MENTION_EVERYONE). */
   mentionable?: boolean;
+  /** Display colour 0xRRGGBB; 0 = none. */
+  color?: number;
 }
 
 export interface Member {

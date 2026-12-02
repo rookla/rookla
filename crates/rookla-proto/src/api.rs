@@ -134,6 +134,9 @@ pub struct Role {
     /// Everyone may mention this role (others need `MENTION_EVERYONE`).
     #[serde(default)]
     pub mentionable: bool,
+    /// Display colour `0xRRGGBB`; 0 means none.
+    #[serde(default)]
+    pub color: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +444,8 @@ pub struct CreateRoleRequest {
     pub permissions: Permissions,
     #[serde(default)]
     pub mentionable: bool,
+    #[serde(default)]
+    pub color: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,6 +455,16 @@ pub struct UpdateRoleRequest {
     pub position: Option<i32>,
     #[serde(default)]
     pub mentionable: Option<bool>,
+    /// `0xRRGGBB`, or 0 to remove the colour.
+    #[serde(default)]
+    pub color: Option<u32>,
+}
+
+/// `PATCH /guilds/{id}/roles`: the new order of all roles except
+/// `@everyone`, from the bottom (position 1) to the top.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReorderRolesRequest {
+    pub role_ids: Vec<Snowflake>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

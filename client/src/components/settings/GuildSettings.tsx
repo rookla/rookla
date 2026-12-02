@@ -8,6 +8,7 @@ import { useApiFor } from "../../store/session";
 import { Avatar, errorText, Modal } from "../common";
 import { confirmDialog } from "../dialogs";
 import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
+import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
 
 type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
@@ -74,9 +75,14 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
   const [name, setName] = useState(role.name);
   const [permissions, setPermissions] = useState(role.permissions);
   const [mentionable, setMentionable] = useState(!!role.mentionable);
+  const [color, setColor] = useState(role.color ?? 0);
   const { error, busy, run } = useAction();
   const isEveryone = role.id === guild.id;
-  const dirty = name !== role.name || permissions !== role.permissions || mentionable !== !!role.mentionable;
+  const dirty =
+    name !== role.name ||
+    permissions !== role.permissions ||
+    mentionable !== !!role.mentionable ||
+    color !== (role.color ?? 0);
 
   const save = () =>
     void run(async () => {
@@ -84,6 +90,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
         name: isEveryone || name === role.name ? undefined : name.trim(),
         permissions,
         mentionable: isEveryone ? undefined : mentionable,
+        color: isEveryone ? undefined : color,
       });
       useChat.getState().apply({ t: "ROLE_UPDATE", d: updated }, guild.server);
     });
@@ -113,6 +120,24 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
         />
       </label>
       {isEveryone && <p className="muted small">{t("settings.roles.everyoneHint")}</p>}
+      {!isEveryone && (
+        <div className="role-color">
+          <label>
+            {t("settings.roles.color")}{" "}
+            <input
+              type="color"
+              value={roleColorCss(color) ?? "#99aab5"}
+              disabled={!canManage}
+              onChange={(e) => setColor(parseRoleColor(e.target.value) || 1)}
+            />
+          </label>
+          {color !== 0 && canManage && (
+            <button type="button" className="link-button" onClick={() => setColor(0)}>
+              {t("settings.roles.noColor")}
+            </button>
+          )}
+        </div>
+      )}
       {!isEveryone && (
         <label className="check-row">
           <input
@@ -154,6 +179,17 @@ function Roles({ guild }: { guild: GuildEntry }) {
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
   const role = guild.roles.find((r) => r.id === selected) ?? roles[0];
 
+  const [dragging, setDragging] = useState<string | null>(null);
+  const movable = roles.filter((r) => r.id !== guild.id);
+
+  const move = (roleId: string, targetIndex: number) =>
+    void run(async () => {
+      const ids = reorderedRoleIds(guild.roles, guild.id, roleId, targetIndex);
+      for (const updated of await api.reorderRoles(guild.id, ids)) {
+        useChat.getState().apply({ t: "ROLE_UPDATE", d: updated }, guild.server);
+      }
+    });
+
   const create = () =>
     void run(async () => {
       const created = await api.createRole(guild.id, t("settings.roles.newName"));
@@ -165,13 +201,58 @@ function Roles({ guild }: { guild: GuildEntry }) {
     <div className="split">
       <div className="split-list">
         <ul className="channel-list">
-          {roles.map((r) => (
-            <li key={r.id}>
-              <button type="button" className={r.id === role?.id ? "active" : ""} onClick={() => setSelected(r.id)}>
-                {r.name}
-              </button>
-            </li>
-          ))}
+          {roles.map((r) => {
+            const index = movable.findIndex((m) => m.id === r.id);
+            const draggable = canManage && index >= 0;
+            return (
+              <li
+                key={r.id}
+                className={`role-item${dragging === r.id ? " dragging" : ""}`}
+                draggable={draggable}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = "move";
+                  setDragging(r.id);
+                }}
+                onDragEnd={() => setDragging(null)}
+                onDragOver={(e) => {
+                  if (dragging && index >= 0) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragging && dragging !== r.id && index >= 0) move(dragging, index);
+                  setDragging(null);
+                }}
+              >
+                <button type="button" className={r.id === role?.id ? "active" : ""} onClick={() => setSelected(r.id)}>
+                  <span style={{ color: roleColorCss(r.color) }}>{r.name}</span>
+                </button>
+                {draggable && (
+                  <span className="role-move">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      disabled={busy || index === 0}
+                      onClick={() => move(r.id, index - 1)}
+                      aria-label={t("settings.roles.moveUp", { name: r.name })}
+                      title={t("settings.roles.moveUp", { name: r.name })}
+                    >
+                      ▲
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      disabled={busy || index === movable.length - 1}
+                      onClick={() => move(r.id, index + 1)}
+                      aria-label={t("settings.roles.moveDown", { name: r.name })}
+                      title={t("settings.roles.moveDown", { name: r.name })}
+                    >
+                      ▼
+                    </button>
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
         {canManage && (
           <button type="button" className="secondary full" onClick={create} disabled={busy}>

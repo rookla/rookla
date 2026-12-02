@@ -13,4 +13,19 @@ describe("locales", () => {
   it("German has exactly the same keys as English", () => {
     expect(keys(de).sort()).toEqual(keys(en).sort());
   });
+
+  it("plural keys come in _one/_other pairs", () => {
+    const all = keys(en);
+    for (const key of all.filter((k) => k.endsWith("_one"))) {
+      expect(all).toContain(key.replace(/_one$/, "_other"));
+    }
+  });
+
+  it("strings with a count use plural keys", () => {
+    // Counts that can be 1 must not read "1 members"; titles like
+    // "Members — 3" are fine without.
+    const singular = ["modal.joinGuild.preview"];
+    const all = keys(en);
+    for (const key of singular) expect(all).toContain(`${key}_one`);
+  });
 });

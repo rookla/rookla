@@ -39,6 +39,7 @@ import { encryptFile } from "../e2ee/files";
 import type { FileRef } from "../e2ee/payload";
 import { inspectImage } from "../media";
 import { cleanFileBytes } from "../metadata";
+import { memberColor } from "../roles";
 import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
 import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
@@ -109,6 +110,12 @@ function MessageItem({
   const [reveal, setReveal] = useState(false);
   const [draft, setDraft] = useState("");
   const own = me?.handle === message.author.handle;
+  const authorColor = useChat((s) => {
+    if (!channel.guild_id) return undefined;
+    const key = keyOf(server, channel.guild_id);
+    const member = s.members[key]?.find((m) => m.user.id === message.author.id);
+    return memberColor(member?.roles, s.guilds[key]?.roles ?? []);
+  });
   const hidden = useIsBlocked(message.author.handle) && !reveal;
   const blocks = useMemo(() => parseMarkdown(display.body ?? ""), [display.body]);
   const previewUrls = useMemo(() => previewLinks(blocks), [blocks]);
@@ -194,7 +201,13 @@ function MessageItem({
       <div className="message-body">
         {!grouped && (
           <div className="message-meta">
-            <button type="button" className="author" title={message.author.handle} onClick={() => setCard(true)}>
+            <button
+              type="button"
+              className="author"
+              title={message.author.handle}
+              style={{ color: authorColor }}
+              onClick={() => setCard(true)}
+            >
               {message.author.display_name}
             </button>
             <time dateTime={message.created_at}>{fmt.format(time)}</time>

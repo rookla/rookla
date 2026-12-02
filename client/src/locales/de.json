@@ -99,7 +99,8 @@
       "title": "Community beitreten",
       "code": "Einladung",
       "placeholder": "code@chat.example.org",
-      "preview": "{{name}} · {{count}} Mitglieder",
+      "preview_one": "{{name}} · {{count}} Mitglied",
+      "preview_other": "{{name}} · {{count}} Mitglieder",
       "join": "Beitreten",
       "check": "Einladung prüfen",
       "remote": "auf {{server}}",
@@ -214,7 +215,11 @@
       "confirmDelete": "Die Rolle {{name}} wirklich löschen?",
       "everyoneHint": "@everyone gilt für alle Mitglieder. Ihre Berechtigungen sind die Grundlage für die ganze Community.",
       "mentionable": "Jede Person darf diese Rolle erwähnen",
-      "mentionableHint": "Sonst nur Mitglieder mit „Alle erwähnen“."
+      "mentionableHint": "Sonst nur Mitglieder mit „Alle erwähnen“.",
+      "color": "Farbe",
+      "noColor": "Keine Farbe",
+      "moveUp": "{{name}} nach oben",
+      "moveDown": "{{name}} nach unten"
     },
     "members": {
       "addRole": "+ Rolle",

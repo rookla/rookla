@@ -2288,3 +2288,37 @@ kbd {
   margin: 0;
   padding: 0;
 }
+
+.role-item {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.role-item > button:first-child {
+  flex: 1;
+}
+
+.role-item[draggable="true"] {
+  cursor: grab;
+}
+
+.role-item.dragging {
+  opacity: 0.5;
+}
+
+.role-move {
+  display: flex;
+  gap: 0.1rem;
+}
+
+.role-move .icon-button {
+  font-size: 0.6rem;
+  padding: 0.15rem 0.3rem;
+}
+
+.role-color {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}

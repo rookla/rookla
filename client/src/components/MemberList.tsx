@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type User } from "../api/types";
 import { useChat } from "../store/chat";
+import { memberColor } from "../roles";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
 import { Avatar } from "./common";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
@@ -44,7 +45,7 @@ export function MemberList({ guildId }: { guildId: string }) {
                 <Avatar name={m.user.display_name} user={m.user} size={28} />
                 <div>
                   <div className="user-name">
-                    {m.user.display_name}
+                    <span style={{ color: memberColor(m.roles, guild.roles) }}>{m.user.display_name}</span>
                     {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
                     {blocked?.includes(m.user.handle) && <span className="badge">{t("privacy.blocked")}</span>}
                   </div>

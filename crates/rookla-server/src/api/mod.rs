@@ -125,7 +125,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
             put(roles::assign).delete(roles::unassign),
         )
-        .route("/guilds/{guild_id}/roles", post(roles::create))
+        .route(
+            "/guilds/{guild_id}/roles",
+            post(roles::create).patch(roles::reorder),
+        )
         .route(
             "/guilds/{guild_id}/roles/{role_id}",
             patch(roles::update).delete(roles::delete),
@@ -445,6 +448,7 @@ pub struct RoleRow {
     pub permissions: i64,
     pub position: i32,
     pub mentionable: bool,
+    pub color: i32,
 }
 
 impl From<RoleRow> for Role {
@@ -456,6 +460,7 @@ impl From<RoleRow> for Role {
             permissions: Permissions(row.permissions as u64),
             position: row.position,
             mentionable: row.mentionable,
+            color: row.color as u32 & 0xFF_FFFF,
         }
     }
 }
@@ -473,7 +478,7 @@ pub async fn load_guild_detail(
             .fetch_one(&state.db)
             .await?;
     let roles: Vec<RoleRow> = sqlx::query_as(
-        "SELECT id, guild_id, name, permissions, position, mentionable FROM roles
+        "SELECT id, guild_id, name, permissions, position, mentionable, color FROM roles
          WHERE guild_id = $1 ORDER BY position, id",
     )
     .bind(db_id(guild_id))

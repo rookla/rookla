@@ -308,9 +308,12 @@ export class ApiClient {
   updateRole = (
     guildId: string,
     roleId: string,
-    patch: { name?: string; permissions?: string; mentionable?: boolean },
+    patch: { name?: string; permissions?: string; mentionable?: boolean; color?: number },
   ) =>
     this.request<Role>("PATCH", `/guilds/${guildId}/roles/${roleId}`, patch);
+  /** New order of all roles except @everyone, bottom to top. */
+  reorderRoles = (guildId: string, roleIds: string[]) =>
+    this.request<Role[]>("PATCH", `/guilds/${guildId}/roles`, { role_ids: roleIds });
   deleteRole = (guildId: string, roleId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/roles/${roleId}`);
   assignRole = (guildId: string, userId: string, roleId: string) =>

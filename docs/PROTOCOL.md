@@ -97,9 +97,13 @@ existence is not revealed.
 | DELETE | `/guilds/{id}` | owner |
 | GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
-| POST   | `/guilds/{id}/roles` `{name, permissions?}` | MANAGE_ROLES |
-| PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?}` | MANAGE_ROLES |
+| POST   | `/guilds/{id}/roles` `{name, permissions?, mentionable?, color?}` | MANAGE_ROLES |
+| PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?, mentionable?, color?}` | MANAGE_ROLES |
+| PATCH  | `/guilds/{id}/roles` `{role_ids}`: all roles except `@everyone`, bottom to top; renumbers positions 1..n, roles at or above the caller's top role must keep their place; returns the changed roles | MANAGE_ROLES |
 | DELETE | `/guilds/{id}/roles/{role}` | MANAGE_ROLES |
+
+`color` is `0xRRGGBB` as a number, 0 for none; names show the colour of a
+member's highest coloured role.
 | PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
 | POST   | `/guilds/{id}/channels` `{name, topic?, kind?}` (`text` or `voice`) | MANAGE_CHANNELS |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?}` | MANAGE_CHANNELS |
