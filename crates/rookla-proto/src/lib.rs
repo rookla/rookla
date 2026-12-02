@@ -14,7 +14,7 @@ pub mod permissions;
 pub mod user_id;
 pub mod voice;
 
-pub use discovery::{PublicSigningKey, WellKnown, WellKnownDelegation};
+pub use discovery::{PublicSigningKey, WellKnown, WellKnownDelegation, RETIRED_KEY_GRACE_SECS};
 pub use id::Snowflake;
 pub use permissions::Permissions;
 pub use user_id::{UserId, UserIdError};

@@ -53,6 +53,15 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
             .await
             .context("loading suspended users")?;
     let state = build_state(config, key, db)?;
+    let recertified = api::e2ee::recertify_devices(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("re-certifying devices: {}", e.message))?;
+    if recertified > 0 {
+        tracing::info!(
+            devices = recertified,
+            "re-certified devices with the new signing key"
+        );
+    }
     state
         .guard
         .load_suspended(suspended.into_iter().map(state::sf));

@@ -113,6 +113,11 @@ impl E2eeDevice {
         self.0.me().map(to_json)
     }
 
+    /// The installed `DeviceCertificate` JSON, else `undefined`.
+    pub fn certificate(&self) -> Option<String> {
+        self.0.certificate().map(to_json)
+    }
+
     /// Installs a certificate (`DeviceCertificate` JSON), verified against
     /// `serverKeys` (`{server: PublicSigningKey[]}` JSON).
     #[wasm_bindgen(js_name = setCertificate)]
@@ -209,6 +214,19 @@ impl E2eeDevice {
             .map_err(js)
     }
 
+    #[wasm_bindgen(js_name = credentialOutdated)]
+    pub fn credential_outdated(&self, group_id: &str) -> Result<bool, JsError> {
+        self.0.credential_outdated(&group(group_id)?).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = refreshCredential)]
+    pub fn refresh_credential(&mut self, group_id: &str) -> Result<String, JsError> {
+        self.0
+            .refresh_credential(&group(group_id)?)
+            .map(commit_json)
+            .map_err(js)
+    }
+
     #[wasm_bindgen(js_name = joinExternal)]
     pub fn join_external(
         &mut self,
@@ -220,6 +238,11 @@ impl E2eeDevice {
             .join_external(&group(group_id)?, group_info, &trust(trust_json)?)
             .map(commit_json)
             .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = hasPendingCommit)]
+    pub fn has_pending_commit(&self, group_id: &str) -> Result<bool, JsError> {
+        self.0.has_pending_commit(&group(group_id)?).map_err(js)
     }
 
     #[wasm_bindgen(js_name = mergePending)]
@@ -258,17 +281,25 @@ impl E2eeDevice {
     }
 
     /// Returns the processed message as JSON tagged by `kind`
-    /// (`application`, `commit`, `stale`, `own`).
+    /// (`application`, `commit`, `stale`, `own`). Fails with
+    /// `unknown_server_key` before using up the message if a member's
+    /// certificate names a key missing from `trust`; retry with fresh keys
+    /// and `freshKeys` set.
     pub fn process(
         &mut self,
         group_id: &str,
         data: &str,
         trust_json: &str,
+        fresh_keys: Option<bool>,
     ) -> Result<String, JsError> {
-        let processed = self
-            .0
-            .process(&group(group_id)?, data, &trust(trust_json)?)
-            .map_err(js)?;
+        let gid = group(group_id)?;
+        let trust = trust(trust_json)?;
+        let processed = if fresh_keys == Some(true) {
+            self.0.process_with_fresh_keys(&gid, data, &trust)
+        } else {
+            self.0.process(&gid, data, &trust)
+        }
+        .map_err(js)?;
         let out = match processed {
             Processed::Application {
                 sender,

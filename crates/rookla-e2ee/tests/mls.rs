@@ -29,6 +29,7 @@ impl Server {
             key_id: format!("k{}", self.name),
             algorithm: "ed25519".into(),
             public_key: URL_SAFE_NO_PAD.encode(self.key.verifying_key().as_bytes()),
+            retired_at: None,
         }
     }
 
@@ -442,4 +443,164 @@ fn old_key_packages_are_pruned() {
     bob1.device
         .join_welcome(&group, add.welcome.as_ref().unwrap(), &trust)
         .unwrap();
+}
+
+#[test]
+fn server_key_rotation_and_recertification() {
+    let old = Server::new("a.example", 1);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let trust_with = |keys: Vec<PublicSigningKey>| Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: HashMap::from([("a.example".to_owned(), keys)]),
+    };
+    let group = dm_group_id("a.example", Snowflake(7));
+    let mut alice1 = client(&old, &alice, 1);
+    let mut bob1 = client(&old, &bob, 2);
+    let trust = trust_with(vec![old.public()]);
+    let kp = claim(&mut bob1);
+    let create = alice1.device.create_group(&group, &[kp], &trust).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    bob1.device
+        .join_welcome(&group, create.welcome.as_ref().unwrap(), &trust)
+        .unwrap();
+
+    // The server rotates its key. The old one stays published as retired.
+    let new = Server {
+        name: "a.example".into(),
+        key: SigningKey::from_bytes(&[9; 32]),
+    };
+    let mut new_public = new.public();
+    new_public.key_id = "knew".into();
+    let mut retired = old.public();
+    retired.retired_at = Some(50);
+    let rotated = trust_with(vec![new_public.clone(), retired.clone()]);
+    // Old certificates (issued before the rotation) still verify.
+    let out = alice1.device.encrypt(&group, b"still fine").unwrap();
+    app(bob1.device.process(&group, &out.data, &rotated).unwrap());
+    // With outdated keys (missing a member's key id), processing stops
+    // before the message key is used, so a retry with fresh keys works.
+    let out = alice1.device.encrypt(&group, b"retry").unwrap();
+    let mut stale = trust_with(vec![new_public.clone()]);
+    stale.server_keys.get_mut("a.example").unwrap()[0].key_id = "kunknown".into();
+    assert!(matches!(
+        bob1.device.process(&group, &out.data, &stale),
+        Err(rookla_e2ee::Error::UnknownServerKey(_))
+    ));
+    app(bob1.device.process(&group, &out.data, &rotated).unwrap());
+    // A certificate claiming the retired key but issued after it is refused.
+    let mut late = old.certify(&alice, 1, &alice1.device.signature_key());
+    let mut payload: DeviceCertificatePayload = serde_json::from_str(&late.payload).unwrap();
+    payload.issued_at = 60;
+    late.payload = serde_json::to_string(&payload).unwrap();
+    late.signature =
+        URL_SAFE_NO_PAD.encode(old.key.sign(&cert::signing_input(&late.payload)).to_bytes());
+    assert!(cert::verify(&late, &rotated.server_keys).is_err());
+
+    // Re-certified with the new key, Alice updates her leaf in the group.
+    let mut fresh = new.certify(&alice, 1, &alice1.device.signature_key());
+    fresh.key_id = "knew".into();
+    alice1
+        .device
+        .set_certificate(fresh, &rotated.server_keys)
+        .unwrap();
+    assert!(alice1.device.credential_outdated(&group).unwrap());
+    let refresh = alice1.device.refresh_credential(&group).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    assert!(!alice1.device.credential_outdated(&group).unwrap());
+    assert!(matches!(
+        alice1.device.refresh_credential(&group),
+        Err(rookla_e2ee::Error::Nothing)
+    ));
+
+    // Even with the old key revoked, Bob accepts the update and her
+    // messages: only the new certificate is checked.
+    let revoked = trust_with(vec![new_public]);
+    match bob1
+        .device
+        .process(&group, &refresh.commit, &revoked)
+        .unwrap()
+    {
+        Processed::Commit { sender, added, .. } => {
+            assert_eq!(sender, Some(alice1.me.clone()));
+            assert!(added.is_empty());
+        }
+        other => panic!("expected commit, got {other:?}"),
+    }
+    let out = alice1.device.encrypt(&group, b"new cert").unwrap();
+    // Bob's own leaf still names the revoked key, so the normal call stops
+    // early; after refetching the keys he processes without the pre-check.
+    assert!(matches!(
+        bob1.device.process(&group, &out.data, &revoked),
+        Err(rookla_e2ee::Error::UnknownServerKey(_))
+    ));
+    let (sender, text) = app(bob1
+        .device
+        .process_with_fresh_keys(&group, &out.data, &revoked)
+        .unwrap());
+    assert_eq!(
+        (sender, text.as_slice()),
+        (alice1.me.clone(), &b"new cert"[..])
+    );
+    // Bob still has the revoked certificate: his messages are refused
+    // until he updates too.
+    let out = bob1.device.encrypt(&group, b"old cert").unwrap();
+    assert!(alice1
+        .device
+        .process_with_fresh_keys(&group, &out.data, &revoked)
+        .is_err());
+}
+
+/// The app may stop between storing a commit and hearing the server's
+/// answer. The stored state still knows the commit: if the server took it,
+/// it comes back in the channel log and is applied; if not, the client
+/// sees the server's epoch unchanged and discards it.
+#[test]
+fn pending_commit_survives_a_restart() {
+    let a = Server::new("a.example", 1);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let trust = Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: keys(&[&a]),
+    };
+    let group = dm_group_id("a.example", Snowflake(9));
+    let mut alice1 = client(&a, &alice, 1);
+    let mut bob1 = client(&a, &bob, 2);
+    let kp = claim(&mut bob1);
+    let create = alice1.device.create_group(&group, &[kp], &trust).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    bob1.device
+        .join_welcome(&group, create.welcome.as_ref().unwrap(), &trust)
+        .unwrap();
+    let restart = |c: &mut Client| {
+        c.device = Device::import_state(&c.device.export_state()).unwrap();
+    };
+
+    // Accepted: the commit comes back in the log after the restart.
+    let mut bob2 = client(&a, &bob, 3);
+    let kp = claim(&mut bob2);
+    let add = alice1.device.add_members(&group, &[kp], &trust).unwrap();
+    restart(&mut alice1);
+    assert!(alice1.device.has_pending_commit(&group).unwrap());
+    assert!(alice1.device.encrypt(&group, b"blocked").is_err());
+    match alice1.device.process(&group, &add.commit, &trust).unwrap() {
+        Processed::Commit { epoch, .. } => assert_eq!(epoch, 2),
+        other => panic!("expected own commit, got {other:?}"),
+    }
+    assert!(!alice1.device.has_pending_commit(&group).unwrap());
+    deliver(&mut [&mut bob1], &group, &add, &trust);
+
+    // Not accepted: the epoch didn't move, so the commit is discarded and
+    // the group works as before.
+    let mut bob3 = client(&a, &bob, 4);
+    let kp = claim(&mut bob3);
+    let _lost = alice1.device.add_members(&group, &[kp], &trust).unwrap();
+    restart(&mut alice1);
+    assert!(alice1.device.has_pending_commit(&group).unwrap());
+    assert_eq!(alice1.device.epoch(&group).unwrap(), 2);
+    alice1.device.discard_pending(&group).unwrap();
+    assert!(!alice1.device.has_pending_commit(&group).unwrap());
+    let out = alice1.device.encrypt(&group, b"after restart").unwrap();
+    app(bob1.device.process(&group, &out.data, &trust).unwrap());
 }

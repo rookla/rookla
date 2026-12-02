@@ -143,6 +143,6 @@ async fn well_known(State(state): State<Arc<AppState>>) -> Json<WellKnown> {
         server_name: state.config.server_name.clone(),
         api_base_url: format!("{}/api/v0", state.config.public_url),
         protocol_version: PROTOCOL_VERSION.to_owned(),
-        signing_keys: vec![state.key.public()],
+        signing_keys: state.key.published(),
     })
 }

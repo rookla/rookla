@@ -1386,3 +1386,103 @@ async fn deleted_encrypted_messages_leave_tombstones(db: PgPool) {
         vec![second.id]
     );
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn key_rotation_recertifies_devices(db: PgPool) {
+    use rookla_proto::e2ee::DeviceCertificate;
+    use rookla_server::keys::{RetiredKey, ServerKey};
+
+    let pool = db.clone();
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register_open("alice").await;
+    let client = device(&srv, &alice, "laptop").await;
+    let old = ServerKey::from_signing_key(srv.signing_key.clone());
+    let cert_of = |pool: PgPool, id: Snowflake| async move {
+        let text: String = sqlx::query_scalar("SELECT certificate FROM devices WHERE id = $1")
+            .bind(id.0 as i64)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        serde_json::from_str::<DeviceCertificate>(&text).unwrap()
+    };
+    let packages = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM key_packages")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        cert_of(pool.clone(), client.device.id).await.key_id,
+        old.key_id()
+    );
+
+    // Rotation: the same database behind a new key, the old one retired.
+    let retired = RetiredKey {
+        key_id: old.key_id().to_owned(),
+        public_key: old.public().public_key,
+        retired_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+    };
+    let rotated = common::spawn_full(db.clone(), |_| {}, |k| k.with_retired(vec![retired])).await;
+    let doc: WellKnown = reqwest::get(rotated.url("/.well-known/rookla"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(doc.signing_keys.len(), 2);
+    assert!(doc.signing_keys[0].retired_at.is_none());
+    assert_eq!(doc.signing_keys[1].key_id, old.key_id());
+    assert!(doc.signing_keys[1].retired_at.is_some());
+
+    let n = rookla_server::api::e2ee::recertify_devices(&rotated.state)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let fresh = cert_of(pool.clone(), client.device.id).await;
+    assert_eq!(fresh.key_id, rotated.state.key.key_id());
+    // The new certificate verifies against the new key; the old key
+    // packages stay usable because the old key is still published.
+    let mut keys = HashMap::new();
+    keys.insert(
+        alice
+            .handle
+            .parse::<UserId>()
+            .unwrap()
+            .server_name()
+            .to_owned(),
+        doc.signing_keys,
+    );
+    let mut mls = client.mls;
+    mls.set_certificate(fresh, &keys).unwrap();
+    assert_eq!(packages(pool.clone()).await, 4);
+    // Running it again changes nothing.
+    assert_eq!(
+        rookla_server::api::e2ee::recertify_devices(&rotated.state)
+            .await
+            .unwrap(),
+        0
+    );
+
+    assert_eq!(
+        rookla_server::api::e2ee::purge_unverifiable_key_packages(&rotated.state)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Once the old key is revoked, the key packages it certified go.
+    let revoked = common::spawn_full(db, |_| {}, |k| k).await;
+    assert_eq!(
+        rookla_server::api::e2ee::recertify_devices(&revoked.state)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        rookla_server::api::e2ee::purge_unverifiable_key_packages(&revoked.state)
+            .await
+            .unwrap(),
+        4
+    );
+    assert_eq!(packages(pool).await, 0);
+}

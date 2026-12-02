@@ -190,7 +190,7 @@ impl Config {
             .trim_end_matches('/')
             .to_owned();
 
-        let data_dir = PathBuf::from(env_or("ROOKLA_DATA_DIR", "./data"));
+        let data_dir = data_dir_from_env();
 
         let database_url = env_or(
             "DATABASE_URL",
@@ -327,4 +327,9 @@ fn voice_from_env() -> Result<Option<crate::voice::VoiceConfig>> {
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_owned())
+}
+
+/// `ROOKLA_DATA_DIR`, default `./data`.
+pub fn data_dir_from_env() -> PathBuf {
+    PathBuf::from(env_or("ROOKLA_DATA_DIR", "./data"))
 }

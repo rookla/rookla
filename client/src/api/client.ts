@@ -150,6 +150,14 @@ export class ApiClient {
     this.onSessionLost();
   }
 
+  /**
+   * Forgets the access token the server just rejected (for example after
+   * it rotated its signing key), so the next call refreshes it.
+   */
+  dropAccessToken(rejected: string) {
+    if (this.accessToken === rejected) this.accessToken = null;
+  }
+
   /** Returns a valid access token, refreshing if needed. */
   async getAccessToken(): Promise<string> {
     if (this.accessToken && Date.now() < this.accessExpiresAt) return this.accessToken;

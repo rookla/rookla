@@ -14,7 +14,9 @@ pub struct WellKnown {
     pub api_base_url: String,
     /// Protocol version implemented by the server.
     pub protocol_version: String,
-    /// Currently valid signing keys.
+    /// Signing keys. Exactly one has no `retired_at`: the key the server
+    /// signs with now. Retired keys stay published so device certificates
+    /// they signed keep verifying.
     pub signing_keys: Vec<PublicSigningKey>,
 }
 
@@ -39,4 +41,13 @@ pub struct PublicSigningKey {
     pub algorithm: String,
     /// Raw public key, base64url without padding.
     pub public_key: String,
+    /// Unix seconds when the key was replaced by a new one. A retired key
+    /// only verifies device certificates issued before that time; signed
+    /// requests and tokens are accepted for [`RETIRED_KEY_GRACE_SECS`]
+    /// after it (in flight during the rotation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<i64>,
 }
+
+/// How long a retired key still verifies requests and tokens.
+pub const RETIRED_KEY_GRACE_SECS: i64 = 60 * 60;

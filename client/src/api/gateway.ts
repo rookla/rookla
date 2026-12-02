@@ -102,7 +102,9 @@ export class Gateway {
         return;
       }
       if (ev.code === INVALID_TOKEN) {
-        // Access token expired between fetch and identify; get a new one.
+        // The access token expired between fetch and identify, or the
+        // server no longer accepts its signature (key rotation): get a new one.
+        this.api.dropAccessToken(token);
         this.attempts = Math.max(this.attempts, 1);
       }
       this.scheduleReconnect();

@@ -10,7 +10,7 @@ use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use reqwest::Method;
 use rookla_proto::user_id::validate_server_name;
-use rookla_proto::{WellKnown, WellKnownDelegation};
+use rookla_proto::{WellKnown, WellKnownDelegation, RETIRED_KEY_GRACE_SECS};
 
 use super::http;
 use super::policy::FederationConfig;
@@ -141,11 +141,23 @@ fn unknown_key() -> ApiError {
     )
 }
 
+/// Finds a key for verifying requests and tokens. A retired key is only
+/// accepted shortly after its rotation (requests and tokens in flight).
 fn find_key(doc: &WellKnown, key_id: &str) -> Option<Result<VerifyingKey, ApiError>> {
     let key = doc
         .signing_keys
         .iter()
         .find(|k| k.key_id == key_id && k.algorithm == "ed25519")?;
+    if let Some(retired_at) = key.retired_at {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if now > retired_at.saturating_add(RETIRED_KEY_GRACE_SECS) {
+            return Some(Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "unknown_key",
+                "signing key has been retired",
+            )));
+        }
+    }
     Some(
         URL_SAFE_NO_PAD
             .decode(&key.public_key)
@@ -154,4 +166,33 @@ fn find_key(doc: &WellKnown, key_id: &str) -> Option<Result<VerifyingKey, ApiErr
             .and_then(|b| VerifyingKey::from_bytes(&b).ok())
             .ok_or_else(|| bad_peer("invalid public key in discovery document")),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rookla_proto::PublicSigningKey;
+
+    #[test]
+    fn retired_keys_only_verify_during_the_grace_period() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let public = URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes());
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let doc = |retired_at| WellKnown {
+            server_name: "a.example".into(),
+            api_base_url: String::new(),
+            protocol_version: String::new(),
+            signing_keys: vec![PublicSigningKey {
+                key_id: "k".into(),
+                algorithm: "ed25519".into(),
+                public_key: public.clone(),
+                retired_at,
+            }],
+        };
+        assert!(find_key(&doc(None), "k").unwrap().is_ok());
+        assert!(find_key(&doc(Some(now - 60)), "k").unwrap().is_ok());
+        let late = now - RETIRED_KEY_GRACE_SECS - 60;
+        assert!(find_key(&doc(Some(late)), "k").unwrap().is_err());
+        assert!(find_key(&doc(None), "other").is_none());
+    }
 }

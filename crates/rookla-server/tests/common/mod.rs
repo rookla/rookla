@@ -40,6 +40,16 @@ pub async fn spawn(db: PgPool) -> TestServer {
 /// The user `admin` is a server operator; the auth rate limit is generous
 /// so tests can register many users from 127.0.0.1.
 pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> TestServer {
+    spawn_full(db, configure, |key| key).await
+}
+
+/// Spawns a server whose signing key the test can adjust (for example to
+/// add retired keys).
+pub async fn spawn_full(
+    db: PgPool,
+    configure: impl FnOnce(&mut Config),
+    adjust_key: impl FnOnce(ServerKey) -> ServerKey,
+) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server_name = format!("127.0.0.1:{}", addr.port());
@@ -75,7 +85,7 @@ pub async fn spawn_with(db: PgPool, configure: impl FnOnce(&mut Config)) -> Test
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();
-    let key = ServerKey::from_signing_key(signing_key.clone());
+    let key = adjust_key(ServerKey::from_signing_key(signing_key.clone()));
     let state = rookla_server::build_state(config, key, db).unwrap();
     rookla_server::voice::spawn_background(state.clone());
     let app = rookla_server::routes::router(state.clone())

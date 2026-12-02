@@ -325,21 +325,25 @@ async function loadCache(channel: ChannelEntryLike) {
 
 // ----------------------------------------------------------- server keys
 
-const keyCache = new Map<string, Promise<unknown>>();
+const keyCache = new Map<string, { at: number; keys: Promise<unknown> }>();
+/** Servers rotate their keys: refetch the discovery document now and then. */
+const KEYS_TTL_MS = 10 * 60_000;
+/** Keys used to check commits are at most this old. */
+const COMMIT_KEYS_MAX_AGE_MS = 30_000;
 /** Scheme of the home server; other servers are reached the same way. */
 let scheme = "https:";
 
-function serverKeys(server: string): Promise<unknown> {
-  let p = keyCache.get(server);
-  if (!p) {
-    p = fetchWellKnown(`${scheme}//${server}`).then((doc) => {
-      if (doc.server_name.toLowerCase() !== server.toLowerCase()) throw new Error("server name mismatch");
-      return doc.signing_keys;
-    });
-    p.catch(() => keyCache.delete(server));
-    keyCache.set(server, p);
-  }
-  return p;
+/** `maxAgeMs`: how old the cached keys may be (0 = fetch now). */
+function serverKeys(server: string, maxAgeMs = KEYS_TTL_MS): Promise<unknown> {
+  const cached = keyCache.get(server);
+  if (cached && Date.now() - cached.at < maxAgeMs) return cached.keys;
+  const keys = fetchWellKnown(`${scheme}//${server}`).then((doc) => {
+    if (doc.server_name.toLowerCase() !== server.toLowerCase()) throw new Error("server name mismatch");
+    return doc.signing_keys;
+  });
+  keys.catch(() => keyCache.delete(server));
+  keyCache.set(server, { at: Date.now(), keys });
+  return keys;
 }
 
 /** Participants of guild channels (who can see them), briefly cached. */
@@ -362,11 +366,11 @@ async function participantsOf(channel: ChannelEntryLike): Promise<string[]> {
 }
 
 /** Who may be in a channel's group, as JSON for the WebAssembly module. */
-async function trustFor(channel: ChannelEntryLike): Promise<string> {
+async function trustFor(channel: ChannelEntryLike, keysMaxAgeMs = KEYS_TTL_MS): Promise<string> {
   const participants = await participantsOf(channel);
   const servers = [...new Set(participants.map(serverOfHandle))];
   const keys: Record<string, unknown> = {};
-  for (const server of servers) keys[server] = await serverKeys(server);
+  for (const server of servers) keys[server] = await serverKeys(server, keysMaxAgeMs);
   return JSON.stringify({ participants, server_keys: keys });
 }
 
@@ -573,7 +577,7 @@ async function start(home: ApiClient, account: string) {
     if (!device) {
       device = wasm.E2eeDevice.generate();
       const registered = await rest.registerDevice(home, deviceName(), device.signatureKey());
-      const keys = await serverKeys(home.serverName);
+      const keys = await serverKeys(home.serverName, 0);
       device.setCertificate(
         JSON.stringify(registered.certificate),
         JSON.stringify({ [serverOfHandle(account)]: keys }),
@@ -639,6 +643,7 @@ async function refreshKeyPackages(known?: Device): Promise<void> {
   if (!c) return;
   const mine = known ?? (await rest.listDevices(c.home)).find((d) => d.id === c.me.device_id);
   if (!mine || ctx !== c) return;
+  await adoptCertificate(c, mine);
   const now = Math.floor(Date.now() / 1000);
   const fresh =
     mine.key_packages < KEY_PACKAGE_REFILL
@@ -654,6 +659,28 @@ async function refreshKeyPackages(known?: Device): Promise<void> {
   // Private parts must be stored before the packages are public.
   await persist();
   if (fresh.length || lastResort) await rest.uploadKeyPackages(c.home, c.me.device_id, fresh, lastResort);
+}
+
+/**
+ * Installs a certificate the home server re-issued (after rotating its
+ * signing key). Groups then update this device's leaf when they are next
+ * reconciled; open ones right away.
+ */
+async function adoptCertificate(c: Context, mine: Device): Promise<void> {
+  const current = JSON.parse(c.device.certificate() ?? "null") as Device["certificate"] | null;
+  const issued = mine.certificate;
+  if (current && current.signature === issued.signature) return;
+  const keys = await serverKeys(c.home.serverName, 0);
+  if (ctx !== c) return;
+  c.device.setCertificate(JSON.stringify(issued), JSON.stringify({ [serverOfHandle(c.account)]: keys }));
+  await persist();
+  reconciled.clear();
+  for (const key of live) {
+    const channel = findChannelByKey(key);
+    if (channel?.encrypted) {
+      void enqueue(key, () => reconcile(channel)).catch((err) => console.warn("[e2ee] credential update failed", err));
+    }
+  }
 }
 
 /** Removes this device (on sign-out) and wipes its local state. */
@@ -728,7 +755,8 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
   const gid = groupIdOf(c.wasm, channel);
   if (c.device.hasGroup(gid) && (await getCursor(channel.key))) return;
   const api = clientFor(channel.server);
-  const trust = await trustFor(channel);
+  // Fresh keys: a welcome that fails to verify is deleted.
+  const trust = await trustFor(channel, 0);
 
   // Someone may already have added us.
   const welcomes = await rest.listWelcomes(api);
@@ -782,7 +810,20 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
     self_removed?: boolean;
   };
   try {
-    result = JSON.parse(c.device.process(gid, enc.data, trust));
+    if (enc.kind === "commit") {
+      // A commit can't be processed twice (decrypting it uses up its key)
+      // and may carry a certificate under a newly rotated server key, so
+      // check it against recently fetched keys.
+      result = JSON.parse(c.device.process(gid, enc.data, await trustFor(channel, COMMIT_KEYS_MAX_AGE_MS), true));
+    } else {
+      try {
+        result = JSON.parse(c.device.process(gid, enc.data, trust));
+      } catch (err) {
+        // A server rotated its signing key since we fetched its keys.
+        if (wasmCode(err) !== "unknown_server_key") throw err;
+        result = JSON.parse(c.device.process(gid, enc.data, await trustFor(channel, 0), true));
+      }
+    }
   } catch (err) {
     if (enc.kind === "commit") {
       // We can't follow the group any more: rejoin from the latest state.
@@ -869,6 +910,12 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
     const out = JSON.parse(c.device.removeMembers(gid, JSON.stringify(stale))) as CommitJson;
     if (!(await submit(channel, gid, out))) return;
   }
+  // The home server re-certified this device: carry the new certificate
+  // into the group.
+  if (c.device.credentialOutdated(gid)) {
+    const out = JSON.parse(c.device.refreshCredential(gid)) as CommitJson;
+    if (!(await submit(channel, gid, out))) return;
+  }
   const room = isDm(channel) ? Infinity : CHANNEL_DEVICES_MAX - (members.length - stale.length);
   const missing = devices
     .filter((d) => participants.has(d.user) && !members.some((m) => same(m, d)) && !same(d, c.me))
@@ -886,12 +933,30 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   }
 }
 
+/**
+ * Resolves a commit left pending when the app stopped before the server
+ * answered. If the server took it, `sync` found it in the log and applied
+ * it; if it is still pending and the server's epoch equals ours, it was
+ * never accepted and is dropped (reconcile redoes what it was for).
+ */
+async function settlePending(channel: ChannelEntryLike): Promise<void> {
+  const c = ctx!;
+  const gid = groupIdOf(c.wasm, channel);
+  if (!c.device.hasPendingCommit(gid)) return;
+  const state = await rest.groupState(clientFor(channel.server), channel.id);
+  if (state.epoch !== c.device.epoch(gid)) return;
+  c.device.discardPending(gid);
+  await persist();
+  reconciled.delete(channel.key);
+}
+
 /** Joins, catches up and repairs the group; repeats once if it broke. */
 async function prepare(channel: ChannelEntryLike) {
   for (let attempt = 0; ; attempt++) {
     try {
       await ensureGroup(channel);
       await sync(channel);
+      await settlePending(channel);
       await catchUpDeletions(channel).catch((err) => console.warn("[e2ee] deletion catch-up failed", err));
       return;
     } catch (err) {
@@ -1006,14 +1071,19 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     for (const key of [...tombstonesChecked]) if (key.startsWith(`${server}|`)) tombstonesChecked.delete(key);
     if (!ctx) return;
     void processWelcomes(server);
-    // Catch up with whatever happened while disconnected.
-    for (const key of loadedCaches) {
-      const channel = findChannelByKey(key);
-      if (channel?.server === server && channel.encrypted) {
-        invalidateMembers(key);
-        void openEncryptedChannel(channel);
+    // Catch up with whatever happened while disconnected. The home server
+    // may have restarted after a key rotation: pick up a re-issued
+    // certificate first, so reconciling carries it into the groups.
+    const home = server === ctx.home.serverName;
+    void (home ? refreshKeyPackages().catch(() => {}) : Promise.resolve()).then(() => {
+      for (const key of loadedCaches) {
+        const channel = findChannelByKey(key);
+        if (channel?.server === server && channel.encrypted) {
+          invalidateMembers(key);
+          void openEncryptedChannel(channel);
+        }
       }
-    }
+    });
     return;
   }
   if (!ctx) return;

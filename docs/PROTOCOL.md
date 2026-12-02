@@ -38,10 +38,24 @@ No authentication; CORS allowed from any origin without credentials.
       "key_id": "ed25519:AbCdEfGh",
       "algorithm": "ed25519",
       "public_key": "<32 bytes, base64url without padding>"
+    },
+    {
+      "key_id": "ed25519:XyZ01234",
+      "algorithm": "ed25519",
+      "public_key": "…",
+      "retired_at": 1764700000
     }
   ]
 }
 ```
+
+**Signing keys.** The first key without `retired_at` is the one the server
+signs with now. Keys it rotated away from stay listed with `retired_at`
+(Unix seconds): they still verify device certificates issued before that
+time, and signed S2S requests and federation tokens for one hour after it
+(`RETIRED_KEY_GRACE_SECS`, requests in flight). A revoked key (leaked) is
+simply no longer listed. Discovery documents are cached for up to 10
+minutes; an unknown `key_id` triggers one refetch.
 
 **Delegation.** A server name can point to another host by serving
 `{"server_name": "example.org", "delegate_to": "chat.example.org"}` (host and
@@ -534,6 +548,20 @@ other member against the published key of *that user's* home server: a
 hosting server cannot inject devices for users of other servers. Uploaded
 key packages must carry exactly the device's certificate and key.
 
+**Key rotation.** After the home server rotates its signing key it
+re-issues every local device certificate with the new key (on start;
+`GET /users/@me/devices` returns the new one, and key packages must then
+carry it). A device that sees a new certificate installs it and updates
+its leaf in every group with an MLS self-update commit carrying the new
+credential. Members check a commit's new leaf, not the old one, so this
+works even when the old key was revoked. If a member's certificate names a
+key id the receiver doesn't know, processing stops before the message is
+decrypted (`unknown_server_key`); the receiver refetches the discovery
+documents and retries. Commits can't be retried that way (decrypting one
+uses up its key), so clients check them against keys fetched at most 30
+seconds earlier. Key packages whose certificate key is no longer
+published are deleted on start.
+
 **Key package lifetime.** Servers hand out key packages for 60 days after
 upload (`KEY_PACKAGE_MAX_AGE_DAYS`; OpenMLS packages expire after 84):
 older one-time packages are skipped and deleted, an older last-resort
@@ -565,6 +593,13 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   the epoch is 0), stores the group info for the next epoch and answers
   409 `stale_epoch` otherwise. The loser discards its pending commit,
   processes the log and retries.
+- **Unanswered commits**: a client stores its state, including the pending
+  commit, before submitting. If it stops before the answer arrives, it
+  catches up with the log on the next start: its own commit at its epoch
+  (shown by MLS as an own private message, since commits are encrypted)
+  means the server accepted it, and the pending commit is merged. If the
+  commit is still pending after the catch-up and `GET /channels/{id}/mls`
+  reports the same epoch, it was never accepted and is discarded.
 - **Device limit**: the server counts the members in the commit's group
   info (Rookla always includes the ratchet tree) and refuses commits that
   would exceed 200 devices in a guild channel or 40 in a DM (400

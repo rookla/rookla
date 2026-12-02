@@ -58,7 +58,9 @@ this.
 
 - Every server has an **Ed25519 signing key**, generated on first start and
   stored in `<data_dir>/signing.key`. Its public half is published in the
-  discovery document. Key rotation publishes multiple keys during overlap.
+  discovery document. `rookla-server keys rotate` replaces it; retired
+  keys stay published (marked `retired_at`) for the certificates they signed
+  and the server re-certifies its devices on start.
 - User passwords: Argon2id. Sessions: short-lived access tokens plus
   rotating refresh tokens (planned, M1).
 - Every device has its own MLS signature key, certified by the user's home

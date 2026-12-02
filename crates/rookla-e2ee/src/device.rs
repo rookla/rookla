@@ -44,6 +44,33 @@ pub struct Trust {
 }
 
 impl Trust {
+    /// Fails with [`Error::UnknownServerKey`] if the credential names a
+    /// server key that isn't in `server_keys` (the caller should refetch
+    /// the server's keys and retry). Anything else is left to `check`.
+    fn knows_key(&self, credential: &Credential) -> Result<(), Error> {
+        let Some(cert) = BasicCredential::try_from(credential.clone())
+            .ok()
+            .and_then(|b| cert::from_identity(b.identity()).ok())
+        else {
+            return Ok(());
+        };
+        let Ok(payload) =
+            serde_json::from_str::<rookla_proto::e2ee::DeviceCertificatePayload>(&cert.payload)
+        else {
+            return Ok(());
+        };
+        let server = payload.user.server_name();
+        let known = self
+            .server_keys
+            .get(server)
+            .is_some_and(|keys| keys.iter().any(|k| k.key_id == cert.key_id));
+        if known {
+            Ok(())
+        } else {
+            Err(Error::UnknownServerKey(server.to_owned()))
+        }
+    }
+
     /// Checks a member credential and its signature key.
     fn check(&self, credential: &Credential, signature_key: &[u8]) -> Result<DeviceRef, Error> {
         let basic = BasicCredential::try_from(credential.clone())
@@ -238,6 +265,11 @@ impl Device {
     /// This device, once certified.
     pub fn me(&self) -> Option<&DeviceRef> {
         self.certificate.as_ref().map(|(_, me)| me)
+    }
+
+    /// The installed certificate.
+    pub fn certificate(&self) -> Option<&DeviceCertificate> {
+        self.certificate.as_ref().map(|(c, _)| c)
     }
 
     /// Installs the certificate the home server issued for this device.
@@ -529,6 +561,35 @@ impl Device {
         )
     }
 
+    /// Whether this device's leaf in the group still carries an older
+    /// certificate than the one installed (the home server re-certified
+    /// the device after rotating its key).
+    pub fn credential_outdated(&self, group_id: &[u8]) -> Result<bool, Error> {
+        let group = self.load(group_id)?;
+        let current = self.credential()?.credential;
+        Ok(group
+            .own_leaf()
+            .is_some_and(|leaf| leaf.credential() != &current))
+    }
+
+    /// Commits an update of this device's leaf to the installed
+    /// certificate. Fails with [`Error::Nothing`] when it is current.
+    pub fn refresh_credential(&mut self, group_id: &[u8]) -> Result<CommitOutput, Error> {
+        if !self.credential_outdated(group_id)? {
+            return Err(Error::Nothing);
+        }
+        let mut group = self.load(group_id)?;
+        let epoch = group.epoch().as_u64();
+        let params = LeafNodeParameters::builder()
+            .with_credential_with_key(self.credential()?)
+            .build();
+        let bundle = group
+            .self_update(&self.provider, &self.signer, params)
+            .map_err(mls)?;
+        let (commit, welcome, group_info) = bundle.into_messages();
+        Self::commit_output(epoch, &commit, welcome.as_ref(), group_info, Vec::new())
+    }
+
     /// Joins a group on its own via an external commit, using the group
     /// info stored by the hosting server. Also repairs a broken group
     /// state: an older leaf with this device's credential is removed.
@@ -580,6 +641,12 @@ impl Device {
         }
         let (commit, welcome, group_info) = bundle.into_messages();
         Self::commit_output(epoch, &commit, welcome.as_ref(), group_info, Vec::new())
+    }
+
+    /// Whether this device has a commit in the group the server hasn't
+    /// answered yet (for example because the app was closed meanwhile).
+    pub fn has_pending_commit(&self, group_id: &[u8]) -> Result<bool, Error> {
+        Ok(self.load(group_id)?.pending_commit().is_some())
     }
 
     /// Applies this device's pending commit after the server accepted it.
@@ -651,6 +718,28 @@ impl Device {
         data: &str,
         trust: &Trust,
     ) -> Result<Processed, Error> {
+        self.process_inner(group_id, data, trust, true)
+    }
+
+    /// Like [`Device::process`], for `trust` with just fetched server keys:
+    /// skips the pre-check for unknown key ids (a revoked key stays
+    /// unknown; only the sender's credential matters then).
+    pub fn process_with_fresh_keys(
+        &mut self,
+        group_id: &[u8],
+        data: &str,
+        trust: &Trust,
+    ) -> Result<Processed, Error> {
+        self.process_inner(group_id, data, trust, false)
+    }
+
+    fn process_inner(
+        &mut self,
+        group_id: &[u8],
+        data: &str,
+        trust: &Trust,
+        precheck: bool,
+    ) -> Result<Processed, Error> {
         let mut group = self.load(group_id)?;
         let message = parse(data)?
             .try_into_protocol_message()
@@ -658,24 +747,39 @@ impl Device {
         if message.group_id().as_slice() != group_id {
             return Err(Error::WrongGroup);
         }
-        if message.content_type() == ContentType::Commit && message.epoch() < group.epoch() {
+        let is_commit = message.content_type() == ContentType::Commit;
+        if is_commit && message.epoch() < group.epoch() {
             return Ok(Processed::Stale);
+        }
+        // Decrypting consumes the message key, so a retry with fresh server
+        // keys would fail: check that every member's key is known first.
+        if precheck && message.content_type() == ContentType::Application {
+            group
+                .members()
+                .try_for_each(|m| trust.knows_key(&m.credential))?;
         }
         let processed = group
             .process_message(&self.provider, message)
             .map_err(mls)?;
-        let sender = match processed.sender() {
-            Sender::Member(index) => match group.members().find(|m| m.index == *index) {
-                Some(member) => Some(trust.check(&member.credential, &member.signature_key)?),
-                None => None,
-            },
+        // The sender's leaf as it was before this message. A commit with an
+        // update path replaces it (for example with a re-issued
+        // certificate), so then the new leaf is checked instead.
+        let member = match processed.sender() {
+            Sender::Member(index) => group.members().find(|m| m.index == *index),
             Sender::NewMemberCommit => None,
             _ => return Err(Error::InvalidMessage("unsupported sender".into())),
+        };
+        let check_member = || -> Result<Option<DeviceRef>, Error> {
+            member
+                .as_ref()
+                .map(|m| trust.check(&m.credential, &m.signature_key))
+                .transpose()
         };
         let epoch = processed.epoch().as_u64();
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(app) => Ok(Processed::Application {
-                sender: sender.ok_or_else(|| Error::InvalidMessage("unknown sender".into()))?,
+                sender: check_member()?
+                    .ok_or_else(|| Error::InvalidMessage("unknown sender".into()))?,
                 plaintext: app.into_bytes(),
                 epoch,
             }),
@@ -689,15 +793,21 @@ impl Device {
                     let leaf = update.update_proposal().leaf_node();
                     trust.check(leaf.credential(), leaf.signature_key().as_slice())?;
                 }
-                let mut sender = sender;
-                if let Some(leaf) = staged.update_path_leaf_node() {
+                let sender = if let Some(leaf) = staged.update_path_leaf_node() {
                     let device = trust.check(leaf.credential(), leaf.signature_key().as_slice())?;
-                    if sender.is_none() {
+                    match &member {
+                        Some(m) => {
+                            if credential_device(&m.credential).as_ref() != Some(&device) {
+                                return Err(Error::InvalidCertificate("leaf changed device"));
+                            }
+                        }
                         // External commit: the committer joins the group.
-                        added.push(device.clone());
-                        sender = Some(device);
+                        None => added.push(device.clone()),
                     }
-                }
+                    Some(device)
+                } else {
+                    check_member()?
+                };
                 let removed: Vec<DeviceRef> = staged
                     .remove_proposals()
                     .filter_map(|r| group.member(r.remove_proposal().removed()))
@@ -717,6 +827,22 @@ impl Device {
                     added,
                     removed,
                     self_removed,
+                })
+            }
+            // Our own commit in the log at our epoch: the server accepted
+            // it, but its answer never arrived (for example the app was
+            // closed in between). Commits are encrypted, so this is how it
+            // shows up; apply it now.
+            ProcessedMessageContent::OwnPrivateMessage
+                if is_commit && group.pending_commit().is_some() =>
+            {
+                group.merge_pending_commit(&self.provider).map_err(mls)?;
+                Ok(Processed::Commit {
+                    sender: self.me().cloned(),
+                    epoch: group.epoch().as_u64(),
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    self_removed: false,
                 })
             }
             // Our own message, echoed back: the sender already has it.

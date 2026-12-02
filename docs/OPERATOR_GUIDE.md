@@ -9,7 +9,7 @@ the README; all configuration variables are listed there.
 |------|-------|-------|
 | `rookla-server` | – | One binary or the Docker image; runs database migrations on start. |
 | PostgreSQL (tested with 17) | accounts, communities, messages, encrypted DM ciphertext | The only stateful service besides the data directory. |
-| Data directory (`ROOKLA_DATA_DIR`) | `signing.key`, uploads (with local storage) | **Back up `signing.key`.** |
+| Data directory (`ROOKLA_DATA_DIR`) | `signing.key`, `retired_keys.json`, uploads (with local storage) | **Back up `signing.key` and `retired_keys.json`.** |
 | Reverse proxy | TLS certificates | Caddy, nginx, Traefik, … |
 | LiveKit (optional) | nothing persistent | Needed for voice and video channels. |
 
@@ -17,6 +17,32 @@ The signing key is the server's identity: federation tokens, signed
 server-to-server requests and E2EE device certificates are verified with
 it. Losing it means other servers reject your server until their caches
 expire, and every device of every user has to be certified again.
+
+### Rotating the signing key
+
+Stop the server, run the command with the same `ROOKLA_DATA_DIR`, start it
+again:
+
+```sh
+rookla-server keys list            # current and retired key ids
+rookla-server keys rotate          # routine rotation
+rookla-server keys rotate --revoke # the key leaked: drop it right away
+rookla-server keys revoke <key_id> # stop publishing a retired key
+```
+
+A routine rotation keeps the old public key published as *retired*: device
+certificates it signed stay valid, requests and tokens signed with it are
+accepted for one more hour, and on start the server re-certifies all
+devices with the new key. Clients pick up their new certificate within an
+hour and update their encrypted groups. Signed-in users get new access
+tokens automatically.
+
+With `--revoke` the old key disappears at once. Use it only if the key
+leaked: until each device has picked up its new certificate, its
+encrypted messages can't be verified by others, and key packages signed
+under the old key are deleted. Once all devices have been online after a
+routine rotation, you may revoke the retired key as well. In Docker:
+`docker compose run --rm <service> keys rotate` (with the server stopped).
 
 ## Server name and TLS
 
@@ -69,7 +95,7 @@ Back up together, at the same point in time if possible:
 
 1. PostgreSQL: `pg_dump -Fc rookla > rookla-$(date +%F).dump`
    (restore with `pg_restore -d rookla --clean rookla-….dump`).
-2. The data directory: `signing.key` and, with local storage, `uploads/`.
+2. The data directory: `signing.key`, `retired_keys.json` and, with local storage, `uploads/`.
    With S3 storage, enable versioning or replication on the bucket.
 
 Uploads without a database row are harmless (they are simply not served);

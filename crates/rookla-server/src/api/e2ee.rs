@@ -157,6 +157,11 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
 /// Runs [`purge_expired`] every few hours.
 pub fn spawn_background(state: Arc<AppState>) {
     tokio::spawn(async move {
+        match purge_unverifiable_key_packages(&state).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(removed = n, "removed key packages signed by a revoked key"),
+            Err(e) => tracing::warn!(error = %e.message, "key package check failed"),
+        }
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
         loop {
             tick.tick().await;
@@ -167,6 +172,74 @@ pub fn spawn_background(state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// Re-issues the certificates of local devices that were signed with an
+/// older server key (after `rookla-server keys rotate`). Devices pick up the
+/// new certificate on their next key package check. Returns the number of
+/// devices re-certified.
+pub async fn recertify_devices(state: &AppState) -> ApiResult<u64> {
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, signature_key, certificate FROM devices")
+            .fetch_all(&state.db)
+            .await?;
+    let mut count = 0;
+    for (id, signature_key, text) in rows {
+        let old = parse_certificate(&text)?;
+        if old.key_id == state.key.key_id() {
+            continue;
+        }
+        let payload: DeviceCertificatePayload =
+            serde_json::from_str(&old.payload).map_err(|_| ApiError::internal())?;
+        let certificate = certify(state, &payload.user, payload.device_id, &signature_key);
+        let cert_json = serde_json::to_string(&certificate).expect("certificate serializes");
+        sqlx::query("UPDATE devices SET certificate = $2 WHERE id = $1")
+            .bind(id)
+            .bind(&cert_json)
+            .execute(&state.db)
+            .await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Deletes key packages whose certificate was signed by a key this server
+/// no longer publishes (revoked): nobody could verify them. Returns the
+/// number deleted.
+pub async fn purge_unverifiable_key_packages(state: &AppState) -> ApiResult<u64> {
+    let published: Vec<String> = state
+        .key
+        .published()
+        .into_iter()
+        .map(|k| k.key_id)
+        .collect();
+    let mut after = 0i64;
+    let mut stale = Vec::new();
+    loop {
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, data FROM key_packages WHERE id > $1 ORDER BY id LIMIT 500")
+                .bind(after)
+                .fetch_all(&state.db)
+                .await?;
+        let Some(last) = rows.last() else { break };
+        after = last.0;
+        for (id, data) in rows {
+            let key_id = inspect::key_package(&data)
+                .and_then(|info| rookla_e2ee::cert::from_identity(&info.identity).ok())
+                .map(|cert| cert.key_id);
+            if !key_id.is_some_and(|k| published.contains(&k)) {
+                stale.push(id);
+            }
+        }
+    }
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let done = sqlx::query("DELETE FROM key_packages WHERE id = ANY($1)")
+        .bind(&stale)
+        .execute(&state.db)
+        .await?;
+    Ok(done.rows_affected())
 }
 
 fn device_select() -> String {

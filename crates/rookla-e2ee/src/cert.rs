@@ -48,6 +48,12 @@ pub fn verify(cert: &DeviceCertificate, keys: &ServerKeys) -> Result<VerifiedDev
     if key.algorithm != "ed25519" {
         return Err(Error::InvalidCertificate("algorithm"));
     }
+    // A retired key only vouches for what it signed while it was current.
+    if key.retired_at.is_some_and(|at| payload.issued_at > at) {
+        return Err(Error::InvalidCertificate(
+            "issued after the key was retired",
+        ));
+    }
     let public = decode_fixed::<32>(&key.public_key).ok_or(Error::InvalidCertificate("key"))?;
     let public = VerifyingKey::from_bytes(&public).map_err(|_| Error::InvalidCertificate("key"))?;
     let signature =
