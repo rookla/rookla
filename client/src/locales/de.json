@@ -197,7 +197,8 @@
     "quota_exceeded": "Dein Speicher auf diesem Server ist voll. Lösche alte Dateien oder warte, bis sie ablaufen.",
     "storage_full": "Auf diesem Server ist kein Speicher für Dateien mehr frei.",
     "dm_hosted_elsewhere": "Mit dieser Person gibt es bereits eine Unterhaltung auf ihrem Server.",
-    "invalid_query": "Diese Suche ist ungültig (max. 200 Zeichen und 8 Wörter)."
+    "invalid_query": "Diese Suche ist ungültig (max. 200 Zeichen und 8 Wörter).",
+    "owns_guilds": "Dir gehören noch Communities. Übertrage oder lösche sie zuerst."
   },
   "settings": {
     "tabs": {
@@ -243,7 +244,12 @@
       "remove": "Überschreibung entfernen",
       "add": "+ Rolle oder Mitglied hinzufügen",
       "hint": "Überschreibungen gelten nur in diesem Kanal. Reihenfolge: @everyone, dann Rollen, dann das Mitglied."
-    }
+    },
+    "transferTitle": "Eigentum übertragen",
+    "transferHint": "Wer übernimmt, bekommt alle Rechte und kann dich entfernen. Deine Rollen behältst du.",
+    "transferTo": "Mitglied auswählen…",
+    "transferButton": "Übertragen",
+    "transferConfirm": "{{name}} zur neuen Eigentümerschaft von {{guild}} machen? Das kannst du nicht selbst rückgängig machen."
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -409,7 +415,8 @@
       "encryption": "Verschlüsselung",
       "reports": "Meine Meldungen",
       "notifications": "Benachrichtigungen",
-      "files": "Dateien"
+      "files": "Dateien",
+      "data": "Deine Daten"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -776,5 +783,16 @@
     "skipToComposer": "Zur Nachrichteneingabe springen",
     "messages": "Nachrichten in {{name}}",
     "newMessage": "Neue Nachricht von {{name}}: {{text}}"
+  },
+  "data": {
+    "exportTitle": "Deine Daten herunterladen",
+    "exportHint": "Eine JSON-Datei mit allem, was dieser Server über dich speichert: Profil, Communities, Unterhaltungen, deine Nachrichten, Dateien, Geräte und Einstellungen. Verschlüsselte Nachrichten stehen ohne Inhalt darin, weil der Server sie nicht lesen kann; Dateien lädst du unter „Meine Dateien“ herunter.",
+    "exportButton": "Meine Daten herunterladen",
+    "deleteTitle": "Konto löschen",
+    "deleteHint": "Profil, Dateien, Geräte und Sitzungen werden entfernt und du verlässt alle Communities. Dein Benutzername bleibt reserviert, damit sich niemand als du ausgeben kann. Communities, die dir gehören, musst du vorher übergeben oder löschen. Das lässt sich nicht rückgängig machen.",
+    "deleteMessages": "Auch alle meine Nachrichten löschen (sonst bleiben sie, angezeigt als von einem gelöschten Konto)",
+    "deleteButton": "Mein Konto löschen",
+    "deleteConfirm": "Dein Konto endgültig löschen? Deine Nachrichten bleiben, angezeigt als von einem gelöschten Konto.",
+    "deleteConfirmMessages": "Dein Konto und alle deine Nachrichten endgültig löschen?"
   }
 }

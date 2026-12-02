@@ -197,7 +197,8 @@
     "quota_exceeded": "You have used up your storage on this server. Delete old files or wait until they expire.",
     "storage_full": "This server has no storage left for files.",
     "dm_hosted_elsewhere": "A conversation with this person already exists on their server.",
-    "invalid_query": "This search is not valid (max. 200 characters and 8 words)."
+    "invalid_query": "This search is not valid (max. 200 characters and 8 words).",
+    "owns_guilds": "You still own guilds. Transfer ownership or delete them first."
   },
   "settings": {
     "tabs": {
@@ -243,7 +244,12 @@
       "remove": "Remove override",
       "add": "+ Add role or member",
       "hint": "Overrides apply in this channel only. Order: @everyone, then roles, then the member."
-    }
+    },
+    "transferTitle": "Transfer ownership",
+    "transferHint": "The new owner gets every permission and can remove you. You keep your roles.",
+    "transferTo": "Choose a member…",
+    "transferButton": "Transfer",
+    "transferConfirm": "Make {{name}} the owner of {{guild}}? You can't undo this yourself."
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -409,7 +415,8 @@
       "encryption": "Encryption",
       "reports": "My reports",
       "notifications": "Notifications",
-      "files": "Files"
+      "files": "Files",
+      "data": "Your data"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -776,5 +783,16 @@
     "skipToComposer": "Skip to message input",
     "messages": "Messages in {{name}}",
     "newMessage": "New message from {{name}}: {{text}}"
+  },
+  "data": {
+    "exportTitle": "Download your data",
+    "exportHint": "A JSON file with everything this server stores about you: profile, guilds, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the server can't read them; download files from 'My files'.",
+    "exportButton": "Download my data",
+    "deleteTitle": "Delete account",
+    "deleteHint": "Your profile, files, devices and sessions are removed and you leave every guild. Your username stays reserved so nobody can pose as you. Guilds you own must be handed over or deleted first. This cannot be undone.",
+    "deleteMessages": "Also delete every message I wrote (otherwise they stay, shown as written by a deleted user)",
+    "deleteButton": "Delete my account",
+    "deleteConfirm": "Delete your account for good? Your messages stay, shown as written by a deleted user.",
+    "deleteConfirmMessages": "Delete your account and all your messages for good?"
   }
 }

@@ -93,7 +93,7 @@ existence is not revealed.
 | POST   | `/users/@me/channels` `{recipient}` | – (opens or returns DM) |
 | POST   | `/guilds` `{name}` | – |
 | GET    | `/guilds/{id}` | member |
-| PATCH  | `/guilds/{id}` `{name?}` | MANAGE_GUILD |
+| PATCH  | `/guilds/{id}` `{name?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
 | DELETE | `/guilds/{id}` | owner |
 | GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
@@ -310,6 +310,8 @@ clients render it without interpreting HTML and only link http(s) URLs.
 | PATCH  | `/users/@me` `{display_name}` | |
 | POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
 | GET    | `/users/@me/reports` | the caller's reports and their status |
+| GET    | `/users/@me/export` | everything the server stores about the caller as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
+| DELETE | `/users/@me` `{password, delete_messages?}` | local accounts only; 409 `owns_guilds` while the caller owns guilds. Leaves every guild (`MEMBER_REMOVE`), deletes devices, key backups, sessions, settings, invites and blocks, expires all uploads and removes the avatar; with `delete_messages` also every message (`MESSAGE_DELETE`). The row stays as a tombstone (`deleted_at`, suspended, display name "Deleted user", no password) so the username is never reused; the new profile is forwarded to other servers like any profile change. Reports stay until their retention ends |
 
 Access tokens carry the session (refresh token family) in the `sid`
 claim. Logging out, refresh token reuse, a password change or a suspension

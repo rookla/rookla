@@ -96,6 +96,10 @@ export const changePassword = (api: ApiClient, current: string, next: string) =>
     current_password: current,
     new_password: next,
   });
+/** Everything the server stores about me, as JSON. */
+export const exportData = (api: ApiClient) => api.request<unknown>("GET", "/users/@me/export");
+export const deleteAccount = (api: ApiClient, password: string, deleteMessages: boolean) =>
+  api.request<void>("DELETE", "/users/@me", { password, delete_messages: deleteMessages });
 export const updatePrivacy = (api: ApiClient, dmPolicy: DmPolicy) =>
   api.request<PrivacySettings>("PATCH", "/users/@me/privacy", { dm_policy: dmPolicy });
 export const blockUser = (api: ApiClient, handle: string) =>

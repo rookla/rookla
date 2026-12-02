@@ -427,6 +427,9 @@ pub struct CreateGuildRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateGuildRequest {
     pub name: Option<String>,
+    /// Hands the guild over to another member (owner only).
+    #[serde(default)]
+    pub owner_id: Option<Snowflake>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

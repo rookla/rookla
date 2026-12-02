@@ -6,6 +6,7 @@ pub mod attachments;
 pub(crate) mod auth;
 pub mod avatars;
 mod channels;
+pub mod data;
 pub mod e2ee;
 mod guilds;
 mod invites;
@@ -39,7 +40,13 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/auth/login", post(auth::login))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
-        .route("/users/@me", get(users::me).patch(account::update_me))
+        .route(
+            "/users/@me",
+            get(users::me)
+                .patch(account::update_me)
+                .delete(data::delete_account),
+        )
+        .route("/users/@me/export", get(data::export))
         .route("/users/@me/account", get(account::account))
         .route("/users/@me/password", post(account::change_password))
         .route("/users/@me/reports", get(reports::mine))

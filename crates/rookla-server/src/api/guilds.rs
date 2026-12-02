@@ -80,9 +80,12 @@ pub async fn update(
     Path(guild_id): Path<Snowflake>,
     Json(req): Json<UpdateGuildRequest>,
 ) -> ApiResult<Json<Guild>> {
-    guild_access(&state.db, guild_id, me)
+    let access = guild_access(&state.db, guild_id, me)
         .await?
         .require(Permissions::MANAGE_GUILD)?;
+    if let Some(new_owner) = req.owner_id {
+        return transfer(&state, guild_id, me, access, new_owner).await;
+    }
     let name = req
         .name
         .as_deref()
@@ -108,6 +111,68 @@ pub async fn update(
         crate::audit::action::GUILD_UPDATE,
         None,
         &[("name", &guild.name)],
+    )
+    .await;
+    Ok(Json(guild))
+}
+
+/// Hands a guild over to another member. The old owner keeps their roles.
+async fn transfer(
+    state: &Arc<AppState>,
+    guild_id: Snowflake,
+    me: Snowflake,
+    access: super::GuildAccess,
+    new_owner: Snowflake,
+) -> ApiResult<Json<Guild>> {
+    if access.owner_id != me {
+        return Err(ApiError::forbidden());
+    }
+    let eligible: Option<bool> = sqlx::query_scalar(
+        "SELECT u.suspended_at IS NULL FROM members m JOIN users u ON u.id = m.user_id
+         WHERE m.guild_id = $1 AND m.user_id = $2",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(new_owner))
+    .fetch_optional(&state.db)
+    .await?;
+    match eligible {
+        None => return Err(ApiError::not_found("member")),
+        Some(false) => {
+            return Err(ApiError::bad_request(
+                "invalid_target",
+                "suspended users cannot own guilds",
+            ))
+        }
+        Some(true) => {}
+    }
+    let row: GuildRow = sqlx::query_as(
+        "UPDATE guilds SET owner_id = $2 WHERE id = $1 RETURNING id, name, owner_id, created_at",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(new_owner))
+    .fetch_one(&state.db)
+    .await?;
+    let guild = Guild::from(row);
+    state.bus.publish(
+        Topic::Guild(guild_id),
+        ServerEvent::GuildUpdate(guild.clone()),
+    );
+    // Both permission sets changed: clients and gateway sessions reload.
+    for user in [me, new_owner] {
+        let member = super::load_member(state, guild_id, user).await?;
+        state.bus.publish(
+            Topic::Guild(guild_id),
+            ServerEvent::MemberUpdate { guild_id, member },
+        );
+    }
+    let owner = new_owner.to_string();
+    crate::audit::record(
+        state,
+        guild_id,
+        me,
+        crate::audit::action::GUILD_UPDATE,
+        None,
+        &[("owner", &owner)],
     )
     .await;
     Ok(Json(guild))

@@ -295,6 +295,9 @@ export class ApiClient {
 
   updateGuild = (guildId: string, name: string) =>
     this.request<Guild>("PATCH", `/guilds/${guildId}`, { name });
+  /** Hands the guild over to another member (owner only). */
+  transferGuild = (guildId: string, ownerId: string) =>
+    this.request<Guild>("PATCH", `/guilds/${guildId}`, { owner_id: ownerId });
   getGuild = (guildId: string) => this.request<GuildDetail>("GET", `/guilds/${guildId}`);
   createGuild = (name: string) => this.request<GuildDetail>("POST", "/guilds", { name });
   leaveGuild = (guildId: string) =>

@@ -2488,3 +2488,26 @@ kbd {
 .skip-link:focus {
   top: 8px;
 }
+
+.danger-zone {
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.danger-zone h3,
+.danger-zone legend {
+  margin: 0;
+  color: var(--error);
+  font-size: 1rem;
+}
+
+.inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inline-row select {
+  flex: 1 1 200px;
+}

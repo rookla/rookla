@@ -149,8 +149,12 @@ apply depends on your country and audience, so check them for your case
   logs and rate limits, uploads), how long, and who processes it (hosting,
   S3, LiveKit). Rookla keeps closed reports for `ROOKLA_REPORT_RETENTION`
   (default 365 days); attachments for `ROOKLA_ATTACHMENT_MAX_AGE` if set.
-- **Data subject requests**: users can delete their own files; account
-  export and deletion requests currently need an operator.
+- **Data subject requests**: users can download a JSON export of their
+  data and delete their account themselves (Account → Your data). Deleted
+  accounts stay as anonymous tombstones so the name can't be taken over;
+  closed reports involving them follow the report retention. Rows other
+  servers keep about a user (memberships in guilds hosted there) are not
+  removed yet and need a request to those operators.
 - **Notice and action** (e.g. the EU Digital Services Act for hosting
   services): reports with the category "illegal" go straight to the
   operators; decisions are recorded in the operator audit log, and the

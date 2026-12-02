@@ -84,6 +84,16 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+/// `DELETE /users/@me`: deletes the account after checking the password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteAccountRequest {
+    pub password: String,
+    /// Also delete every message the user wrote (default: keep them,
+    /// shown as written by a deleted user).
+    #[serde(default)]
+    pub delete_messages: bool,
+}
+
 // ---------------------------------------------------------------- bans
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

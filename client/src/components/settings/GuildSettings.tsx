@@ -65,7 +65,59 @@ function Overview({ guild }: { guild: GuildEntry }) {
           </button>
         </div>
       )}
+      <TransferOwnership guild={guild} />
     </form>
+  );
+}
+
+/** The owner hands the guild over to another member. */
+function TransferOwnership({ guild }: { guild: GuildEntry }) {
+  const { t } = useTranslation();
+  const api = useApiFor(guild.server);
+  const members = useGuildMembers(guild.key);
+  const myId = useChat((s) => s.meByServer[guild.server]?.id);
+  const [target, setTarget] = useState("");
+  const { error, busy, run } = useAction();
+  if (!myId || guild.owner_id !== myId) return null;
+  const others = (members ?? [])
+    .filter((m) => m.user.id !== myId)
+    .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
+  const chosen = others.find((m) => m.user.id === target);
+
+  async function transfer() {
+    if (!chosen) return;
+    const ok = await confirmDialog({
+      title: t("settings.transferTitle"),
+      message: t("settings.transferConfirm", { name: chosen.user.display_name, guild: guild.name }),
+      confirmLabel: t("settings.transferButton"),
+      danger: true,
+    });
+    if (!ok) return;
+    await run(async () => {
+      const updated = await api.transferGuild(guild.id, chosen.user.id);
+      useChat.getState().apply({ t: "GUILD_UPDATE", d: updated }, guild.server);
+    });
+  }
+
+  return (
+    <fieldset className="stack danger-zone">
+      <legend>{t("settings.transferTitle")}</legend>
+      <p className="muted small">{t("settings.transferHint")}</p>
+      <div className="inline-row">
+        <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label={t("settings.transferTo")}>
+          <option value="">{t("settings.transferTo")}</option>
+          {others.map((m) => (
+            <option key={m.user.id} value={m.user.id}>
+              {m.user.display_name} ({m.user.handle})
+            </option>
+          ))}
+        </select>
+        <button type="button" className="danger" disabled={busy || !chosen} onClick={() => void transfer()}>
+          {t("settings.transferButton")}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+    </fieldset>
   );
 }
 

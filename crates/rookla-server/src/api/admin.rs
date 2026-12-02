@@ -344,6 +344,17 @@ pub async fn unsuspend(
 ) -> ApiResult<Json<AdminUser>> {
     require_admin(&state, me).await?;
     let target = fetch_admin_user(&state, user_id).await?;
+    let deleted: bool =
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(db_id(user_id))
+            .fetch_one(&state.db)
+            .await?;
+    if deleted {
+        return Err(ApiError::bad_request(
+            "invalid_target",
+            "deleted accounts cannot be restored",
+        ));
+    }
     sqlx::query("UPDATE users SET suspended_at = NULL, suspension_reason = NULL WHERE id = $1")
         .bind(db_id(user_id))
         .execute(&state.db)
