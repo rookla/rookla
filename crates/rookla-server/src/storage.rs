@@ -15,7 +15,7 @@ use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 pub type ByteStream = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
 
@@ -148,6 +148,7 @@ impl Storage {
                     reqwest::Method::PUT,
                     key,
                     Some((data, content_type)),
+                    None,
                 )
                 .await?;
                 if res.status().is_success() {
@@ -161,26 +162,46 @@ impl Storage {
 
     /// The object as a stream of chunks.
     pub async fn get(&self, key: &str) -> Result<ByteStream, StorageError> {
+        self.get_range(key, None).await
+    }
+
+    /// `len` bytes of the object from `start` (or all of it), as a stream.
+    /// The range must lie within the object.
+    pub async fn get_range(
+        &self,
+        key: &str,
+        range: Option<(u64, u64)>,
+    ) -> Result<ByteStream, StorageError> {
         if !valid_key(key) {
             return Err(StorageError::NotFound);
         }
         match &self.backend {
             Backend::Local(dir) => {
-                let file = match tokio::fs::File::open(dir.join(key)).await {
+                let mut file = match tokio::fs::File::open(dir.join(key)).await {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         return Err(StorageError::NotFound)
                     }
                     Err(e) => return Err(other(e)),
                 };
-                let stream = futures_util::stream::unfold(Some(file), |file| async move {
-                    let mut file = file?;
-                    let mut buf = vec![0u8; 64 * 1024];
+                let mut left = u64::MAX;
+                if let Some((start, len)) = range {
+                    file.seek(std::io::SeekFrom::Start(start))
+                        .await
+                        .map_err(other)?;
+                    left = len;
+                }
+                let stream = futures_util::stream::unfold(Some((file, left)), |state| async move {
+                    let (mut file, left) = state?;
+                    if left == 0 {
+                        return None;
+                    }
+                    let mut buf = vec![0u8; (64 * 1024).min(left) as usize];
                     match file.read(&mut buf).await {
                         Ok(0) => None,
                         Ok(n) => {
                             buf.truncate(n);
-                            Some((Ok(Bytes::from(buf)), Some(file)))
+                            Some((Ok(Bytes::from(buf)), Some((file, left - n as u64))))
                         }
                         Err(e) => Some((Err(e), None)),
                     }
@@ -188,7 +209,17 @@ impl Storage {
                 Ok(Box::pin(stream))
             }
             Backend::S3(cfg, client) => {
-                let res = s3_request(cfg, client, reqwest::Method::GET, key, None).await?;
+                let range = range
+                    .map(|(start, len)| format!("bytes={start}-{}", start + len.saturating_sub(1)));
+                let res = s3_request(
+                    cfg,
+                    client,
+                    reqwest::Method::GET,
+                    key,
+                    None,
+                    range.as_deref(),
+                )
+                .await?;
                 if res.status() == reqwest::StatusCode::NOT_FOUND {
                     return Err(StorageError::NotFound);
                 }
@@ -228,7 +259,7 @@ impl Storage {
                 Err(e) => Err(other(e)),
             },
             Backend::S3(cfg, client) => {
-                let res = s3_request(cfg, client, reqwest::Method::DELETE, key, None).await?;
+                let res = s3_request(cfg, client, reqwest::Method::DELETE, key, None, None).await?;
                 if res.status().is_success() || res.status() == reqwest::StatusCode::NOT_FOUND {
                     Ok(())
                 } else {
@@ -320,6 +351,7 @@ async fn s3_request(
     method: reqwest::Method,
     key: &str,
     body: Option<(Bytes, &str)>,
+    range: Option<&str>,
 ) -> Result<reqwest::Response, StorageError> {
     let endpoint = reqwest::Url::parse(&cfg.endpoint).map_err(other)?;
     let endpoint_host = endpoint
@@ -362,6 +394,9 @@ async fn s3_request(
     if let Some((_, content_type)) = &body {
         headers.push(("content-type", (*content_type).to_owned()));
     }
+    if let Some(range) = range {
+        headers.push(("range", range.to_owned()));
+    }
     let authorization = sigv4_authorization(
         method.as_str(),
         &path,
@@ -381,6 +416,9 @@ async fn s3_request(
         .header("authorization", authorization);
     if let Some((data, content_type)) = body {
         request = request.header("content-type", content_type).body(data);
+    }
+    if let Some(range) = range {
+        request = request.header("range", range);
     }
     request.send().await.map_err(other)
 }

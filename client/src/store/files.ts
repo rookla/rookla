@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 
 import type { ApiClient } from "../api/client";
-import { avatarPath, downloadAttachment, uploadLimits } from "../api/files";
+import { avatarPath, downloadAttachment, mediaUrl, uploadLimits } from "../api/files";
 import type { Attachment, UploadLimits, User } from "../api/types";
 import { decryptFile } from "../e2ee/files";
 import type { FileRef } from "../e2ee/payload";
@@ -104,6 +104,51 @@ export function useAttachmentUrl(api: ApiClient, attachment: Attachment, ref: Fi
 /** An object URL for an attachment's preview image. */
 export function useThumbnailUrl(api: ApiClient, attachment: Attachment, ref: FileRef | undefined, enabled: boolean): string | null | "error" {
   return useBlobUrl(`${api.serverName}|${attachment.id}|thumb`, () => loadThumbnailBlob(api, attachment, ref), enabled);
+}
+
+const streams = new Map<string, Promise<{ url: string; expires: number }>>();
+/** Stream URLs are renewed when less than this is left. */
+const STREAM_MARGIN_MS = 30 * 60 * 1000;
+
+/** A media URL for an unencrypted attachment, cached while it is valid. */
+function streamUrl(api: ApiClient, attachment: Attachment): Promise<string> {
+  const key = `${api.serverName}|${attachment.id}`;
+  const load = () => {
+    const p = mediaUrl(api, attachment.id).then((m) => ({
+      url: `${api.apiBaseUrl}${m.path}`,
+      expires: Date.parse(m.expires_at),
+    }));
+    p.catch(() => streams.delete(key));
+    streams.set(key, p);
+    return p;
+  };
+  const cachedUrl = streams.get(key);
+  return (cachedUrl ?? load()).then((s) => (s.expires - Date.now() > STREAM_MARGIN_MS ? s : load())).then((s) => s.url);
+}
+
+/**
+ * A URL for <video>/<audio>: unencrypted files stream from the server
+ * (the player fetches ranges itself); encrypted ones are downloaded and
+ * decrypted completely first.
+ */
+export function useMediaUrl(api: ApiClient, attachment: Attachment, ref: FileRef | undefined, enabled: boolean): string | null | "error" {
+  const blobUrl = useAttachmentUrl(api, attachment, ref, enabled && !!ref);
+  const [state, setState] = useState<{ key: string; url: string | "error" } | null>(null);
+  const key = `${api.serverName}|${attachment.id}`;
+  useEffect(() => {
+    if (!enabled || ref) return;
+    let cancelled = false;
+    streamUrl(api, attachment)
+      .then((url) => !cancelled && setState({ key, url }))
+      .catch(() => !cancelled && setState({ key, url: "error" }));
+    return () => {
+      cancelled = true;
+    };
+    // `attachment` changes identity with every message update; `key` identifies it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, enabled, !!ref]);
+  if (ref) return blobUrl;
+  return state && state.key === key ? state.url : null;
 }
 
 /** Saves an attachment to disk via a temporary link. */

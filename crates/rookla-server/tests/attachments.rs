@@ -819,3 +819,134 @@ async fn operator_quota_overrides(db: PgPool) {
     let res = upload_bytes(&srv, &alice.token, &channel, vec![1; 1]).await;
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn range_requests_and_media_urls(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+    let mallory = srv.register("mallory").await;
+    let res = upload_raw(
+        &srv,
+        &alice.token,
+        &channel,
+        "filename=clip.mp4",
+        b"0123456789",
+        "video/mp4",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let clip: Attachment = res.json().await.unwrap();
+    assert_eq!(clip.content_type, "video/mp4");
+    let _: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content":"clip","attachments":[clip.id.to_string()]})),
+            StatusCode::CREATED,
+        )
+        .await;
+
+    let ranged = |range: &'static str| {
+        srv.http
+            .get(srv.url(&format!("/api/v0/attachments/{}", clip.id)))
+            .bearer_auth(&bob.token)
+            .header("range", range)
+            .send()
+    };
+    let res = ranged("bytes=2-5").await.unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()["content-range"], "bytes 2-5/10");
+    assert_eq!(res.headers()["accept-ranges"], "bytes");
+    assert_eq!(res.headers()["content-type"], "video/mp4");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"2345");
+    let res = ranged("bytes=-3").await.unwrap();
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"789");
+    let res = ranged("bytes=10-").await.unwrap();
+    assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(res.headers()["content-range"], "bytes */10");
+    let res = download(&srv, &bob.token, clip.id).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"0123456789");
+
+    // A media URL works without a header, for this file only.
+    let media: Value = srv
+        .ok(
+            Method::POST,
+            &format!("/attachments/{}/stream", clip.id),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let path = media["path"].as_str().unwrap().to_owned();
+    let res = srv
+        .http
+        .get(srv.url(&format!("/api/v0{path}")))
+        .header("range", "bytes=8-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"89");
+    let other = upload(&srv, &alice.token, &channel, "other.txt", b"secret").await;
+    let token = path.split("token=").nth(1).unwrap();
+    let res = srv
+        .http
+        .get(srv.url(&format!(
+            "/api/v0/attachments/{}/stream?token={token}",
+            other.id
+        )))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // An access token is not a media token.
+    let res = srv
+        .http
+        .get(srv.url(&format!(
+            "/api/v0/attachments/{}/stream?token={}",
+            clip.id, bob.token
+        )))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // Outsiders get no URL.
+    let res = srv
+        .call(
+            Method::POST,
+            &format!("/attachments/{}/stream", clip.id),
+            Some(&mallory.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NOT_FOUND);
+    // Access is checked on every request: Bob leaves the guild.
+    let guilds: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/guilds",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let gid = guilds[0]["id"].as_str().unwrap();
+    let res = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}/members/@me"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(res.0, StatusCode::NO_CONTENT);
+    let res = srv
+        .http
+        .get(srv.url(&format!("/api/v0{path}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

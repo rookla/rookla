@@ -212,7 +212,9 @@ Server mutes are guild-wide and survive reconnects and rejoining.
 |--------|------|-------|
 | GET | `/attachments/limits` | `{max_bytes, max_age_secs, avatar_max_bytes, quota_bytes, used_bytes}` |
 | POST | `/channels/{id}/attachments?filename=&expires_in=&encrypted=` | body = the file; SEND_MESSAGES + ATTACH_FILES (bit 16) |
-| GET | `/attachments/{id}` | the file; can read the message (or uploader before sending) |
+| GET | `/attachments/{id}` | the file; can read the message (or uploader before sending); single `Range: bytes=` requests answer 206 |
+| POST | `/attachments/{id}/stream` | `{path, expires_at}`: `path` (below the API base) carries a 4 h media token (PASETO, own purpose, bound to user, session and file) |
+| GET | `/attachments/{id}/stream?token=` | like the download, without `Authorization`, for `<video>`/`<audio>`; access is re-checked per request |
 | GET | `/attachments/{id}/thumbnail` | JPEG/PNG preview if `thumbnail` is set; same access |
 | DELETE | `/attachments/{id}` | uploader only; a sent file stays in its message with `expired: true` and `ATTACHMENT_DELETE {id, channel_id, message_id}` goes to the channel |
 | GET | `/users/@me/attachments?before=` | the caller's files that count towards the quota, newest first, 50 per page: `[{attachment, channel_id, guild_id, message_id, created_at}]` |

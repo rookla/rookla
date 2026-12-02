@@ -164,6 +164,10 @@ pub fn router() -> Router<Arc<AppState>> {
             get(attachments::thumbnail),
         )
         .route(
+            "/attachments/{attachment_id}/stream",
+            get(attachments::stream).post(attachments::media_url),
+        )
+        .route(
             "/channels/{channel_id}/messages/{message_id}",
             patch(messages::edit).delete(messages::delete),
         )

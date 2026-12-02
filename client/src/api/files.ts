@@ -2,7 +2,7 @@
 // because fetch can't report upload progress.
 
 import { ApiError, type ApiClient } from "./client";
-import type { Attachment, ErrorBody, OwnAttachment, UploadLimits, User } from "./types";
+import type { Attachment, ErrorBody, MediaUrl, OwnAttachment, UploadLimits, User } from "./types";
 
 export interface UploadOptions {
   filename: string;
@@ -58,6 +58,9 @@ export const ownAttachments = (api: ApiClient, before?: string) =>
 
 /** Deletes one of the user's own files (for everyone). */
 export const deleteAttachment = (api: ApiClient, id: string) => api.request<void>("DELETE", `/attachments/${id}`);
+
+/** A short-lived URL to stream an (unencrypted) attachment with range requests. */
+export const mediaUrl = (api: ApiClient, id: string) => api.request<MediaUrl>("POST", `/attachments/${id}/stream`);
 
 /** The (possibly encrypted) bytes of an attachment. */
 export const downloadAttachment = (api: ApiClient, id: string) => api.requestBlob(`/attachments/${id}`);

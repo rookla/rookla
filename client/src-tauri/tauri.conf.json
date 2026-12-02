@@ -25,7 +25,7 @@
         "default-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost http: https: ws: wss:",
         "img-src": "'self' data:",
-        "media-src": "'self' blob: mediastream:",
+        "media-src": "'self' blob: mediastream: http: https:",
         "style-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "object-src": "'none'",

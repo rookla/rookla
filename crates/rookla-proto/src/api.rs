@@ -245,6 +245,22 @@ pub struct OwnAttachmentQuery {
     pub before: Option<Snowflake>,
 }
 
+/// `POST /attachments/{id}/stream`: a URL that `<video>`/`<audio>` can load
+/// directly (with range requests) without an `Authorization` header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaUrl {
+    /// Path below the API base, e.g. `/attachments/1/stream?token=...`.
+    pub path: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
+/// Query of `GET /attachments/{id}/stream`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaQuery {
+    pub token: String,
+}
+
 /// Query of `POST /channels/{id}/attachments`; the body is the file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UploadQuery {

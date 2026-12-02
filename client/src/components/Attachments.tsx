@@ -12,6 +12,7 @@ import {
   mediaKind,
   saveAttachment,
   useAttachmentUrl,
+  useMediaUrl,
   useThumbnailUrl,
 } from "../store/files";
 import { errorText, Modal } from "./common";
@@ -142,7 +143,7 @@ function MediaAttachment({ api, item, kind }: { api: ApiClient; item: Item; kind
   const { t } = useTranslation();
   const [play, setPlay] = useState(false);
   const [failed, setFailed] = useState(false);
-  const url = useAttachmentUrl(api, item.attachment, item.ref, play);
+  const url = useMediaUrl(api, item.attachment, item.ref, play);
   let body: ReactNode;
   if (!play) {
     body = (

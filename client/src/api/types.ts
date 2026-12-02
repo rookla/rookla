@@ -135,6 +135,13 @@ export interface UploadLimits {
   used_bytes?: number;
 }
 
+/** A URL media players can load directly (`POST /attachments/{id}/stream`). */
+export interface MediaUrl {
+  /** Below the API base; carries a short-lived token. */
+  path: string;
+  expires_at: string;
+}
+
 /** One of the user's own uploads (`GET /users/@me/attachments`). */
 export interface OwnAttachment {
   attachment: Attachment;

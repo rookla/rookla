@@ -28,6 +28,10 @@ pub const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Implicit assertion binding a token to its purpose, so tokens issued for
 /// other purposes (e.g. federation) can never be used as access tokens.
 const ACCESS_PURPOSE: &[u8] = b"rookla:access:v1";
+/// Purpose of media tokens: read access to one attachment, carried in a URL
+/// so `<video>`/`<audio>` can stream it with range requests.
+const MEDIA_PURPOSE: &[u8] = b"rookla:media:v1";
+pub const MEDIA_TOKEN_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 
 pub struct TokenService {
     secret: AsymmetricSecretKey<V4>,
@@ -93,6 +97,52 @@ impl TokenService {
         Some(AccessClaims {
             user_id,
             session_id,
+        })
+    }
+
+    /// Issues a media token for one attachment, bound to the caller's
+    /// session (if any) so revoking it also ends streaming.
+    pub fn issue_media(
+        &self,
+        user_id: Snowflake,
+        session: Option<Snowflake>,
+        attachment: Snowflake,
+    ) -> Result<String> {
+        let mut claims =
+            Claims::new_expires_in(&MEDIA_TOKEN_TTL).map_err(|e| anyhow!("claims: {e}"))?;
+        claims
+            .issuer(&self.server_name)
+            .and_then(|()| claims.audience(&self.server_name))
+            .and_then(|()| claims.subject(&user_id.to_string()))
+            .and_then(|()| claims.add_additional("att", attachment.to_string()))
+            .map_err(|e| anyhow!("claims: {e}"))?;
+        if let Some(sid) = session {
+            claims
+                .add_additional("sid", sid.to_string())
+                .map_err(|e| anyhow!("claims: {e}"))?;
+        }
+        self.sign(&claims, MEDIA_PURPOSE)
+    }
+
+    /// Verifies a media token for `attachment`.
+    pub fn verify_media(&self, token: &str, attachment: Snowflake) -> Option<AccessClaims> {
+        let untrusted = UntrustedToken::<Public, V4>::try_from(token).ok()?;
+        let mut rules = ClaimsValidationRules::new();
+        rules.validate_issuer_with(&self.server_name);
+        rules.validate_audience_with(&self.server_name);
+        let trusted =
+            public::verify(&self.public, &untrusted, &rules, None, Some(MEDIA_PURPOSE)).ok()?;
+        let claims = trusted.payload_claims()?;
+        let att: Snowflake = claims.get_claim("att")?.as_str()?.parse().ok()?;
+        if att != attachment {
+            return None;
+        }
+        Some(AccessClaims {
+            user_id: claims.get_claim("sub")?.as_str()?.parse().ok()?,
+            session_id: claims
+                .get_claim("sid")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse().ok()),
         })
     }
 

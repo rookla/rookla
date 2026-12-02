@@ -25,14 +25,16 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rookla_proto::api::{
-    limits, Attachment, OwnAttachment, OwnAttachmentQuery, UploadLimits, UploadQuery,
+    limits, Attachment, MediaQuery, MediaUrl, OwnAttachment, OwnAttachmentQuery, UploadLimits,
+    UploadQuery,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, KIND_DM, KIND_VOICE};
-use crate::auth::AuthUser;
+use crate::auth::tokens::MEDIA_TOKEN_TTL;
+use crate::auth::{AuthSession, AuthUser};
 use crate::error::{strip_bidi_overrides, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
@@ -494,30 +496,159 @@ fn read_failed(e: crate::storage::StorageError) -> ApiError {
     }
 }
 
-/// `GET /attachments/{id}`
+/// `GET /attachments/{id}` (supports `Range`)
 pub async fn download(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(id): Path<Snowflake>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let row = readable(&state, me, id).await?;
-    let stream = state.storage.get(&key(row.id)).await.map_err(read_failed)?;
-    let image = !row.encrypted && row.content_type.starts_with("image/");
-    let mut response = Body::from_stream(stream).into_response();
-    let content_type = if image {
-        HeaderValue::from_str(&row.content_type)
-            .unwrap_or(HeaderValue::from_static("application/octet-stream"))
-    } else {
-        HeaderValue::from_static("application/octet-stream")
-    };
-    let disposition =
-        content_disposition(if image { "inline" } else { "attachment" }, &row.filename);
-    let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(row.size.max(0) as u64),
+    serve(&state, &row, &headers).await
+}
+
+/// `POST /attachments/{id}/stream`: a short-lived URL for media players.
+pub async fn media_url(
+    State(state): State<Arc<AppState>>,
+    session: AuthSession,
+    Path(id): Path<Snowflake>,
+) -> ApiResult<Json<MediaUrl>> {
+    let row = readable(&state, session.user, id).await?;
+    let token = state
+        .tokens
+        .issue_media(session.user, session.session, sf(row.id))
+        .map_err(|e| {
+            tracing::error!(error = %e, "issuing media token failed");
+            ApiError::internal()
+        })?;
+    Ok(Json(MediaUrl {
+        path: format!("/attachments/{}/stream?token={token}", row.id),
+        expires_at: OffsetDateTime::now_utc() + MEDIA_TOKEN_TTL,
+    }))
+}
+
+/// `GET /attachments/{id}/stream?token=`: like the download, authorized by a
+/// media token instead of a header, so `<video src>` can use it.
+pub async fn stream(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Snowflake>,
+    Query(query): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let claims = state
+        .tokens
+        .verify_media(&query.token, id)
+        .filter(|c| state.guard.is_allowed(c.user_id, c.session_id))
+        .ok_or_else(ApiError::unauthorized)?;
+    // Access is checked again on every request (players make many).
+    let row = readable(&state, claims.user_id, id).await?;
+    let mut response = serve(&state, &row, &headers).await?;
+    // Loaded by media elements of the client's (other) origin.
+    response.headers_mut().insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
     );
-    file_headers(h, content_type, disposition);
+    Ok(response)
+}
+
+/// How a file is served: images (detected from their bytes) and declared
+/// audio/video inline with their type, everything else as opaque download.
+fn served_type(row: &AttachmentRow) -> (HeaderValue, &'static str) {
+    let t = &row.content_type;
+    let inline = !row.encrypted
+        && (t.starts_with("image/") || t.starts_with("audio/") || t.starts_with("video/"));
+    match HeaderValue::from_str(t) {
+        Ok(v) if inline => (v, "inline"),
+        _ => (
+            HeaderValue::from_static("application/octet-stream"),
+            "attachment",
+        ),
+    }
+}
+
+/// A requested range lies outside the file (`416`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unsatisfiable;
+
+/// A single byte range of `bytes=` form within `size`, as (start, len).
+/// `Ok(None)` = serve everything (no or unsupported header).
+pub fn parse_range(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, Unsatisfiable> {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return Ok(None);
+    };
+    if spec.contains(',') {
+        // Multiple ranges: answering with the whole file is allowed.
+        return Ok(None);
+    }
+    let Some((a, b)) = spec.trim().split_once('-') else {
+        return Ok(None);
+    };
+    let (a, b) = (a.trim(), b.trim());
+    let range = match (a.parse::<u64>().ok(), b.parse::<u64>().ok()) {
+        (Some(start), end) if !a.is_empty() => {
+            if start >= size || end.is_some_and(|e| e < start) || (!b.is_empty() && end.is_none()) {
+                return Err(Unsatisfiable);
+            }
+            let end = end.unwrap_or(u64::MAX).min(size - 1);
+            (start, end - start + 1)
+        }
+        (None, Some(suffix)) if a.is_empty() => {
+            if suffix == 0 || size == 0 {
+                return Err(Unsatisfiable);
+            }
+            let len = suffix.min(size);
+            (size - len, len)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(range))
+}
+
+async fn serve(state: &AppState, row: &AttachmentRow, headers: &HeaderMap) -> ApiResult<Response> {
+    let size = row.size.max(0) as u64;
+    let range = match parse_range(
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
+        size,
+    ) {
+        Ok(r) => r,
+        Err(Unsatisfiable) => {
+            let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+            return Ok(response);
+        }
+    };
+    let stream = state
+        .storage
+        .get_range(&key(row.id), range)
+        .await
+        .map_err(read_failed)?;
+    let mut response = Body::from_stream(stream).into_response();
+    let (content_type, disposition) = served_type(row);
+    let h = response.headers_mut();
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    match range {
+        Some((start, len)) => {
+            h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            if let Ok(v) =
+                HeaderValue::from_str(&format!("bytes {start}-{}/{size}", start + len - 1))
+            {
+                h.insert(header::CONTENT_RANGE, v);
+            }
+        }
+        None => {
+            h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+        }
+    }
+    file_headers(
+        h,
+        content_type,
+        content_disposition(disposition, &row.filename),
+    );
+    if range.is_some() {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
     Ok(response)
 }
 
@@ -782,6 +913,22 @@ mod tests {
             "application/octet-stream"
         );
         assert_eq!(clean_content_type(None), "application/octet-stream");
+    }
+
+    #[test]
+    fn parses_ranges() {
+        assert_eq!(parse_range(None, 10), Ok(None));
+        assert_eq!(parse_range(Some("bytes=0-3"), 10), Ok(Some((0, 4))));
+        assert_eq!(parse_range(Some("bytes=5-"), 10), Ok(Some((5, 5))));
+        assert_eq!(parse_range(Some("bytes=5-99"), 10), Ok(Some((5, 5))));
+        assert_eq!(parse_range(Some("bytes=-3"), 10), Ok(Some((7, 3))));
+        assert_eq!(parse_range(Some("bytes=-30"), 10), Ok(Some((0, 10))));
+        assert_eq!(parse_range(Some("bytes=0-1,4-5"), 10), Ok(None));
+        assert_eq!(parse_range(Some("items=0-1"), 10), Ok(None));
+        assert_eq!(parse_range(Some("bytes=10-"), 10), Err(Unsatisfiable));
+        assert_eq!(parse_range(Some("bytes=4-2"), 10), Err(Unsatisfiable));
+        assert_eq!(parse_range(Some("bytes=-0"), 10), Err(Unsatisfiable));
+        assert_eq!(parse_range(Some("bytes=1-x"), 10), Err(Unsatisfiable));
     }
 
     #[test]
