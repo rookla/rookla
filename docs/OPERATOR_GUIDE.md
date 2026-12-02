@@ -38,6 +38,15 @@ for HTTP/3). With voice also 7881/TCP and 50000-50100/UDP. At home, users
 in the same network as the server need a router that supports NAT
 loopback (hairpin NAT) to reach the public address; most do.
 
+For short user ids (`@alice:example.org` while the server runs on
+`chat.example.org`), set `ROOKLA_SERVER_NAME=example.org` and point its DNS
+at the same machine. Caddy then serves `example.org` too: the delegation
+document at `/.well-known/rookla`, and a website from `/opt/rookla/site`
+(the project's is in `website/`), or a redirect to the web client if that
+folder is empty. Further sites or services behind the same Caddy go into
+`/opt/rookla/sites/*.caddy` (Caddyfile snippets; containers must join the
+`rookla_internal` network). `/health` is proxied for uptime checks.
+
 Back up `/opt/rookla/.env`, the database and the `data` volume (see
 Backups): `docker compose exec postgres pg_dump -U rookla -Fc rookla > rookla.dump`
 and `docker run --rm -v rookla_data:/data -v "$PWD":/out alpine tar czf /out/rookla-data.tgz -C /data .`.

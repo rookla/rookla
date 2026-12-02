@@ -27,6 +27,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 | `crates/rookla-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
 | `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
+| `website/`              | Project website (static, English + German) |
 | `docs/`                 | Architecture and protocol specification    |
 
 ## Development

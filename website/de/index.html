@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rookla – föderierter Chat für Communities</title>
+    <meta
+      name="description"
+      content="Rookla ist eine quelloffene, föderierte Chat-Plattform mit Communities, Kanälen, Sprachchat und Ende-zu-Ende-verschlüsselten Direktnachrichten. Betreibe deinen eigenen Server und erreiche trotzdem alle."
+    />
+    <link rel="icon" href="/favicon.png" />
+    <link rel="alternate" hreflang="en" href="/" />
+    <link rel="alternate" hreflang="de" href="/de/" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/lang.js" defer></script>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="top">
+        <a class="brand" href="/de/"><img src="/logo.svg" alt="" />Rookla</a>
+        <nav class="top">
+          <a class="hide-small" href="#features">Funktionen</a>
+          <a class="hide-small" href="#self-host">Selbst hosten</a>
+          <a href="https://status.rookla.org">Status</a>
+          <a href="/" data-lang="en" hreflang="en">English</a>
+        </nav>
+      </header>
+
+      <main>
+        <div class="hero">
+          <h1>Deine Communities.<br />Dein Server.</h1>
+          <p>
+            Rookla ist eine quelloffene Chat-Plattform mit Communities, Kanälen
+            und Sprachchat. Betreibe deinen eigenen Server, behalte deine Daten
+            und erreiche trotzdem alle im Netzwerk.
+          </p>
+          <div class="buttons">
+            <a class="button primary" href="https://chat.rookla.org">Rookla öffnen</a>
+            <a class="button" href="#self-host">Eigenen Server betreiben</a>
+          </div>
+          <p class="note">
+            Rookla ist in früher Entwicklung. Es kann noch einiges haken, und
+            die Ende-zu-Ende-Verschlüsselung wurde noch nicht unabhängig
+            geprüft.
+          </p>
+        </div>
+
+        <section id="features">
+          <h2>Was du bekommst</h2>
+          <div class="grid">
+            <div class="card">
+              <h3>Communities und Kanäle</h3>
+              <p>
+                Text- und Sprachkanäle, Kategorien, Rollen und feine
+                Berechtigungen, Erwähnungen, Nachrichtensuche, Linkvorschauen
+                und Dateien.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Föderiert</h3>
+              <p>
+                Jeder Server ist unabhängig. Mit einem Konto auf einem Server
+                kannst du Communities auf jedem anderen Server beitreten und
+                allen dort schreiben.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Verschlüsselte Direktnachrichten</h3>
+              <p>
+                Direktnachrichten sind Ende-zu-Ende-verschlüsselt mit MLS, dem
+                IETF-Standard für Gruppenverschlüsselung. Selbst die Server
+                können sie nicht lesen.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Sprache und Video</h3>
+              <p>
+                Sprich in Sprachkanälen oder ruf Leute direkt an, mit Video und
+                Bildschirmfreigabe.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Moderation eingebaut</h3>
+              <p>
+                Rauswerfen, Sperren, Meldungen, ein Audit-Log und
+                Privatsphäre-Einstellungen, wer dir Direktnachrichten schicken
+                darf.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Open Source</h3>
+              <p>
+                Der Server steht unter der AGPL; Protokoll,
+                Verschlüsselungsbibliothek und Apps unter MIT oder Apache-2.0,
+                damit jeder eigene Clients bauen kann.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="how">
+          <h2>So funktioniert die Föderation</h2>
+          <ol class="steps">
+            <li>
+              <strong>Du meldest dich auf einem Server an</strong> – diesem,
+              dem einer Freundin oder deinem eigenen. Dein Name sieht so aus:
+              <code>@alice:rookla.org</code>.
+            </li>
+            <li>
+              <strong>Jede Community liegt auf genau einem Server.</strong>
+              Nichts wird herumkopiert: Der Server der Community speichert ihre
+              Nachrichten.
+            </li>
+            <li>
+              <strong>Beitreten von überall.</strong> Dein Heimatserver bürgt
+              mit einem signierten Token für dich, und du sprichst direkt mit
+              dem Server der Community.
+            </li>
+          </ol>
+        </section>
+
+        <section id="self-host">
+          <h2>Eigenen Server betreiben</h2>
+          <div class="grid">
+            <div class="card">
+              <h3>Ein Befehl</h3>
+              <p>
+                Auf einem VPS oder Raspberry Pi mit Docker richtet ein
+                Installationsskript Server, Web-App, HTTPS-Zertifikate und
+                Sprachchat ein. Die Anleitung erscheint mit dem ersten
+                öffentlichen Release.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Desktop-Apps</h3>
+              <p>
+                Apps für Windows, macOS und Linux, die sich selbst
+                aktualisieren, sind unterwegs. Bis dahin läuft Rookla in jedem
+                aktuellen Browser.
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer>
+      <div class="wrap">
+        <span>© keksi2k · Rookla</span>
+        <span>
+          <a href="https://chat.rookla.org">Web-App</a> ·
+          <a href="https://status.rookla.org">Status</a> ·
+          <a href="/" data-lang="en" hreflang="en">English</a>
+        </span>
+      </div>
+    </footer>
+  </body>
+</html>

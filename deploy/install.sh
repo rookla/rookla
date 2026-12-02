@@ -9,6 +9,12 @@
 #   sh install.sh                 asks a few questions
 #   ROOKLA_DOMAIN=chat.example.org ROOKLA_ADMIN=alice sh install.sh --yes
 #
+# The server name in user ids can be shorter than the domain the server
+# runs on (ROOKLA_SERVER_NAME=example.org for @alice:example.org): Caddy then
+# also serves example.org with the delegation document, and the website in
+# $DIR/site if there is one (otherwise it redirects to the web client).
+# More sites and services: put Caddyfile snippets into $DIR/sites/*.caddy.
+#
 # Needs Docker with the compose plugin, a domain whose DNS points at this
 # machine, and ports 80 and 443 reachable from the internet (plus 7881/tcp
 # and 50000-50100/udp for voice). Running it again keeps the existing
@@ -27,7 +33,7 @@ for arg in "$@"; do
     --dir=*) DIR="${arg#--dir=}" ;;
     -h | --help)
       echo "Usage: sh install.sh [--yes] [--dir=/opt/rookla]"
-      echo "Settings may be given as ROOKLA_DOMAIN, ACME_EMAIL, ROOKLA_ADMIN, ROOKLA_REGISTRATION,"
+      echo "Settings may be given as ROOKLA_DOMAIN, ROOKLA_SERVER_NAME, ACME_EMAIL, ROOKLA_ADMIN, ROOKLA_REGISTRATION,"
       echo "ROOKLA_VOICE (yes/no) and ROOKLA_VERSION; missing ones are asked for."
       exit 0
       ;;
@@ -85,6 +91,10 @@ ask ROOKLA_DOMAIN "Domain of this server (DNS must point here), e.g. chat.exampl
 case "$ROOKLA_DOMAIN" in
   *[!A-Za-z0-9.-]* | .* | *. ) die "Not a domain name: $ROOKLA_DOMAIN" ;;
 esac
+ask ROOKLA_SERVER_NAME "Server name in user ids (@alice:NAME): this domain, or a shorter one whose DNS also points here (cannot be changed later)" "$ROOKLA_DOMAIN"
+case "$ROOKLA_SERVER_NAME" in
+  "" | *[!A-Za-z0-9.-]* | .* | *. ) die "Not a domain name: $ROOKLA_SERVER_NAME" ;;
+esac
 ask ACME_EMAIL "E-mail for Let's Encrypt notices (optional)" ""
 case "$ACME_EMAIL" in
   *[!A-Za-z0-9@._+-]*) die "Not an e-mail address: $ACME_EMAIL" ;;
@@ -115,6 +125,7 @@ umask 077
 cat > .env <<EOF
 # Rookla settings, written by install.sh. Edit, then: docker compose up -d
 ROOKLA_DOMAIN=$ROOKLA_DOMAIN
+ROOKLA_SERVER_NAME=$ROOKLA_SERVER_NAME
 ACME_EMAIL=$ACME_EMAIL
 ROOKLA_ADMIN=$ROOKLA_ADMIN
 ROOKLA_REGISTRATION=$ROOKLA_REGISTRATION
@@ -155,7 +166,7 @@ services:
     image: ghcr.io/${ROOKLA_IMAGE_OWNER}/rookla-server:${ROOKLA_VERSION}
     restart: unless-stopped
     environment:
-      ROOKLA_SERVER_NAME: ${ROOKLA_DOMAIN}
+      ROOKLA_SERVER_NAME: ${ROOKLA_SERVER_NAME}
       ROOKLA_PUBLIC_URL: https://${ROOKLA_DOMAIN}
       DATABASE_URL: postgres://rookla:${POSTGRES_PASSWORD}@postgres:5432/rookla
       ROOKLA_REGISTRATION: ${ROOKLA_REGISTRATION}
@@ -182,6 +193,8 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - ./site:/srv/site:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on: [rookla]
@@ -230,7 +243,7 @@ $ROOKLA_DOMAIN {
 		-Server
 	}
 	# Rookla API, gateway (WebSocket) and server discovery.
-	@rookla path /api/* /.well-known/rookla
+	@rookla path /api/* /.well-known/rookla /health
 	handle @rookla {
 		reverse_proxy rookla:8080
 	}
@@ -256,7 +269,51 @@ EOF
 	}
 }
 EOF
+  if [ "$ROOKLA_SERVER_NAME" != "$ROOKLA_DOMAIN" ]; then
+    cat <<EOF
+
+# The server name: delegates to $ROOKLA_DOMAIN, serves the website.
+$ROOKLA_SERVER_NAME {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	handle /.well-known/rookla {
+		header Content-Type application/json
+		header Access-Control-Allow-Origin *
+		respond \`{"server_name":"$ROOKLA_SERVER_NAME","delegate_to":"$ROOKLA_DOMAIN"}\` 200
+	}
+EOF
+    if [ -f site/index.html ]; then
+      cat <<'EOF'
+	handle {
+		root * /srv/site
+		header Content-Security-Policy "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		try_files {path} {path}/index.html {path}.html
+		file_server
+	}
+}
+EOF
+    else
+      cat <<EOF
+	handle {
+		redir https://$ROOKLA_DOMAIN{uri}
+	}
+}
+EOF
+    fi
+  fi
+  cat <<'EOF'
+
+# More sites and services (see the comment at the top of install.sh).
+import /etc/caddy/sites/*.caddy
+EOF
 } > Caddyfile
+
+mkdir -p sites site
 
 cat > livekit.yaml <<EOF
 # Written by install.sh. The API key pair comes from LIVEKIT_KEYS (.env).
@@ -285,7 +342,7 @@ fi
 docker compose up -d --remove-orphans
 
 say ""
-say "Rookla is starting at https://$ROOKLA_DOMAIN"
+say "Rookla is starting at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"
 say "  1. Open it and register the user \"$ROOKLA_ADMIN\" (the operator)."
 if [ "$ROOKLA_REGISTRATION" = open ]; then
   say "  2. To stop public sign-ups later: set ROOKLA_REGISTRATION=closed in $DIR/.env and run"
