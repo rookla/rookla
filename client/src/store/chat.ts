@@ -537,6 +537,10 @@ export const useChat = create<ChatState>((set, get) => {
         case "MEMBER_ADD":
         case "MEMBER_UPDATE": {
           const key = gk(event.d.guild_id);
+          const g = s.guilds[key];
+          if (event.t === "MEMBER_ADD" && g && g.member_count !== undefined) {
+            s.upsertGuild({ ...g, member_count: g.member_count + 1 }, server);
+          }
           const list = s.members[key];
           if (!list) return;
           const m = event.d.member;
@@ -545,6 +549,10 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "MEMBER_REMOVE": {
           const key = gk(event.d.guild_id);
+          const g = s.guilds[key];
+          if (g && g.member_count !== undefined) {
+            s.upsertGuild({ ...g, member_count: Math.max(0, g.member_count - 1) }, server);
+          }
           const list = s.members[key];
           if (list) s.setMembers(key, list.filter((x) => x.user.id !== event.d.user_id));
           return;

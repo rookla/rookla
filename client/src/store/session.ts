@@ -13,6 +13,7 @@ import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
+import { forgetMembers } from "./members";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { useTyping } from "./typing";
 import { followVoiceMove } from "./voice";
@@ -181,6 +182,7 @@ export const useSession = create<SessionState>((set, get) => {
   function stopServer(server: string) {
     get().gateways[server]?.stop();
     useChat.getState().dropServer(server);
+    forgetMembers(server);
     set((s) => {
       const { [server]: _c, ...clients } = s.clients;
       const { [server]: _g, ...gateways } = s.gateways;
@@ -328,6 +330,7 @@ export const useSession = create<SessionState>((set, get) => {
       for (const timer of retryTimers.values()) clearTimeout(timer);
       retryTimers.clear();
       restoring.clear();
+      for (const server of Object.keys(clients)) forgetMembers(server);
       useChat.getState().reset();
       set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
     },

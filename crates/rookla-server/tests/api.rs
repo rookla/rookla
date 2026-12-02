@@ -742,3 +742,117 @@ async fn names_lose_bidi_overrides(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn member_search_and_lookup(db: PgPool) {
+    let srv = spawn(db).await;
+    let owner = srv.register("owner").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &owner.token,
+            Some(json!({"name":"Big"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(guild.member_count, 1);
+    let gid = guild.guild.id;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &owner.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let mut ids = Vec::new();
+    for name in ["anna", "andreas", "bert", "an_na"] {
+        let s = srv.register(name).await;
+        let _: GuildDetail = srv
+            .ok(
+                Method::POST,
+                &format!("/invites/{}", invite.code),
+                &s.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        ids.push(s.id);
+    }
+    let outsider = srv.register("anton").await;
+    let detail: GuildDetail = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(detail.member_count, 5);
+
+    let names = |list: Vec<Member>| -> Vec<String> {
+        list.into_iter()
+            .map(|m| m.user.handle.localpart().to_owned())
+            .collect()
+    };
+    // Prefix, case-insensitive, members only; `_` is no wildcard.
+    let found: Vec<Member> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}/members?query=AN"),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(names(found), vec!["an_na", "andreas", "anna"]);
+    let found: Vec<Member> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}/members?query=an_"),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(names(found), vec!["an_na"]);
+
+    // Lookup by id leaves non-members out.
+    let found: Vec<Member> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/guilds/{gid}/members?ids={},{},{}",
+                ids[0], ids[2], outsider.id
+            ),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(names(found), vec!["anna", "bert"]);
+    let too_many = vec![ids[0].clone(); 101].join(",");
+    let (s, body) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{gid}/members?ids={too_many}"),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_ids");
+    // Outsiders can't search.
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/guilds/{gid}/members?query=a"),
+            Some(&outsider.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

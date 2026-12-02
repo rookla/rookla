@@ -15,6 +15,7 @@ import {
 } from "../../api/moderation";
 import type { GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
+import { useEnsureMembers } from "../../store/members";
 import { useApi } from "../../store/session";
 import { Avatar } from "../common";
 import { useAction } from "../useAction";
@@ -130,6 +131,11 @@ export function AuditLogTab({ guild }: { guild: GuildEntry }) {
     loadMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, guild.id]);
+
+  useEnsureMembers(
+    guild.key,
+    [...new Set((entries ?? []).map((e) => e.target_id).filter((id): id is string => !!id))].sort(),
+  );
 
   const targetName = (e: AuditLogEntry) => {
     // Message and report ids mean nothing to people.

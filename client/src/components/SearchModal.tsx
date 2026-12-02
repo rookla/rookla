@@ -6,6 +6,8 @@ import { resolveMessages } from "../e2ee/payload";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useE2ee } from "../store/e2ee";
 import { useGuildMembers } from "../store/hooks";
+import { isLarge } from "../store/members";
+import { filterMembers, MemberFilter, PICKER_MAX } from "./MemberFilter";
 import { excerpt, highlightParts, matchesTerms, searchTerms, useJump } from "../store/search";
 import { useApi } from "../store/session";
 import { errorText, Modal } from "./common";
@@ -43,6 +45,7 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"guild" | "channel">("guild");
   const [author, setAuthor] = useState("");
+  const [authorFilter, setAuthorFilter] = useState("");
   const [terms, setTerms] = useState<string[]>([]);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [more, setMore] = useState(false);
@@ -51,8 +54,15 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "medium", timeStyle: "short" });
 
   const sortedMembers = useMemo(
-    () => [...(members ?? [])].sort((a, b) => a.user.display_name.localeCompare(b.user.display_name)),
-    [members],
+    () => {
+      const list = filterMembers(members ?? [], authorFilter)
+        .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name))
+        .slice(0, PICKER_MAX);
+      // Keep the chosen author selectable while the filter changes.
+      const chosen = members?.find((m) => m.user.id === author);
+      return chosen && !list.includes(chosen) ? [chosen, ...list] : list;
+    },
+    [members, authorFilter, author],
   );
 
   function searchLocal(list: string[]) {
@@ -145,6 +155,9 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
                 <option value="guild">{t("search.wholeGuild")}</option>
                 <option value="channel">{t("search.thisChannel", { name: channel.name ?? "" })}</option>
               </select>
+              {guildKey && isLarge(guildKey) && (
+                <MemberFilter guildKey={guildKey} value={authorFilter} onChange={setAuthorFilter} />
+              )}
               <select value={author} onChange={(e) => setAuthor(e.target.value)} aria-label={t("search.author")}>
                 <option value="">{t("search.anyone")}</option>
                 {sortedMembers.map((m) => (

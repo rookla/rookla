@@ -312,6 +312,15 @@ export class ApiClient {
   leaveGuild = (guildId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/members/@me`);
   deleteGuild = (guildId: string) => this.request<void>("DELETE", `/guilds/${guildId}`);
+  /** One page of a guild's members, oldest first. */
+  memberPage = (guildId: string, after: string | undefined, limit: number) =>
+    this.request<Member[]>("GET", `/guilds/${guildId}/members?limit=${limit}${after ? `&after=${after}` : ""}`);
+  /** Members whose username or display name starts with `query`. */
+  searchMembers = (guildId: string, query: string) =>
+    this.request<Member[]>("GET", `/guilds/${guildId}/members?query=${encodeURIComponent(query)}`);
+  /** The given users' member entries (non-members are left out). */
+  lookupMembers = (guildId: string, userIds: string[]) =>
+    this.request<Member[]>("GET", `/guilds/${guildId}/members?ids=${userIds.join(",")}`);
   /** All members of a guild, loaded page by page. */
   members = (guildId: string) =>
     allPages((after) => this.request<Member[]>("GET", `/guilds/${guildId}/members${after ? `?after=${after}` : ""}`), (m) => m.user.id);

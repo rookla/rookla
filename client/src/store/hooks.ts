@@ -3,11 +3,13 @@ import { useEffect, useState } from "react";
 import { getAccount, type Account } from "../api/moderation";
 import type { Member } from "../api/types";
 import { serverOf, useChat, type Key } from "./chat";
+import { loadMembers } from "./members";
 import { useApi, useSession } from "./session";
 
 /**
- * Members of a guild (by store key), loaded on first use from the guild's
- * server and kept fresh by that server's gateway.
+ * Members of a guild (by store key) as far as loaded: all of them in small
+ * guilds, the ones seen so far in large ones (see `store/members.ts`).
+ * Kept fresh by that server's gateway.
  */
 export function useGuildMembers(guildKey: Key): Member[] | undefined {
   const members = useChat((s) => s.members[guildKey]);
@@ -16,14 +18,7 @@ export function useGuildMembers(guildKey: Key): Member[] | undefined {
 
   useEffect(() => {
     if (!api || !guildId || useChat.getState().members[guildKey]) return;
-    let cancelled = false;
-    api
-      .members(guildId)
-      .then((list) => !cancelled && useChat.getState().setMembers(guildKey, list))
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    void loadMembers(guildKey).catch(() => {});
   }, [api, guildId, guildKey]);
 
   return members;

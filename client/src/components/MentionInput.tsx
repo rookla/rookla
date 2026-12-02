@@ -11,6 +11,8 @@ import {
   type MentionContext,
   type MentionTarget,
 } from "../mentions";
+import type { Key } from "../store/chat";
+import { useMemberSearch } from "../store/members";
 import { Avatar } from "./common";
 import { Markdown, type MentionRenderer } from "./Markdown";
 
@@ -32,6 +34,7 @@ export function MentionTextarea({
   onKeyDown,
   className,
   trailing,
+  guildKey,
   ...rest
 }: TextareaProps & {
   value: string;
@@ -42,11 +45,14 @@ export function MentionTextarea({
   context: MentionContext;
   /** Rendered next to the textarea (e.g. a help button). */
   trailing?: ReactNode;
+  /** Guild whose members are searched on the server while typing (large guilds). */
+  guildKey?: Key | null;
 }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLTextAreaElement>(null);
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [index, setIndex] = useState(0);
+  useMemberSearch(guildKey, mention?.query ?? "");
   const suggestions = mention ? matchCandidates(mention.query, targets) : [];
   const open = suggestions.length > 0;
 

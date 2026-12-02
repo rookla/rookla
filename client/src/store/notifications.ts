@@ -9,7 +9,7 @@ import { create } from "zustand";
 import type { Id, Message } from "../api/types";
 import type { Payload } from "../e2ee/payload";
 import i18n from "../i18n";
-import { parseMarkdown, toPlainText } from "../markdown";
+import { mentionedIds, parseMarkdown, toPlainText } from "../markdown";
 import { encryptedMentionsMe, mentionsMe, type MentionContext } from "../mentions";
 import { doNotDisturb } from "./presence";
 import {
@@ -24,6 +24,7 @@ import {
   type Key,
 } from "./chat";
 import { findChannel, isLive, openEncryptedChannel, setDecryptListener, useE2ee } from "./e2ee";
+import { ensureMembers } from "./members";
 import { useSession } from "./session";
 
 const PREF_KEY = "rookla.notifications";
@@ -183,7 +184,16 @@ export function notifyMessage(server: string, message: Message): void {
   const myId = chat.meByServer[server]?.id;
   const myRoles = guildOfChannel(chat, key)?.my_roles;
   if (prefs.level === "mentions" && !mentionsMe(message, myId, myRoles, true)) return;
-  show(server, message, displayText(message.content, contextOf(key)) || i18n.t("notifications.attachment"));
+  void showWithNames(server, key, message, message.content);
+}
+
+/** Shows a notification once the people it mentions are known (large guilds). */
+async function showWithNames(server: string, key: Key, message: Message, body: string): Promise<void> {
+  const guild = guildOfChannel(useChat.getState(), key);
+  if (guild && body.includes("<@")) {
+    await ensureMembers(guild.key, mentionedIds(body).users).catch(() => {});
+  }
+  show(server, message, displayText(body, contextOf(key)) || i18n.t("notifications.attachment"));
 }
 
 // ------------------------------------------------- encrypted channels
@@ -263,7 +273,7 @@ function onDecrypted(channel: { key: Key; server: string }, message: Message, pa
   const prefs = channelPrefs(chat, key);
   if (prefs.muted || prefs.level === "nothing") return;
   if (prefs.level === "mentions" && !mentioned) return;
-  show(channel.server, message, displayText(payload.body, ctx) || i18n.t("notifications.attachment"));
+  void showWithNames(channel.server, key, message, payload.body);
 }
 
 setDecryptListener(onDecrypted);

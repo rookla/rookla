@@ -5,6 +5,8 @@ import { hasPermission, Permission, type User } from "../api/types";
 import { useChat } from "../store/chat";
 import { memberColor } from "../roles";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
+import { useEnsureMembers } from "../store/members";
+import { MoreMembers } from "./MemberFilter";
 import { usePresence } from "../store/presence";
 import { keyOf } from "../store/chat";
 import { PresenceAvatar } from "./Presence";
@@ -21,6 +23,13 @@ export function MemberList({ guildId }: { guildId: string }) {
   const [card, setCard] = useState<User | null>(null);
   const blocked = useChat((s) => s.privacy?.blocked);
   const statuses = usePresence((s) => s.statuses);
+  // Large guilds: whoever is online is listed even if not paged in yet.
+  const server = guild?.server ?? "";
+  const onlineIds = Object.keys(statuses)
+    .filter((k) => k.startsWith(`${server}|`))
+    .map((k) => k.slice(server.length + 1))
+    .sort();
+  useEnsureMembers(guild ? guildId : null, onlineIds);
 
   if (!guild) return null;
   const canKick = hasPermission(guild.my_permissions, Permission.KICK_MEMBERS);
@@ -28,6 +37,7 @@ export function MemberList({ guildId }: { guildId: string }) {
   // The server enforces the role hierarchy; here we only hide hopeless cases.
   const moderatable = (user: User) => (canKick || canBan) && user.id !== myId && user.id !== guild.owner_id;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
+  const total = Math.max(guild.member_count ?? 0, sorted.length);
   const isOnline = (userId: string) => !!statuses[keyOf(guild.server, userId)];
   const groups = [
     { id: "online", list: sorted.filter((m) => isOnline(m.user.id)) },
@@ -41,11 +51,14 @@ export function MemberList({ guildId }: { guildId: string }) {
   };
 
   return (
-    <aside className="member-list" aria-label={t("members.title", { count: sorted.length })}>
-      <h3 className="section-title">{t("members.title", { count: sorted.length })}</h3>
-      {groups.map((group) => (
-        <section key={group.id} aria-label={t(`members.${group.id}`, { count: group.list.length })}>
-          <h4 className="member-group muted small">{t(`members.${group.id}`, { count: group.list.length })}</h4>
+    <aside className="member-list" aria-label={t("members.title", { count: total })}>
+      <h3 className="section-title">{t("members.title", { count: total })}</h3>
+      {groups.map((group) => {
+        // In a large guild not every offline member is loaded yet.
+        const count = group.id === "offline" ? total - (groups[0]?.id === "online" ? groups[0].list.length : 0) : group.list.length;
+        return (
+        <section key={group.id} aria-label={t(`members.${group.id}`, { count })}>
+          <h4 className="member-group muted small">{t(`members.${group.id}`, { count })}</h4>
           <ul>
             {group.list.map((m) => {
               const roles = m.roles.map(roleName).filter(Boolean).join(", ");
@@ -80,7 +93,9 @@ export function MemberList({ guildId }: { guildId: string }) {
             })}
           </ul>
         </section>
-      ))}
+        );
+      })}
+      <MoreMembers guildKey={guildId} loaded={sorted.length} total={total} />
       {card && (
         <UserCard
           user={card}

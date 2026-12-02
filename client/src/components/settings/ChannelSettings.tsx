@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { hasPermission, Permission, type Channel, type OverwriteKind } from "../../api/types";
 import { useChat, type ChannelEntry, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
+import { useEnsureMembers } from "../../store/members";
+import { filterMembers, MemberFilter, PICKER_MAX } from "../MemberFilter";
 import { useApiFor } from "../../store/session";
 import { errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
@@ -170,6 +172,12 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
   const { t } = useTranslation();
   const members = useGuildMembers(guild.key) ?? [];
   const overwrites = channel.overwrites ?? [];
+  const [filter, setFilter] = useState("");
+  // Large guilds: names of members with overwrites.
+  useEnsureMembers(
+    guild.key,
+    overwrites.filter((o) => o.kind === "member").map((o) => o.id),
+  );
   const [selected, setSelected] = useState<{ id: string; kind: OverwriteKind } | null>(
     () => (overwrites[0] ? { id: overwrites[0].id, kind: overwrites[0].kind } : { id: guild.id, kind: "role" }),
   );
@@ -188,7 +196,11 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
       .slice()
       .sort((a, b) => b.position - a.position)
       .map((r) => ({ id: r.id, kind: "role" as const, name: r.name })),
-    ...members.map((m) => ({ id: m.user.id, kind: "member" as const, name: `@${m.user.display_name}` })),
+    ...filterMembers(members, filter)
+      .slice()
+      .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name))
+      .slice(0, PICKER_MAX)
+      .map((m) => ({ id: m.user.id, kind: "member" as const, name: `@${m.user.display_name}` })),
   ].filter((x) => !listed.some((o) => o.id === x.id));
 
   const current = selected && overwrites.find((o) => o.id === selected.id);
@@ -210,6 +222,7 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
             </li>
           ))}
         </ul>
+        <MemberFilter guildKey={guild.key} value={filter} onChange={setFilter} />
         {addable.length > 0 && (
           <select
             value=""

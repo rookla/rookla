@@ -110,6 +110,8 @@ existence is not revealed.
 | PATCH  | `/guilds/{id}` `{name?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
 | DELETE | `/guilds/{id}` | owner |
 | GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
+| GET    | `/guilds/{id}/members?query=` | member; up to 25 members whose username or display name starts with `query` (case-insensitive) |
+| GET    | `/guilds/{id}/members?ids=` | member; the members among up to 100 comma-separated user ids (others are left out) |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
 | POST   | `/guilds/{id}/roles` `{name, permissions?, mentionable?, color?}` | MANAGE_ROLES |
 | PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?, mentionable?, color?}` | MANAGE_ROLES |
@@ -150,6 +152,9 @@ are not `mentionable` need `MENTION_EVERYONE` (bit 15, channel-scoped);
 `@here` reaches members with an open gateway connection at send time.
 Messages carry what took effect as `mention_everyone`, `mention_here` and
 `mention_roles`; `GuildDetail.my_roles` lets clients match role mentions.
+`GuildDetail.member_count` tells clients whether to load the whole member
+list (up to `MEMBER_LIST_FULL_MAX` = 1000) or page, search and look up
+members on demand.
 Encrypted messages carry no server-visible mentions: clients decrypt and
 count them (direct and mentionable-role mentions only). Encrypted messages
 that only edit an earlier one are sent with `encrypted.edit = true` and

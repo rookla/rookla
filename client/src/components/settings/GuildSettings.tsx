@@ -10,6 +10,7 @@ import { confirmDialog } from "../dialogs";
 import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
 import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
+import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
 
 type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
 
@@ -77,11 +78,13 @@ function TransferOwnership({ guild }: { guild: GuildEntry }) {
   const members = useGuildMembers(guild.key);
   const myId = useChat((s) => s.meByServer[guild.server]?.id);
   const [target, setTarget] = useState("");
+  const [filter, setFilter] = useState("");
   const { error, busy, run } = useAction();
   if (!myId || guild.owner_id !== myId) return null;
-  const others = (members ?? [])
-    .filter((m) => m.user.id !== myId)
-    .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
+  const others = filterMembers(members ?? [], filter)
+    .filter((m) => m.user.id !== myId || m.user.id === target)
+    .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name))
+    .slice(0, PICKER_MAX);
   const chosen = others.find((m) => m.user.id === target);
 
   async function transfer() {
@@ -104,6 +107,7 @@ function TransferOwnership({ guild }: { guild: GuildEntry }) {
       <legend>{t("settings.transferTitle")}</legend>
       <p className="muted small">{t("settings.transferHint")}</p>
       <div className="inline-row">
+        <MemberFilter guildKey={guild.key} value={filter} onChange={setFilter} />
         <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label={t("settings.transferTo")}>
           <option value="">{t("settings.transferTo")}</option>
           {others.map((m) => (
@@ -329,13 +333,16 @@ function Members({ guild }: { guild: GuildEntry }) {
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
   const assignable = sortRoles(guild.roles).filter((r) => r.id !== guild.id);
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name ?? "?";
+  const [filter, setFilter] = useState("");
 
   if (!members) return <p className="muted">{t("common.loading")}</p>;
+  const shown = filterMembers(members, filter).sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
   return (
     <div className="stack">
       {error && <p className="error">{error}</p>}
+      <MemberFilter guildKey={guild.key} value={filter} onChange={setFilter} />
       <ul className="member-admin">
-        {members.map((m) => {
+        {shown.map((m) => {
           const missing = assignable.filter((r) => !m.roles.includes(r.id));
           return (
             <li key={m.user.id}>
@@ -382,6 +389,7 @@ function Members({ guild }: { guild: GuildEntry }) {
           );
         })}
       </ul>
+      {!filter && <MoreMembers guildKey={guild.key} loaded={members.length} total={guild.member_count ?? members.length} />}
     </div>
   );
 }

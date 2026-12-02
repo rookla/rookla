@@ -6,7 +6,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, CreateGuildRequest, Guild, GuildDetail, Member, PageQuery, UpdateGuildRequest,
+    limits, CreateGuildRequest, Guild, GuildDetail, Member, MemberQuery, PageQuery,
+    UpdateGuildRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
@@ -213,9 +214,65 @@ pub async fn members(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(guild_id): Path<Snowflake>,
-    Query(page): Query<PageQuery>,
+    Query(page): Query<MemberQuery>,
 ) -> ApiResult<Json<Vec<Member>>> {
     guild_access(&state.db, guild_id, me).await?;
+    if let Some(ids) = &page.ids {
+        let ids: Vec<i64> = ids
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim().parse::<i64>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| ApiError::bad_request("invalid_ids", "ids must be user ids"))?;
+        if ids.len() > limits::MEMBER_LOOKUP_MAX {
+            return Err(ApiError::bad_request(
+                "invalid_ids",
+                format!("at most {} ids", limits::MEMBER_LOOKUP_MAX),
+            ));
+        }
+        let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+            "{MEMBER_SELECT} WHERE m.guild_id = $1 AND m.user_id = ANY($2)
+             {MEMBER_GROUP} ORDER BY m.joined_at, u.id"
+        ))
+        .bind(db_id(guild_id))
+        .bind(&ids)
+        .fetch_all(&state.db)
+        .await?;
+        return Ok(Json(
+            rows.into_iter().map(|r| state.member_from_row(r)).collect(),
+        ));
+    }
+    if let Some(query) = &page.query {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() || query.chars().count() > limits::DISPLAY_NAME_MAX {
+            return Err(ApiError::bad_request("invalid_query", "invalid search"));
+        }
+        // Prefix match on the username or the display name.
+        let pattern = format!(
+            "{}%",
+            query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+            "{MEMBER_SELECT} WHERE m.guild_id = $1
+               AND (lower(u.username) LIKE $2 OR lower(u.display_name) LIKE $2)
+             {MEMBER_GROUP} ORDER BY lower(u.display_name), u.id LIMIT $3"
+        ))
+        .bind(db_id(guild_id))
+        .bind(&pattern)
+        .bind(limits::MEMBER_SEARCH_MAX)
+        .fetch_all(&state.db)
+        .await?;
+        return Ok(Json(
+            rows.into_iter().map(|r| state.member_from_row(r)).collect(),
+        ));
+    }
+    let page = PageQuery {
+        after: page.after,
+        limit: page.limit,
+    };
     // Oldest members first; `after` continues behind that member.
     let rows: Vec<MemberRow> = sqlx::query_as(&format!(
         "{MEMBER_SELECT} WHERE m.guild_id = $1

@@ -32,6 +32,10 @@ pub mod limits {
     pub const SEARCH_LIMIT_MAX: u32 = 50;
     /// Highest user limit of a voice channel.
     pub const VOICE_USER_LIMIT_MAX: u16 = 99;
+    /// Guilds up to this size are loaded completely by clients.
+    pub const MEMBER_LIST_FULL_MAX: u64 = 1000;
+    pub const MEMBER_SEARCH_MAX: i64 = 25;
+    pub const MEMBER_LOOKUP_MAX: usize = 100;
 }
 
 // ---------------------------------------------------------------- models
@@ -77,6 +81,11 @@ pub struct GuildDetail {
     /// Members who are not offline.
     #[serde(default)]
     pub presences: Vec<crate::gateway::Presence>,
+    /// Number of members. Clients load the full member list only for
+    /// guilds up to [`limits::MEMBER_LIST_FULL_MAX`] members; above that they
+    /// page, search and look up members by id.
+    #[serde(default)]
+    pub member_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +267,19 @@ impl PageQuery {
     pub fn limit(&self) -> i64 {
         i64::from(self.limit.unwrap_or(Self::MAX).clamp(1, Self::MAX))
     }
+}
+
+/// `GET /guilds/{id}/members`: a page (`after`, `limit`), or a search
+/// (`query`: prefix of the username or display name, case-insensitive, at
+/// most [`limits::MEMBER_SEARCH_MAX`] results), or a lookup (`ids`:
+/// comma-separated user ids, at most [`limits::MEMBER_LOOKUP_MAX`]; users who
+/// aren't members are left out).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemberQuery {
+    pub after: Option<Snowflake>,
+    pub limit: Option<u32>,
+    pub query: Option<String>,
+    pub ids: Option<String>,
 }
 
 /// One of the caller's own uploads (`GET /users/@me/attachments`).

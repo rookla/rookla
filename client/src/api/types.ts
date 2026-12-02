@@ -27,6 +27,8 @@ export interface GuildDetail extends Guild {
   my_roles?: Id[];
   /** Members who are not offline. */
   presences?: Presence[];
+  /** Number of members (large guilds load their member list lazily). */
+  member_count?: number;
 }
 
 /** `invisible` is only ever sent by clients; others see `offline`. */

@@ -519,6 +519,10 @@ pub async fn load_guild_detail(
     .bind(db_id(user_id))
     .fetch_all(&state.db)
     .await?;
+    let member_count: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE guild_id = $1")
+        .bind(db_id(guild_id))
+        .fetch_one(&state.db)
+        .await?;
     Ok(GuildDetail {
         guild: guild.into(),
         channels,
@@ -527,6 +531,7 @@ pub async fn load_guild_detail(
         voice_states,
         my_roles: my_roles.into_iter().map(sf).collect(),
         presences: crate::presence::guild_presences(state, guild_id).await?,
+        member_count: member_count as u64,
     })
 }
 

@@ -17,6 +17,7 @@ import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { encryptedMentionsMe, fromWire, mentionsMe, toWire, type MentionContext, type MentionTarget } from "../mentions";
 import { channelPrefs, keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useGuildMembers } from "../store/hooks";
+import { useEnsureMembers } from "../store/members";
 import {
   encryptedEditsOf,
   findChannel,
@@ -33,7 +34,7 @@ import { alertDialog, confirmDialog } from "./dialogs";
 import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
 import { RecoveryKeyModal } from "./e2ee/EncryptionSettings";
 import { ReportModal } from "./moderation/ReportModal";
-import { parseMarkdown, previewLinks } from "../markdown";
+import { mentionedIds, parseMarkdown, previewLinks } from "../markdown";
 import { usePreviewsEnabled } from "../store/previews";
 import { uploadAttachment } from "../api/files";
 import { encryptFile } from "../e2ee/files";
@@ -284,6 +285,7 @@ function MessageItem({
                 .filter((u) => u.id !== myId)
                 .map((user): MentionTarget => ({ kind: "user", user }))}
               context={context}
+              guildKey={channel.guild_id ? keyOf(server, channel.guild_id) : null}
               onKeyDown={onEditKey}
             />
             <div className="muted small">{t("chat.editHint")}</div>
@@ -379,7 +381,21 @@ export function ChatView() {
   const hasBackupKey = useE2ee((s) => s.backup.hasKey);
   const e2eeReady = e2eeStatus === "ready" && channelStatus?.status === "ready";
   const changed = useChangedContacts(encrypted ? channel?.key : undefined, me?.handle);
-  const guildMembers = useGuildMembers(channel?.guild_id ? keyOf(channel.server, channel.guild_id) : "");
+  const guildKey = channel?.guild_id ? keyOf(channel.server, channel.guild_id) : null;
+  const guildMembers = useGuildMembers(guildKey ?? "");
+  // Large guilds: load the members behind authors and mentions on screen.
+  const shownPeople = useMemo(() => {
+    if (!guildKey || !channel) return [];
+    const ids = new Set<string>();
+    for (const m of history?.items ?? []) {
+      ids.add(m.author.id);
+      const payload = decrypted[keyOf(channel.server, m.id)]?.payload;
+      const body = payload?.type === "text" ? payload.body : m.content;
+      if (body.includes("<@")) for (const id of mentionedIds(body).users) ids.add(id);
+    }
+    return [...ids].sort();
+  }, [guildKey, channel, history?.items, decrypted]);
+  useEnsureMembers(guildKey, shownPeople);
   const myId = useChat((s) => (channel ? s.meByServer[channel.server]?.id : undefined));
   const guild = useChat((s) => (channel?.guild_id ? s.guilds[keyOf(channel.server, channel.guild_id)] : undefined));
   const people = useMemo(
@@ -821,6 +837,7 @@ export function ChatView() {
             }}
             targets={targets}
             context={context}
+            guildKey={guildKey}
             disabled={sending}
             onPaste={(e) => {
               if (e.clipboardData.files.length) {

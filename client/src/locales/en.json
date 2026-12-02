@@ -97,7 +97,9 @@
     "online_one": "Online — {{count}}",
     "online_other": "Online — {{count}}",
     "offline_one": "Offline — {{count}}",
-    "offline_other": "Offline — {{count}}"
+    "offline_other": "Offline — {{count}}",
+    "find": "Find a member",
+    "loadMore": "Show more ({{count}} not loaded yet)"
   },
   "modal": {
     "createGuild": {
