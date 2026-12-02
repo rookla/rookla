@@ -531,3 +531,58 @@ async fn newly_visible_channel_brings_its_voice_states(db: PgPool) {
     assert_eq!(state["channel_id"], s.voice);
     assert_eq!(state["user"]["id"], bob.id);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn self_state_is_shared(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+    let path = format!("/channels/{}/voice/@me", s.voice);
+
+    // Not connected yet.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&bob.token),
+            Some(json!({"self_mute": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    joined(&srv, &s.voice, &bob.id, "PA_1").await;
+    let (mut ws, _) = connect(&srv, &owner.token).await;
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&bob.token),
+            Some(json!({"self_mute": true, "self_video": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let vs = next_of(&mut ws, "VOICE_STATE_UPDATE").await;
+    assert_eq!(vs["self_mute"], true);
+    assert_eq!(vs["self_video"], true);
+    assert_eq!(vs["self_deaf"], false);
+    // Omitted fields stay.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&bob.token),
+            Some(json!({"self_deaf": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let states = voice_states(&srv, &owner, &s.guild).await;
+    assert_eq!(states[0]["self_mute"], true);
+    assert_eq!(states[0]["self_deaf"], true);
+
+    // A new connection starts clean.
+    joined(&srv, &s.voice, &bob.id, "PA_2").await;
+    let states = voice_states(&srv, &owner, &s.guild).await;
+    assert_eq!(states[0]["self_mute"], false);
+    assert_eq!(states[0]["self_video"], false);
+}

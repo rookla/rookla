@@ -541,7 +541,12 @@
       "connected": "Sprache verbunden",
       "reconnecting": "Verbinde neu…",
       "idle": "Nicht verbunden"
-    }
+    },
+    "live": "LIVE",
+    "sharingScreen": "Teilt den Bildschirm",
+    "selfMuted": "Stummgeschaltet",
+    "selfDeafened": "Ton aus",
+    "cameraIsOn": "Kamera an"
   },
   "e2ee": {
     "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",

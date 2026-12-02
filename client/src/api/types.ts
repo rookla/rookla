@@ -45,8 +45,15 @@ export interface VoiceState {
   channel_id: Id;
   user: User;
   server_muted: boolean;
+  /** Reported by the user's client. */
+  self_mute?: boolean;
+  self_deaf?: boolean;
+  self_video?: boolean;
+  self_stream?: boolean;
   joined_at: string;
 }
+
+export type SelfVoiceState = Pick<VoiceState, "self_mute" | "self_deaf" | "self_video" | "self_stream">;
 
 export interface VoiceJoinResponse {
   url: string;

@@ -207,6 +207,7 @@ identities are the user's id on that server.
 |--------|------|------------|
 | POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT |
 | DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role |
+| PATCH  | `/channels/{id}/voice/@me` `{self_mute?, self_deaf?, self_video?, self_stream?}` → 204; client-reported state, sent as `VOICE_STATE_UPDATE` (fields reset on every new connection; 404 if not connected) | connected to the channel |
 | PATCH  | `/guilds/{id}/members/{user}/voice` `{muted}` | MUTE_MEMBERS + higher role |
 | POST   | `/voice/webhook` | LiveKit webhook signature |
 

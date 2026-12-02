@@ -20,6 +20,16 @@ pub struct VoiceState {
     pub user: User,
     /// Muted by a moderator (guild-wide, persists across reconnects).
     pub server_muted: bool,
+    /// Reported by the user's client: microphone off, sound off, camera
+    /// on, sharing the screen. Informational only.
+    #[serde(default)]
+    pub self_mute: bool,
+    #[serde(default)]
+    pub self_deaf: bool,
+    #[serde(default)]
+    pub self_video: bool,
+    #[serde(default)]
+    pub self_stream: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub joined_at: OffsetDateTime,
 }
@@ -34,6 +44,16 @@ pub struct VoiceJoinResponse {
     /// What the user may publish in this channel.
     pub can_speak: bool,
     pub can_video: bool,
+}
+
+/// Body of `PATCH /channels/{channel_id}/voice/@me`: my own state in the
+/// channel I'm connected to. Omitted fields stay as they are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateSelfVoiceRequest {
+    pub self_mute: Option<bool>,
+    pub self_deaf: Option<bool>,
+    pub self_video: Option<bool>,
+    pub self_stream: Option<bool>,
 }
 
 /// Body of `PATCH /guilds/{guild_id}/members/{user_id}/voice`.

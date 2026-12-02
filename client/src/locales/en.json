@@ -541,7 +541,12 @@
       "connected": "Voice connected",
       "reconnecting": "Reconnecting…",
       "idle": "Not connected"
-    }
+    },
+    "live": "LIVE",
+    "sharingScreen": "Sharing their screen",
+    "selfMuted": "Muted",
+    "selfDeafened": "Sound off",
+    "cameraIsOn": "Camera on"
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

@@ -223,8 +223,8 @@ const ITEMS = [
   // ---------------------------------------------------------------- Later milestones
   { area: "Voice", status: "open", priority: "normal", title: "Voice calls in DMs",
     note: "M4 covers guild voice channels only. DM calls need a room per DM on the hosting server and a ring/accept flow." },
-  { area: "Voice", status: "open", priority: "normal", title: "Self mute/deafen and video state visible outside the room",
-    note: "The sidebar only shows server mutes; LiveKit has no webhook for track mutes. Options: client-reported state via gateway op, or LiveKit participant attributes." },
+  { area: "Voice", status: "done", priority: "normal", title: "Self mute/deafen and video state visible outside the room",
+    note: "Done: clients report mic/sound/camera/screen via PATCH /channels/{id}/voice/@me; voice states carry self_mute/self_deaf/self_video/self_stream and the sidebar shows icons and a LIVE badge. Not browser-tested against a real LiveKit yet." },
   { area: "Voice", status: "done", priority: "normal", title: "Voice states for newly visible channels",
     note: "Done: when a channel becomes visible, the gateway sends its current voice states right after CHANNEL_CREATE." },
   { area: "Voice", status: "done", priority: "normal", title: "Production LiveKit setup in the operator guide",

@@ -90,6 +90,10 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/channels/{channel_id}/voice", post(crate::voice::join))
         .route(
+            "/channels/{channel_id}/voice/@me",
+            patch(crate::voice::update_self),
+        )
+        .route(
             "/channels/{channel_id}/voice/{user_id}",
             delete(crate::voice::disconnect),
         )

@@ -5,7 +5,7 @@ import type { Track } from "livekit-client";
 
 import { hasPermission, Permission, type VoiceState } from "../../api/types";
 import { useChat, type ChannelEntry, type GuildEntry } from "../../store/chat";
-import { useApiFor } from "../../store/session";
+import { useApiFor, useSession } from "../../store/session";
 import { listDevices, loadDevices, useVoice, type VoiceDevices, type VoiceParticipant } from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
@@ -39,11 +39,77 @@ export function useVoiceLifecycle() {
 
   useEffect(() => () => void useVoice.getState().leave(), []);
 
+  useSelfStateSync();
+
   useEffect(() => {
     if (!error) return;
     useVoice.getState().clearError();
     void alertDialog(t("voice.title"), errorText(t, error));
   }, [error, t]);
+}
+
+/**
+ * Keeps my voice state on the server (seen by others outside the room) in
+ * line with the room: sends it whenever they differ, which also repairs a
+ * report that arrived before the server knew I had joined.
+ */
+function useSelfStateSync() {
+  const local = useVoice(
+    useShallow((s) =>
+      s.status === "connected"
+        ? {
+            self_mute: !s.micEnabled,
+            self_deaf: s.deafened,
+            self_video: s.cameraEnabled,
+            self_stream: s.screenEnabled,
+          }
+        : null,
+    ),
+  );
+  const guildKey = useVoice((s) => s.guildKey);
+  const channelKey = useVoice((s) => s.channelKey);
+  const remote = useChat(
+    useShallow((s) => {
+      const guild = guildKey ? s.guilds[guildKey] : undefined;
+      const channel = guild?.channels.find((c) => c.key === channelKey);
+      const myId = guild ? s.meByServer[guild.server]?.id : undefined;
+      const vs = guild?.voice_states?.find((v) => v.channel_id === channel?.id && v.user.id === myId);
+      return {
+        server: guild?.server,
+        channelId: channel?.id,
+        known: !!vs,
+        self_mute: !!vs?.self_mute,
+        self_deaf: !!vs?.self_deaf,
+        self_video: !!vs?.self_video,
+        self_stream: !!vs?.self_stream,
+      };
+    }),
+  );
+  const api = useSession((s) => (remote.server ? s.clients[remote.server] : undefined));
+  const sending = useRef(false);
+  // Bumped after each request so a change made meanwhile is sent next.
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    if (!local || !api || !remote.channelId || !remote.known || sending.current) return;
+    const same =
+      local.self_mute === remote.self_mute &&
+      local.self_deaf === remote.self_deaf &&
+      local.self_video === remote.self_video &&
+      local.self_stream === remote.self_stream;
+    if (same) return;
+    sending.current = true;
+    // The VOICE_STATE_UPDATE echo re-runs this effect if more changed meanwhile.
+    void api
+      .updateVoiceSelf(remote.channelId, local)
+      .catch(() => {})
+      .finally(() => {
+        setTimeout(() => {
+          sending.current = false;
+          setRound((n) => n + 1);
+        }, 1000);
+      });
+  }, [local, remote, api, round]);
 }
 
 /** Joins a voice channel; failures surface through `useVoiceLifecycle`. */
@@ -110,11 +176,7 @@ export function VoiceChannelList({
                   >
                     <Avatar name={v.user.display_name} user={v.user} size={20} />
                     <span className="voice-member-name">{v.user.display_name}</span>
-                    {v.server_muted && (
-                      <span className="voice-flag" title={t("voice.serverMuted")}>
-                        <Icon name="micOff" size={14} />
-                      </span>
-                    )}
+                    <VoiceFlags state={v} />
                   </li>
                 ))}
               </ul>
@@ -123,6 +185,30 @@ export function VoiceChannelList({
         );
       })}
     </ul>
+  );
+}
+
+/** Small icons for someone's mute, sound, camera and screen state. */
+function VoiceFlags({ state: v }: { state: VoiceState }) {
+  const { t } = useTranslation();
+  const flag = (label: string, icon: Parameters<typeof Icon>[0]["name"], className = "") => (
+    <span className={`voice-flag ${className}`} title={label} role="img" aria-label={label}>
+      <Icon name={icon} size={14} />
+    </span>
+  );
+  return (
+    <>
+      {v.self_stream && (
+        <span className="badge live-badge" title={t("voice.sharingScreen")}>
+          {t("voice.live")}
+        </span>
+      )}
+      {v.self_video && flag(t("voice.cameraIsOn"), "camera")}
+      {v.server_muted
+        ? flag(t("voice.serverMuted"), "micOff", "server")
+        : v.self_mute && flag(t("voice.selfMuted"), "micOff")}
+      {v.self_deaf && flag(t("voice.selfDeafened"), "headphonesOff")}
+    </>
   );
 }
 

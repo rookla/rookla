@@ -16,6 +16,7 @@ import type {
   RemoteDm,
   TokenResponse,
   User,
+  SelfVoiceState,
   VoiceJoinResponse,
 } from "./types";
 
@@ -350,6 +351,9 @@ export class ApiClient {
     this.request<VoiceJoinResponse>("POST", `/channels/${channelId}/voice`);
   disconnectVoice = (channelId: string, userId: string) =>
     this.request<void>("DELETE", `/channels/${channelId}/voice/${userId}`);
+  /** Tells others whether my mic, sound, camera and screen share are on. */
+  updateVoiceSelf = (channelId: string, state: SelfVoiceState) =>
+    this.request<void>("PATCH", `/channels/${channelId}/voice/@me`, state);
   setServerMute = (guildId: string, userId: string, muted: boolean) =>
     this.request<void>("PATCH", `/guilds/${guildId}/members/${userId}/voice`, { muted });
 

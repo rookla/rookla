@@ -2511,3 +2511,18 @@ kbd {
 .inline-row select {
   flex: 1 1 200px;
 }
+
+.voice-flag + .voice-flag {
+  margin-left: 2px;
+}
+
+.voice-flag:not(.server) {
+  color: var(--muted);
+}
+
+.live-badge {
+  background: var(--error);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+}

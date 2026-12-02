@@ -21,7 +21,9 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use rookla_proto::gateway::ServerEvent;
-use rookla_proto::voice::{UpdateVoiceMemberRequest, VoiceJoinResponse, VoiceState};
+use rookla_proto::voice::{
+    UpdateSelfVoiceRequest, UpdateVoiceMemberRequest, VoiceJoinResponse, VoiceState,
+};
 use rookla_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -80,7 +82,8 @@ fn identity(user_id: Snowflake) -> String {
 
 const VOICE_SELECT: &str = "SELECT v.channel_id, v.guild_id, v.joined_at,
         u.id, u.username, u.home_server, u.display_name, u.avatar_hash,
-        (vm.user_id IS NOT NULL) AS server_muted
+        (vm.user_id IS NOT NULL) AS server_muted,
+        v.self_mute, v.self_deaf, v.self_video, v.self_stream
      FROM voice_states v
      JOIN users u ON u.id = v.user_id
      LEFT JOIN voice_mutes vm ON vm.guild_id = v.guild_id AND vm.user_id = v.user_id";
@@ -96,6 +99,10 @@ struct VoiceRow {
     display_name: String,
     avatar_hash: Option<String>,
     server_muted: bool,
+    self_mute: bool,
+    self_deaf: bool,
+    self_video: bool,
+    self_stream: bool,
 }
 
 impl AppState {
@@ -104,6 +111,10 @@ impl AppState {
             guild_id: sf(row.guild_id),
             channel_id: sf(row.channel_id),
             server_muted: row.server_muted,
+            self_mute: row.self_mute,
+            self_deaf: row.self_deaf,
+            self_video: row.self_video,
+            self_stream: row.self_stream,
             joined_at: row.joined_at,
             user: self.user_from_row(UserRow {
                 id: row.id,
@@ -267,6 +278,43 @@ pub async fn disconnect(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `PATCH /channels/{channel_id}/voice/@me`: what my client reports about
+/// my microphone, sound, camera and screen, so others see it outside the
+/// room. 404 if I'm not connected to the channel.
+pub async fn update_self(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Json(req): Json<UpdateSelfVoiceRequest>,
+) -> ApiResult<StatusCode> {
+    state.rate_limit(
+        &format!("voice-self:{me}"),
+        crate::ratelimit::Rule::new(20, 10),
+    )?;
+    let guild: Option<i64> = sqlx::query_scalar(
+        "UPDATE voice_states SET self_mute = COALESCE($3, self_mute),
+                self_deaf = COALESCE($4, self_deaf), self_video = COALESCE($5, self_video),
+                self_stream = COALESCE($6, self_stream)
+         WHERE channel_id = $1 AND user_id = $2 RETURNING guild_id",
+    )
+    .bind(db_id(channel_id))
+    .bind(db_id(me))
+    .bind(req.self_mute)
+    .bind(req.self_deaf)
+    .bind(req.self_video)
+    .bind(req.self_stream)
+    .fetch_optional(&state.db)
+    .await?;
+    let guild_id = guild.ok_or_else(|| ApiError::not_found("voice state"))?;
+    if let Some(vs) = load_voice_state(&state, channel_id, me).await? {
+        state.bus.publish(
+            Topic::Guild(sf(guild_id)),
+            ServerEvent::VoiceStateUpdate(vs),
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `PATCH /guilds/{guild_id}/members/{user_id}/voice`: server mute.
 pub async fn update_member(
     State(state): State<Arc<AppState>>,
@@ -397,7 +445,8 @@ async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -
     sqlx::query(
         "INSERT INTO voice_states (channel_id, user_id, guild_id, participant_sid)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (channel_id, user_id) DO UPDATE SET participant_sid = EXCLUDED.participant_sid",
+         ON CONFLICT (channel_id, user_id) DO UPDATE SET participant_sid = EXCLUDED.participant_sid,
+             self_mute = false, self_deaf = false, self_video = false, self_stream = false",
     )
     .bind(db_id(channel_id))
     .bind(db_id(user_id))
