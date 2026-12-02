@@ -1,0 +1,92 @@
+# Releasing
+
+One version number covers everything that ships: the server, the protocol
+and E2EE crates, the web client and the desktop app.
+`node scripts/version.mjs` prints it. `client/src-tauri/tauri.conf.json`
+reads the app version from `client/package.json`.
+
+## Making a release
+
+```sh
+node scripts/version.mjs 0.2.0      # sets the version everywhere, updates the lockfiles
+git commit -am "Release 0.2.0"
+git tag v0.2.0
+git push && git push --tags
+```
+
+The tag starts `.github/workflows/release.yml`:
+
+- **Version check**: the tag must match the version in every manifest.
+- **Desktop**: installers for Windows (NSIS `.exe` and `.msi`), macOS (one
+  universal `.dmg` for Apple silicon and Intel) and Linux (`.deb`, `.rpm`,
+  `.AppImage`). They are attached to a **draft** GitHub release named
+  "Rookla 0.2.0". Versions with a suffix (`0.2.0-beta.1`) become
+  pre-releases.
+- **Server image**: `ghcr.io/<owner>/rookla-server:0.2.0` (and `:latest`
+  for versions without a suffix) for linux/amd64 and linux/arm64, e.g. a
+  Raspberry Pi 4/5. The Dockerfile cross-compiles, so arm64 builds without
+  emulation.
+
+Check the draft, edit the notes, then **publish** it. Only published
+releases are "latest", which is what the desktop updater and
+`releases/latest/download/…` links see.
+
+To try the pipeline without releasing, run the workflow manually
+(Actions → Release → Run workflow). It builds everything, pushes nothing,
+and attaches the installers to the run as artifacts.
+
+## Code signing
+
+The installers are not code-signed yet. Windows SmartScreen shows "Windows
+protected your PC" (More info → Run anyway). macOS Gatekeeper refuses to
+open the app at first: right-click → Open, or run
+`xattr -dr com.apple.quarantine /Applications/Rookla.app`. Signing needs
+certificates (Windows: an OV/EV code-signing certificate or Azure Trusted
+Signing; macOS: an Apple Developer ID and notarization). See the open point
+"Code signing for Windows/macOS installers".
+
+## Self-update of the desktop app
+
+Release builds check for a newer version on start and ask before
+installing it. Updates are signed with a key pair that is separate from
+code signing. The app only installs updates signed with the private key
+whose public key was compiled in.
+
+One-time setup:
+
+```sh
+cd client
+npx tauri signer generate -w ~/.tauri/rookla-updater.key
+```
+
+Keep the private key and its password safe. If they are lost, installed
+apps can no longer be updated and users have to install a new version by
+hand. In the GitHub repository settings, set:
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `TAURI_SIGNING_PRIVATE_KEY` | content of `~/.tauri/rookla-updater.key` |
+| Secret | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
+| Variable | `TAURI_UPDATER_PUBKEY` | content of `~/.tauri/rookla-updater.key.pub` |
+| Variable (optional) | `UPDATER_ENDPOINT` | where `latest.json` is served; default `https://github.com/<repo>/releases/latest/download/latest.json` |
+
+With these set, the release workflow builds signed update bundles, adds
+`latest.json` to the release and compiles the public key and endpoint into
+the app (`ROOKLA_UPDATER_PUBKEY`, `ROOKLA_UPDATER_ENDPOINT`, see
+`client/src-tauri/src/update.rs`). Without them, everything still builds
+but the app doesn't check for updates. Local builds never do. Updates
+require the signature to carry its version (`requireSignedVersion`), so a
+crafted `latest.json` can't downgrade users to an older signed release.
+
+The endpoint must be reachable without signing in: while the repository is
+private, GitHub release downloads need authentication, so either make the
+repository (or a separate releases repository) public or set
+`UPDATER_ENDPOINT` to a public copy of `latest.json`.
+
+## Server image visibility
+
+GHCR packages of a private repository are private. Pulling then needs
+`docker login ghcr.io` with a token that has `read:packages`. Make the
+package public under the package settings on GitHub
+(Packages → rookla-server → Package settings → Change visibility) for
+anonymous installs (`deploy/install.sh`).

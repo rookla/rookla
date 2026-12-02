@@ -1,0 +1,300 @@
+#!/bin/sh
+# Installs a Rookla server with Docker Compose on a Linux machine (VPS,
+# Raspberry Pi 4/5 with a 64-bit OS, home server):
+#
+#   PostgreSQL, the Rookla server, the web client behind Caddy with
+#   automatic HTTPS certificates, and optionally LiveKit for voice/video.
+#
+# Usage (as root or a user in the docker group):
+#   sh install.sh                 asks a few questions
+#   ROOKLA_DOMAIN=chat.example.org ROOKLA_ADMIN=alice sh install.sh --yes
+#
+# Needs Docker with the compose plugin, a domain whose DNS points at this
+# machine, and ports 80 and 443 reachable from the internet (plus 7881/tcp
+# and 50000-50100/udp for voice). Running it again keeps the existing
+# settings and secrets and updates the files and images.
+set -eu
+
+DIR="${ROOKLA_DIR:-/opt/rookla}"
+IMAGE_OWNER="${ROOKLA_IMAGE_OWNER:-keksi2k}"
+YES=false
+PULL=true
+for arg in "$@"; do
+  case "$arg" in
+    --yes | -y) YES=true ;;
+    # For testing locally built images.
+    --no-pull) PULL=false ;;
+    --dir=*) DIR="${arg#--dir=}" ;;
+    -h | --help)
+      echo "Usage: sh install.sh [--yes] [--dir=/opt/rookla]"
+      echo "Settings may be given as ROOKLA_DOMAIN, ACME_EMAIL, ROOKLA_ADMIN, ROOKLA_REGISTRATION,"
+      echo "ROOKLA_VOICE (yes/no) and ROOKLA_VERSION; missing ones are asked for."
+      exit 0
+      ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+# Reads a value: keeps an existing/given one, otherwise asks (or uses the
+# default with --yes).
+ask() { # name prompt default
+  eval "current=\${$1:-}"
+  if [ -n "$current" ]; then return; fi
+  if $YES || [ ! -r /dev/tty ]; then
+    eval "$1=\$3"
+    return
+  fi
+  printf '%s [%s]: ' "$2" "$3" > /dev/tty
+  read -r answer < /dev/tty || answer=""
+  eval "$1=\${answer:-\$3}"
+}
+
+secret() { # random URL-safe string of $1 bytes
+  head -c "$1" /dev/urandom | base64 | tr -d '\n=' | tr '+/' '-_'
+}
+
+# ------------------------------------------------------------- checks
+
+command -v docker > /dev/null 2>&1 || die "Docker is not installed. See https://docs.docker.com/engine/install/ (on a Raspberry Pi: curl -fsSL https://get.docker.com | sh)."
+docker compose version > /dev/null 2>&1 || die "The Docker compose plugin is missing (package docker-compose-plugin)."
+docker info > /dev/null 2>&1 || die "Cannot talk to Docker. Run as root or add your user to the docker group."
+case "$(uname -m)" in
+  x86_64 | amd64 | aarch64 | arm64) ;;
+  *) die "Unsupported architecture $(uname -m): Rookla images exist for amd64 and arm64 (use a 64-bit OS on a Raspberry Pi)." ;;
+esac
+
+mkdir -p "$DIR"
+cd "$DIR"
+
+# Settings from an earlier run.
+if [ -f .env ]; then
+  say "Updating the installation in $DIR (settings kept from .env)."
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
+# ------------------------------------------------------------- questions
+
+ask ROOKLA_DOMAIN "Domain of this server (DNS must point here), e.g. chat.example.org" ""
+[ -n "$ROOKLA_DOMAIN" ] || die "A domain is required (ROOKLA_DOMAIN)."
+case "$ROOKLA_DOMAIN" in
+  *[!A-Za-z0-9.-]* | .* | *. ) die "Not a domain name: $ROOKLA_DOMAIN" ;;
+esac
+ask ACME_EMAIL "E-mail for Let's Encrypt notices (optional)" ""
+case "$ACME_EMAIL" in
+  *[!A-Za-z0-9@._+-]*) die "Not an e-mail address: $ACME_EMAIL" ;;
+  "" | ?*@?*.?*) ;;
+  *) die "Not an e-mail address: $ACME_EMAIL" ;;
+esac
+ask ROOKLA_ADMIN "Username of the first operator (register it right after setup)" "admin"
+case "$ROOKLA_ADMIN" in "" | *[!A-Za-z0-9._-]*) die "Not a username: $ROOKLA_ADMIN" ;; esac
+ask ROOKLA_REGISTRATION "Registration: open (anyone can sign up) or closed" "open"
+case "$ROOKLA_REGISTRATION" in open | closed) ;; *) die "Registration must be open or closed." ;; esac
+ask ROOKLA_VOICE "Enable voice and video (LiveKit; needs UDP ports 50000-50100 and TCP 7881)? yes/no" "yes"
+case "$ROOKLA_VOICE" in yes | no) ;; *) die "Answer yes or no for voice." ;; esac
+ask ROOKLA_VERSION "Version to run (latest or e.g. 0.2.0)" "latest"
+case "$ROOKLA_VERSION" in "" | *[!A-Za-z0-9.-]*) die "Not a version: $ROOKLA_VERSION" ;; esac
+
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(secret 24)}"
+LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-rookla}"
+LIVEKIT_API_SECRET="${LIVEKIT_API_SECRET:-$(secret 36)}"
+if [ "$ROOKLA_VOICE" = yes ]; then
+  ROOKLA_LIVEKIT_URL="wss://$ROOKLA_DOMAIN"
+  COMPOSE_PROFILES=voice
+else
+  ROOKLA_LIVEKIT_URL=""
+  COMPOSE_PROFILES=""
+fi
+
+umask 077
+cat > .env <<EOF
+# Rookla settings, written by install.sh. Edit, then: docker compose up -d
+ROOKLA_DOMAIN=$ROOKLA_DOMAIN
+ACME_EMAIL=$ACME_EMAIL
+ROOKLA_ADMIN=$ROOKLA_ADMIN
+ROOKLA_REGISTRATION=$ROOKLA_REGISTRATION
+ROOKLA_VOICE=$ROOKLA_VOICE
+ROOKLA_VERSION=$ROOKLA_VERSION
+ROOKLA_IMAGE_OWNER=$IMAGE_OWNER
+POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+LIVEKIT_API_KEY=$LIVEKIT_API_KEY
+LIVEKIT_API_SECRET=$LIVEKIT_API_SECRET
+ROOKLA_LIVEKIT_URL=$ROOKLA_LIVEKIT_URL
+COMPOSE_PROFILES=$COMPOSE_PROFILES
+EOF
+umask 022
+
+# ------------------------------------------------------------- files
+
+cat > docker-compose.yml <<'EOF'
+# Written by install.sh; settings live in .env.
+name: rookla
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rookla
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: rookla
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "rookla"]
+      interval: 5s
+      retries: 20
+    networks: [internal]
+
+  rookla:
+    image: ghcr.io/${ROOKLA_IMAGE_OWNER}/rookla-server:${ROOKLA_VERSION}
+    restart: unless-stopped
+    environment:
+      ROOKLA_SERVER_NAME: ${ROOKLA_DOMAIN}
+      ROOKLA_PUBLIC_URL: https://${ROOKLA_DOMAIN}
+      DATABASE_URL: postgres://rookla:${POSTGRES_PASSWORD}@postgres:5432/rookla
+      ROOKLA_REGISTRATION: ${ROOKLA_REGISTRATION}
+      ROOKLA_ADMINS: ${ROOKLA_ADMIN}
+      # Caddy's fixed address below: rate limits see real client IPs.
+      ROOKLA_TRUSTED_PROXY: 172.31.255.10
+      ROOKLA_LIVEKIT_URL: ${ROOKLA_LIVEKIT_URL:-}
+      ROOKLA_LIVEKIT_API_URL: http://livekit:7880
+      ROOKLA_LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      ROOKLA_LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+    volumes:
+      - data:/data
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+
+  # Web client, HTTPS certificates and the reverse proxy.
+  caddy:
+    image: ghcr.io/${ROOKLA_IMAGE_OWNER}/rookla-web:${ROOKLA_VERSION}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [rookla]
+    networks:
+      internal:
+        ipv4_address: 172.31.255.10
+
+  livekit:
+    image: livekit/livekit-server:v1.13
+    profiles: [voice]
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    networks: [internal]
+
+volumes:
+  postgres:
+  data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: 172.31.255.0/24
+EOF
+
+{
+  if [ -n "$ACME_EMAIL" ]; then
+    printf '{\n\temail %s\n}\n\n' "$ACME_EMAIL"
+  fi
+  cat <<EOF
+$ROOKLA_DOMAIN {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# Rookla API, gateway (WebSocket) and server discovery.
+	@rookla path /api/* /.well-known/rookla
+	handle @rookla {
+		reverse_proxy rookla:8080
+	}
+EOF
+  if [ "$ROOKLA_VOICE" = yes ]; then
+    cat <<'EOF'
+	# LiveKit signalling (voice/video): same domain, its own paths.
+	@livekit path /rtc /rtc/* /twirp/*
+	handle @livekit {
+		reverse_proxy livekit:7880
+	}
+EOF
+  fi
+  cat <<'EOF'
+	# The web client (a single-page app).
+	handle {
+		root * /srv
+		header Content-Security-Policy "default-src 'self'; connect-src 'self' https: wss:; img-src 'self' data: blob: https:; media-src 'self' blob: mediastream: https:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
+EOF
+} > Caddyfile
+
+cat > livekit.yaml <<EOF
+# Written by install.sh. The API key pair comes from LIVEKIT_KEYS (.env).
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  # Find the public address via STUN (works behind a router with port forwarding).
+  use_external_ip: true
+logging:
+  level: info
+webhook:
+  # Signs webhooks with this key of the pair.
+  api_key: $LIVEKIT_API_KEY
+  urls:
+    - http://rookla:8080/api/v0/voice/webhook
+EOF
+
+# ------------------------------------------------------------- start
+
+if $PULL; then
+  say "Pulling images…"
+  docker compose pull
+fi
+docker compose up -d --remove-orphans
+
+say ""
+say "Rookla is starting at https://$ROOKLA_DOMAIN"
+say "  1. Open it and register the user \"$ROOKLA_ADMIN\" (the operator)."
+if [ "$ROOKLA_REGISTRATION" = open ]; then
+  say "  2. To stop public sign-ups later: set ROOKLA_REGISTRATION=closed in $DIR/.env and run"
+  say "     'docker compose up -d' in $DIR."
+fi
+say ""
+say "Back up $DIR/.env, the database and the 'data' volume (signing key!):"
+say "see the operator guide. Update: run this script again, or"
+say "  cd $DIR && docker compose pull && docker compose up -d"
+if [ "$ROOKLA_VOICE" = yes ]; then
+  say "Voice needs 7881/tcp and 50000-50100/udp reachable (router port forwarding at home)."
+fi

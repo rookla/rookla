@@ -3,6 +3,47 @@
 How to run a Rookla server for other people. For development setups see
 the README; all configuration variables are listed there.
 
+## Quick install (Docker Compose)
+
+On a Linux machine with Docker (a VPS, or a Raspberry Pi 4/5 with a 64-bit
+OS) and a domain whose DNS points at it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/<owner>/<repo>/main/deploy/install.sh
+sh install.sh
+```
+
+(or `sh deploy/install.sh` from a clone). It asks for the domain, an
+e-mail for Let's Encrypt, the first operator's username, whether sign-up is
+open and whether to enable voice. Then it writes `/opt/rookla` (`.env` with
+generated passwords, `docker-compose.yml`, `Caddyfile`, `livekit.yaml`) and
+starts:
+
+- PostgreSQL;
+- the Rookla server (`ghcr.io/<owner>/rookla-server`, amd64 and arm64);
+- Caddy with the web client (`ghcr.io/<owner>/rookla-web`), automatic HTTPS
+  certificates, and routing of `/api`, `/.well-known/rookla` and LiveKit's
+  `/rtc` on the same domain;
+- LiveKit (optional) with generated keys, finding its public address via
+  STUN.
+
+Open the domain and register the operator account first. Settings can be
+passed as variables for unattended installs
+(`ROOKLA_DOMAIN=chat.example.org ROOKLA_ADMIN=alice sh install.sh --yes`).
+Running the script again keeps `.env` and updates files and images.
+Updating manually: `cd /opt/rookla && docker compose pull && docker compose up -d`.
+
+Ports to open (or forward on a home router): 80 and 443 (TCP, plus 443/UDP
+for HTTP/3). With voice also 7881/TCP and 50000-50100/UDP. At home, users
+in the same network as the server need a router that supports NAT
+loopback (hairpin NAT) to reach the public address; most do.
+
+Back up `/opt/rookla/.env`, the database and the `data` volume (see
+Backups): `docker compose exec postgres pg_dump -U rookla -Fc rookla > rookla.dump`
+and `docker run --rm -v rookla_data:/data -v "$PWD":/out alpine tar czf /out/rookla-data.tgz -C /data .`.
+
+The rest of this guide explains the parts for custom setups.
+
 ## What a server consists of
 
 | Part | Holds | Notes |

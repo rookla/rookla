@@ -8,11 +8,20 @@ import { LanguageSwitcher } from "./LanguageSwitcher";
 
 const LAST_SERVER_KEY = "rookla.lastServer";
 
+/**
+ * The server to suggest: the last one used, else the server this page
+ * came from (a self-hosted install serves the web client next to the
+ * API), else a local development server.
+ */
 function lastServer(): string {
+  const fallback =
+    import.meta.env.PROD && /^https?:$/.test(window.location.protocol) && !("__TAURI_INTERNALS__" in window)
+      ? window.location.origin
+      : "http://localhost:8080";
   try {
-    return localStorage.getItem(LAST_SERVER_KEY) ?? "http://localhost:8080";
+    return localStorage.getItem(LAST_SERVER_KEY) ?? fallback;
   } catch {
-    return "http://localhost:8080";
+    return fallback;
   }
 }
 

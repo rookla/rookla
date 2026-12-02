@@ -1,0 +1,208 @@
+# Builds a release: desktop installers for Windows, macOS and Linux and the
+# server image for linux/amd64 and linux/arm64.
+#
+# - Push a tag `v<version>` (after `node scripts/version.mjs <version>`):
+#   creates a draft GitHub release with the installers and pushes the image
+#   to ghcr.io/<owner>/rookla-server:<version> and :latest. Publish the
+#   draft to make it the latest release (that is what the updater sees).
+# - Run manually (workflow_dispatch): builds everything without releasing;
+#   the installers are attached to the run as artifacts.
+#
+# Installers are not code-signed (Windows SmartScreen and macOS Gatekeeper
+# warn). Self-update needs a signing key pair (docs/RELEASING.md): the
+# private key as secret TAURI_SIGNING_PRIVATE_KEY (and its password as
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD), the public key as repository variable
+# TAURI_UPDATER_PUBKEY. Without them the builds work but don't update
+# themselves.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            node scripts/version.mjs --check "${GITHUB_REF_NAME}"
+          fi
+          echo "version=$(node scripts/version.mjs)" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+            rust-targets: wasm32-unknown-unknown
+          - os: macos-latest
+            # One app for Apple silicon and Intel.
+            args: --target universal-apple-darwin
+            rust-targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin
+          - os: ubuntu-22.04
+            args: ""
+            rust-targets: wasm32-unknown-unknown
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client/src-tauri -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - run: npm ci
+        working-directory: client
+      # Updater artifacts and the updater key only when the signing key is
+      # configured; otherwise the build doesn't update itself.
+      - id: updater
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          ENDPOINT: ${{ vars.UPDATER_ENDPOINT || format('https://github.com/{0}/releases/latest/download/latest.json', github.repository) }}
+        run: |
+          if [ -n "$SIGNING_KEY" ] && [ -n "$PUBKEY" ]; then
+            # A file: tauri-action splits `args` like a shell and would
+            # mangle inline JSON.
+            echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+            echo "ROOKLA_UPDATER_PUBKEY=$PUBKEY" >> "$GITHUB_ENV"
+            echo "ROOKLA_UPDATER_ENDPOINT=$ENDPOINT" >> "$GITHUB_ENV"
+            echo "Self-update enabled ($ENDPOINT)."
+          else
+            echo "Self-update disabled: TAURI_SIGNING_PRIVATE_KEY or TAURI_UPDATER_PUBKEY not set."
+          fi
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: client
+          args: ${{ matrix.args }} ${{ steps.updater.outputs.args }}
+          # Only tags make a (draft) release; manual runs just build.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: Rookla ${{ needs.version.outputs.version }}
+          releaseBody: See the commit history for changes. Installers are not code-signed yet.
+          releaseDraft: true
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+          includeUpdaterJson: ${{ steps.updater.outputs.args != '' }}
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rookla-desktop-${{ needs.version.outputs.version }}-${{ runner.os }}
+          path: |
+            client/src-tauri/target/**/release/bundle/**/*.msi
+            client/src-tauri/target/**/release/bundle/**/*.exe
+            client/src-tauri/target/**/release/bundle/**/*.dmg
+            client/src-tauri/target/**/release/bundle/**/*.deb
+            client/src-tauri/target/**/release/bundle/**/*.rpm
+            client/src-tauri/target/**/release/bundle/**/*.AppImage
+          if-no-files-found: error
+
+  server-image:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - if: github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rookla-server" >> "$GITHUB_OUTPUT"
+      # The Dockerfile cross-compiles, so arm64 builds without emulation.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref_type == 'tag' }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ needs.version.outputs.version }}
+            ${{ !contains(needs.version.outputs.version, '-') && format('{0}:latest', steps.image.outputs.name) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # The web client in a Caddy image, used by deploy/install.sh.
+  web-image:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - run: npm ci && npm run build
+        working-directory: client
+      - uses: docker/setup-buildx-action@v3
+      - if: github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rookla-web" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: client/dist
+          file: deploy/web.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref_type == 'tag' }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ needs.version.outputs.version }}
+            ${{ !contains(needs.version.outputs.version, '-') && format('{0}:latest', steps.image.outputs.name) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later

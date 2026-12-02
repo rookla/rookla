@@ -201,11 +201,11 @@ const ITEMS = [
     note: "Test with real screen readers (NVDA, VoiceOver), audit colour contrast in both themes, honour prefers-reduced-motion, keyboard access to message actions (edit/delete/report appear on hover only, though they are focusable)." },
 
   // ---------------------------------------------------------------- Desktop & distribution
-  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",
-    note: "Only the bare executable was built; bundling downloads WiX/NSIS. Code signing still to decide." },
+  { area: "Desktop & distribution", status: "done", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",
+    note: "Done: the release workflow builds NSIS and MSI (Windows), a universal DMG (macOS) and deb/rpm/AppImage (Linux). Unsigned; code signing is its own point." },
   { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (rookla://) for invites", note: "" },
-  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Release pipeline",
-    note: "CI builds for Windows/macOS/Linux, versioning, auto-update (signed)." },
+  { area: "Desktop & distribution", status: "done", priority: "normal", title: "Release pipeline",
+    note: "Done: .github/workflows/release.yml builds installers for all three platforms into a draft release on v* tags (manual runs only build) and pushes the multi-arch server image (amd64/arm64, cross-compiled) to GHCR. One version via scripts/version.mjs (checked against the tag). The desktop app updates itself once the updater key is set as secret/variable (docs/RELEASING.md); without it builds don't update." },
   { area: "Desktop & distribution", status: "done", priority: "normal", title: "Operator guide",
     note: "Done: docs/OPERATOR_GUIDE.md covers TLS/reverse proxy, backups and restore, upgrades, storage, monitoring and an overview of legal duties (not legal advice). Users can export and delete their accounts themselves." },
 
@@ -299,8 +299,8 @@ const ITEMS = [
     note: "Setup wizard (server name, admin account), tray icon, start with Windows, invite links, status page incl. 'reachable from outside?' self-test, logs." },
   { area: "Self-hosting (M7)", status: "open", priority: "normal", title: "Backups, updates and uptime",
     note: "One-click backup/restore, signed auto-updates incl. DB migrations; the server is only online while the PC runs: document it and offer alternatives." },
-  { area: "Self-hosting (M7)", status: "open", priority: "normal", title: "Alternative: one-command install on VPS / Raspberry Pi",
-    note: "For groups that need 24/7 uptime: install script or image with the same bundled defaults." },
+  { area: "Self-hosting (M7)", status: "done", priority: "normal", title: "Alternative: one-command install on VPS / Raspberry Pi",
+    note: "Done: deploy/install.sh sets up PostgreSQL, the server image, Caddy with the web client (ghcr rookla-web image) and automatic HTTPS, and optionally LiveKit with generated keys (STUN for the public address, /rtc on the same domain); re-running keeps .env. Images are multi-arch (amd64/arm64) from the release workflow. See OPERATOR_GUIDE \"Quick install\"." },
   { area: "Self-hosting (M7)", status: "open", priority: "low", title: "Code signing for Windows/macOS installers",
     note: "Unsigned installers trigger SmartScreen/Gatekeeper warnings, which hurts the 'just double-click' goal. Cost and process to decide." },
   { area: "Later milestones", status: "open", priority: "normal", title: "One-click self-hosting (M7)",

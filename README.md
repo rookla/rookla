@@ -124,8 +124,14 @@ docker compose up --build
 The two servers reach each other under these names inside the Compose
 network and use plain HTTP (`ROOKLA_FEDERATION_INSECURE_HTTP`, dev only).
 
+To run a server on a VPS or Raspberry Pi with one command (Docker Compose,
+automatic HTTPS, web client, optional voice): `deploy/install.sh`, see the
+operator guide's "Quick install".
+
 Running a server for other people (TLS, backups, upgrades, production
 voice, legal duties): see [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md).
+Making releases (versions, installers, server image, desktop self-update):
+see [docs/RELEASING.md](docs/RELEASING.md).
 
 ### Running behind a reverse proxy
 

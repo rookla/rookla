@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Rookla",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "org.rookla.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -32,6 +32,12 @@
         "base-uri": "'none'",
         "form-action": "'self'"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true
     }
   },
   "bundle": {
