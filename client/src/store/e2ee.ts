@@ -230,6 +230,65 @@ function setChannel(key: Key, status: ChannelStatus, error?: string) {
   useE2ee.setState((s) => ({ channels: { ...s.channels, [key]: { ...s.channels[key], status, error } } }));
 }
 
+/**
+ * Forgets deleted messages: their local plaintext, queued and stored
+ * backup copies. Edits are separate messages and are deleted with their
+ * original by whoever deletes it (see `encryptedEditsOf`).
+ */
+async function purge(channel: ChannelEntryLike, ids: Id[]): Promise<void> {
+  const c = ctx;
+  if (!c || !ids.length) return;
+  const gone = new Set(ids);
+  useE2ee.setState((s) => {
+    const decrypted = { ...s.decrypted };
+    for (const id of gone) delete decrypted[keyOf(channel.server, id)];
+    return { decrypted };
+  });
+  for (let i = pendingBackup.length - 1; i >= 0; i--) {
+    const p = pendingBackup[i]!;
+    if (p.channel.key === channel.key && gone.has(p.id)) pendingBackup.splice(i, 1);
+  }
+  for (const id of gone) await c.store.delete(msgName(channel.key, id));
+  if (!useE2ee.getState().backup.info) return;
+  const list = [...gone];
+  for (let i = 0; i < list.length; i += 100) {
+    await rest
+      .deleteBackupEntries(c.home, channel.server, channel.id, list.slice(i, i + 100))
+      .catch((err) => console.warn("[e2ee] backup delete failed", err));
+  }
+}
+
+const tombstoneName = (key: Key) => `deleted:${key}`;
+/** Channels whose deletions were caught up with since the last connect. */
+const tombstonesChecked = new Set<Key>();
+
+/** Drops local copies of messages deleted while this device was away. */
+async function catchUpDeletions(channel: ChannelEntryLike): Promise<void> {
+  const c = ctx;
+  if (!c || tombstonesChecked.has(channel.key)) return;
+  const api = clientFor(channel.server);
+  let after = (await c.store.get<number>(tombstoneName(channel.key))) ?? 0;
+  for (;;) {
+    const page = await rest.deletedMessages(api, channel.id, after);
+    if (!page.length) break;
+    await purge(channel,page.map((t) => t.message_id));
+    after = page[page.length - 1]!.id;
+    await c.store.put(tombstoneName(channel.key), after);
+    if (page.length < 500) break;
+  }
+  tombstonesChecked.add(channel.key);
+}
+
+/** Edits of an encrypted message this device knows of (to delete them along). */
+export async function encryptedEditsOf(channel: ChannelEntryLike, messageId: Id): Promise<Id[]> {
+  const c = ctx;
+  if (!c) return [];
+  const rows = await c.store.list<Decrypted>(`msg:${channel.key}|`);
+  return rows
+    .filter(([, v]) => v.payload?.type === "edit" && v.payload.target === messageId)
+    .map(([name]) => name.slice(name.lastIndexOf("|") + 1));
+}
+
 /** Remembers where this device joined a channel's group. */
 async function setJoined(key: Key, id: Id) {
   useE2ee.setState((s) => ({
@@ -504,6 +563,7 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   queues.clear();
   live.clear();
   loadedCaches.clear();
+  tombstonesChecked.clear();
   memberCache.clear();
   reconciled.clear();
   keyCache.clear();
@@ -720,6 +780,7 @@ async function prepare(channel: ChannelEntryLike) {
     try {
       await ensureGroup(channel);
       await sync(channel);
+      await catchUpDeletions(channel).catch((err) => console.warn("[e2ee] deletion catch-up failed", err));
       return;
     } catch (err) {
       if (err instanceof BrokenGroup && attempt === 0) continue;
@@ -824,6 +885,7 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
 export function handleE2eeEvent(server: string, event: ServerEvent): void {
   if (event.t === "READY") {
     for (const key of [...live]) if (key.startsWith(`${server}|`)) live.delete(key);
+    for (const key of [...tombstonesChecked]) if (key.startsWith(`${server}|`)) tombstonesChecked.delete(key);
     if (!ctx) return;
     void processWelcomes(server);
     // Catch up with whatever happened while disconnected.
@@ -867,6 +929,13 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
         );
       }, Math.random() * 3000);
     }
+    return;
+  }
+  if (event.t === "MESSAGE_DELETE") {
+    const channel = findChannel(server, event.d.channel_id);
+    if (!channel?.encrypted) return;
+    const id = event.d.id;
+    void enqueue(channel.key, () => purge(channel, [id])).catch((err) => console.warn("[e2ee] purge failed", err));
     return;
   }
   if (event.t === "MESSAGE_CREATE" && event.d.encrypted) {

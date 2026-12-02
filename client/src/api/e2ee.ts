@@ -130,6 +130,14 @@ export const deleteBackup = (api: ApiClient) => api.request<void>("DELETE", "/us
 export const uploadBackup = (api: ApiClient, version: Id, entries: BackupEntry[]) =>
   api.request<void>("PUT", "/users/@me/backup/entries", { version, entries });
 
+/** Drops backed-up copies of deleted messages (no backup key needed). */
+export const deleteBackupEntries = (api: ApiClient, server: string, channelId: Id, messageIds: Id[]) =>
+  api.request<void>("DELETE", "/users/@me/backup/entries", { server, channel_id: channelId, message_ids: messageIds });
+
+/** Encrypted messages deleted in a channel after the cursor `after`, oldest first. */
+export const deletedMessages = (api: ApiClient, channelId: Id, after = 0) =>
+  api.request<{ id: number; message_id: Id }[]>("GET", `/channels/${channelId}/mls/deleted?after=${after}`);
+
 export const backupEntries = (api: ApiClient, server: string, channelId: Id, before?: Id) => {
   const q = new URLSearchParams({ server, channel_id: channelId, limit: "500" });
   if (before) q.set("before", before);

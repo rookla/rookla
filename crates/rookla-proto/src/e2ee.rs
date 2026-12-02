@@ -49,6 +49,11 @@ pub mod limits {
     /// ones are deleted). Clients rotate their last-resort package well
     /// before, and OpenMLS packages expire after 84 days.
     pub const KEY_PACKAGE_MAX_AGE_DAYS: i64 = 60;
+    /// Deleted encrypted messages are remembered this long, so offline
+    /// devices can drop their local copies.
+    pub const TOMBSTONE_RETENTION_DAYS: i64 = 180;
+    /// Tombstones per page.
+    pub const TOMBSTONES_PER_PAGE: u32 = 500;
     /// Backup entries per upload request.
     pub const BACKUP_ENTRIES_PER_UPLOAD: usize = 100;
     /// Encoded size of one backup entry.
@@ -293,6 +298,30 @@ pub struct UploadBackupRequest {
     /// Must match the current backup version.
     pub version: Snowflake,
     pub entries: Vec<BackupEntry>,
+}
+
+/// Body of `DELETE /users/@me/backup/entries`: drops backed-up copies of
+/// messages that were deleted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteBackupEntriesRequest {
+    pub server: String,
+    pub channel_id: Snowflake,
+    pub message_ids: Vec<Snowflake>,
+}
+
+/// A deleted encrypted message (`GET /channels/{id}/mls/deleted`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    /// Increasing cursor (not a snowflake).
+    pub id: i64,
+    pub message_id: Snowflake,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TombstoneQuery {
+    /// Only tombstones with a larger `id`.
+    pub after: Option<i64>,
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

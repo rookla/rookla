@@ -28,9 +28,10 @@ use rookla_e2ee::inspect;
 use rookla_proto::api::Channel;
 use rookla_proto::e2ee::{
     group_id, limits, BackupEntry, BackupInfo, BackupQuery, ClaimedKeyPackage, CommitRequest,
-    CommitResponse, CreateBackupRequest, Device, DeviceCertificate, DeviceCertificatePayload,
-    DeviceRef, EncryptedContent, EncryptedKind, GroupState, KeysClaimResponse, KeysQueryResponse,
-    KeysRequest, PendingWelcome, PublicDevice, RegisterDeviceRequest, UploadBackupRequest,
+    CommitResponse, CreateBackupRequest, DeleteBackupEntriesRequest, Device, DeviceCertificate,
+    DeviceCertificatePayload, DeviceRef, EncryptedContent, EncryptedKind, GroupState,
+    KeysClaimResponse, KeysQueryResponse, KeysRequest, PendingWelcome, PublicDevice,
+    RegisterDeviceRequest, Tombstone, TombstoneQuery, UploadBackupRequest,
     UploadKeyPackagesRequest,
 };
 use rookla_proto::gateway::ServerEvent;
@@ -70,7 +71,9 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route(
             "/users/@me/backup/entries",
-            get(backup_entries).put(upload_backup_entries),
+            get(backup_entries)
+                .put(upload_backup_entries)
+                .delete(delete_backup_entries),
         )
         .route("/channels/{channel_id}/encryption", post(enable_encryption))
         .route("/channels/{channel_id}/mls", get(group_state))
@@ -78,6 +81,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/channels/{channel_id}/mls/devices", post(channel_devices))
         .route("/channels/{channel_id}/mls/claim", post(channel_claim))
         .route("/channels/{channel_id}/mls/commit", post(commit))
+        .route("/channels/{channel_id}/mls/deleted", get(tombstones))
         .route("/s2s/keys/query", post(s2s_query))
         .route("/s2s/keys/claim", post(s2s_claim))
 }
@@ -131,14 +135,23 @@ const FRESH: &str = "k.created_at > now() - make_interval(days => 60)";
 const _: () = assert!(limits::KEY_PACKAGE_MAX_AGE_DAYS == 60, "update FRESH");
 
 /// Deletes expired one-time key packages (expired last-resort packages stay
-/// until the device replaces them, but are no longer handed out).
+/// until the device replaces them, but are no longer handed out) and old
+/// tombstones, also those of deleted channels.
 pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
-    let deleted = sqlx::query(&format!(
+    let packages = sqlx::query(&format!(
         "DELETE FROM key_packages k WHERE NOT k.last_resort AND NOT ({FRESH})"
     ))
     .execute(&state.db)
     .await?;
-    Ok(deleted.rows_affected())
+    let tombstones = sqlx::query(
+        "DELETE FROM message_tombstones t
+         WHERE t.deleted_at < now() - make_interval(days => $1)
+            OR NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = t.channel_id)",
+    )
+    .bind(limits::TOMBSTONE_RETENTION_DAYS as i32)
+    .execute(&state.db)
+    .await?;
+    Ok(packages.rows_affected() + tombstones.rows_affected())
 }
 
 /// Runs [`purge_expired`] every few hours.
@@ -1294,6 +1307,63 @@ async fn upload_backup_entries(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /users/@me/backup/entries`: drops backed-up copies of deleted
+/// messages. Works without the backup key.
+async fn delete_backup_entries(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<DeleteBackupEntriesRequest>,
+) -> ApiResult<StatusCode> {
+    state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
+    if req.message_ids.len() > limits::BACKUP_ENTRIES_PER_UPLOAD {
+        return Err(bad("too_many_entries", "too many backup entries"));
+    }
+    let ids: Vec<i64> = req.message_ids.iter().map(|id| db_id(*id)).collect();
+    sqlx::query(
+        "DELETE FROM backup_entries
+         WHERE user_id = $1 AND server = $2 AND channel_id = $3 AND message_id = ANY($4)",
+    )
+    .bind(db_id(me))
+    .bind(&req.server)
+    .bind(db_id(req.channel_id))
+    .bind(&ids)
+    .execute(&state.db)
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /channels/{id}/mls/deleted?after=&limit=`: encrypted messages
+/// deleted in the channel (oldest first), so clients drop their copies.
+async fn tombstones(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Query(query): Query<TombstoneQuery>,
+) -> ApiResult<Json<Vec<Tombstone>>> {
+    let channel = encrypted_channel(&state, channel_id, me).await?;
+    let limit = query
+        .limit
+        .unwrap_or(limits::TOMBSTONES_PER_PAGE)
+        .clamp(1, limits::TOMBSTONES_PER_PAGE);
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, message_id FROM message_tombstones
+         WHERE channel_id = $1 AND id > $2 ORDER BY id LIMIT $3",
+    )
+    .bind(channel.row.id)
+    .bind(query.after.unwrap_or(0))
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, message_id)| Tombstone {
+                id,
+                message_id: sf(message_id),
+            })
+            .collect(),
+    ))
 }
 
 async fn backup_entries(

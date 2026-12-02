@@ -558,6 +558,7 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 | POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
 | GET  | `/channels/{id}/messages?after=<id>` | log oldest first, for catching up |
 | GET/DELETE | `/users/@me/mls/welcomes[/{id}]` | welcomes waiting for my devices |
+| GET  | `/channels/{id}/mls/deleted?after=&limit=` | `[{id, message_id}]`: deleted encrypted messages, oldest first (`id` is the cursor) |
 
 - **Commits are totally ordered**: the server accepts a commit only if its
   epoch equals the group's current epoch (or the group does not exist and
@@ -575,6 +576,11 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 - Commits are stored as messages (`encrypted.kind = "commit"`), can't be
   deleted and are hidden by clients. Encrypted messages can't be edited on
   the server: an edit is a new encrypted message `{type:"edit", target}`.
+- **Deletes**: deleting an encrypted application message (by anyone, any
+  way) leaves a tombstone for 180 days. Clients drop their local plaintext
+  and backup entry on `MESSAGE_DELETE` and, when opening a channel, catch
+  up with `/mls/deleted` from a stored cursor. Whoever deletes a message
+  also deletes the edits of it that their client knows.
 - Welcomes are stored per recipient device and announced with the gateway
   event `MLS_WELCOME`.
 
@@ -641,6 +647,7 @@ current devices on first use.
 | GET/PUT/DELETE | `/users/@me/backup` | `PUT {key_check}` starts a new backup (old entries are deleted) |
 | PUT | `/users/@me/backup/entries` | `{version, entries: [{server, channel_id, message_id, data}]}` (max 100) |
 | GET | `/users/@me/backup/entries?server=&channel_id=&before=&limit=` | newest first |
+| DELETE | `/users/@me/backup/entries` | `{server, channel_id, message_ids}` (max 100): drop copies of deleted messages, no key needed |
 
 The backup key is 32 random bytes shown once as a **recovery key**
 (Crockford base32, groups of four). Each entry is the decrypted payload plus

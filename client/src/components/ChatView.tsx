@@ -18,6 +18,7 @@ import { encryptedMentionsMe, fromWire, mentionsMe, toWire, type MentionContext,
 import { channelPrefs, keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useGuildMembers } from "../store/hooks";
 import {
+  encryptedEditsOf,
   findChannel,
   openEncryptedChannel,
   restoreHistory,
@@ -210,6 +211,12 @@ function MessageItem({
     });
     if (!ok) return;
     try {
+      // Edits of an encrypted message are messages of their own: they go too.
+      if (encrypted) {
+        for (const id of await encryptedEditsOf(channel, message.id)) {
+          await api.deleteMessage(message.channel_id, id).catch(() => {});
+        }
+      }
       await api.deleteMessage(message.channel_id, message.id);
       useChat
         .getState()

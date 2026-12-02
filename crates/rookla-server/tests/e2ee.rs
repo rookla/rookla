@@ -16,6 +16,7 @@ use rookla_proto::api::{Channel, Message, TokenResponse};
 use rookla_proto::e2ee::{
     channel_group_id, dm_group_id, BackupEntry, BackupInfo, ClaimedKeyPackage, CommitResponse,
     Device, EncryptedKind, GroupState, KeysClaimResponse, KeysQueryResponse, PendingWelcome,
+    Tombstone,
 };
 use rookla_proto::moderation::Report;
 use rookla_proto::{Snowflake, UserId, WellKnown};
@@ -1256,4 +1257,132 @@ async fn device_lists_say_who_answered(db: PgPool) {
         .iter()
         .all(|d| d.user.to_string() != bob.handle));
     assert!(after.answered.iter().any(|u| u.to_string() == bob.handle));
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deleted_encrypted_messages_leave_tombstones(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let keys = server_keys(&[&srv]).await;
+    let mut alice1 = device(&srv, &alice, "Alice laptop").await;
+    let _bob1 = device(&srv, &bob, "Bob phone").await;
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let group = dm_group_id(&srv.server_name, dm.id);
+    let claim: KeysClaimResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", dm.id),
+            &alice.token,
+            Some(json!({"users": [], "exclude_device": alice1.me})),
+            StatusCode::OK,
+        )
+        .await;
+    let create = alice1
+        .mls
+        .create_group(&group, &claim.key_packages, &trust)
+        .unwrap();
+    let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+    let first = send(&srv, &alice.token, dm.id, &mut alice1, &group, "one").await;
+    let second = send(&srv, &alice.token, dm.id, &mut alice1, &group, "two").await;
+
+    let deleted = format!("/channels/{}/mls/deleted", dm.id);
+    let list = |after: i64| {
+        let path = format!("{deleted}?after={after}");
+        let srv = &srv;
+        let token = bob.token.clone();
+        async move {
+            let rows: Vec<Tombstone> = srv
+                .ok(Method::GET, &path, &token, None, StatusCode::OK)
+                .await;
+            rows
+        }
+    };
+    assert!(list(0).await.is_empty());
+    for m in [&first, &second] {
+        let (s, _) = srv
+            .call(
+                Method::DELETE,
+                &format!("/channels/{}/messages/{}", dm.id, m.id),
+                Some(&alice.token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+    let rows = list(0).await;
+    assert_eq!(
+        rows.iter().map(|t| t.message_id).collect::<Vec<_>>(),
+        vec![first.id, second.id]
+    );
+    // The cursor skips what a device already saw.
+    assert_eq!(list(rows[0].id).await, rows[1..].to_vec());
+    // Outsiders can't read them.
+    let carol = srv.register_open("carol").await;
+    let (s, _) = srv
+        .call(Method::GET, &deleted, Some(&carol.token), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Backed-up copies can be dropped without the backup key.
+    let key = rookla_e2ee::BackupKey::from_bytes([3; 32]);
+    let backup: BackupInfo = srv
+        .ok(
+            Method::PUT,
+            "/users/@me/backup",
+            &bob.token,
+            Some(json!({"key_check": key.key_check()})),
+            StatusCode::OK,
+        )
+        .await;
+    let entry = |id: Snowflake| json!({"server": srv.server_name, "channel_id": dm.id, "message_id": id, "data": "AAAA"});
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            "/users/@me/backup/entries",
+            Some(&bob.token),
+            Some(
+                json!({"version": backup.version, "entries": [entry(first.id), entry(second.id)]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            "/users/@me/backup/entries",
+            Some(&bob.token),
+            Some(
+                json!({"server": srv.server_name, "channel_id": dm.id, "message_ids": [first.id]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let entries: Vec<BackupEntry> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/users/@me/backup/entries?server={}&channel_id={}",
+                srv.server_name, dm.id
+            ),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        entries.iter().map(|e| e.message_id).collect::<Vec<_>>(),
+        vec![second.id]
+    );
 }
