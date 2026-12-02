@@ -41,12 +41,14 @@ import { inspectImage } from "../media";
 import { cleanFileBytes } from "../metadata";
 import { memberColor } from "../roles";
 import { resetTyping, sendTyping, useTypists } from "../store/typing";
+import { useJump } from "../store/search";
 import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
 import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
 import { NotificationSettingsModal } from "./NotificationSettings";
+import { SearchModal } from "./SearchModal";
 import { dmTitle } from "./Sidebar";
 import { toggleBlock, UserCard } from "./UserCard";
 
@@ -106,6 +108,7 @@ function MessageItem({
   context,
   myId,
   myRoles,
+  highlighted,
 }: {
   display: DisplayMessage;
   /** The channel the message belongs to. */
@@ -118,6 +121,8 @@ function MessageItem({
   myId: string | undefined;
   /** My roles in the channel's guild. */
   myRoles: string[] | undefined;
+  /** Shown after jumping to it, e.g. from search. */
+  highlighted?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
@@ -212,9 +217,11 @@ function MessageItem({
 
   return (
     <li
+      id={`msg-${message.id}`}
+      tabIndex={highlighted ? -1 : undefined}
       className={`message ${grouped ? "grouped" : ""} ${
         !own && !hidden && mentioned ? "mentioned" : ""
-      }`}
+      } ${highlighted ? "jump-highlight" : ""}`}
     >
       <div className="message-gutter">
         {!grouped && <Avatar name={message.author.display_name} user={message.author} />}
@@ -311,7 +318,7 @@ export function ChatView() {
   const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | "formatting" | null>(null);
+  const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | "formatting" | "search" | null>(null);
   const [pending, setPending] = useState<PendingFile[]>([]);
   const [sending, setSending] = useState(false);
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
@@ -393,6 +400,41 @@ export function ChatView() {
   useEffect(() => {
     if (channel && !useChat.getState().messages[channel.key]) void loadOlder();
   }, [channel, loadOlder]);
+
+  // Jump to a message (from search): load older pages until it's there.
+  const jumpTarget = useJump((s) => s.target);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  useEffect(() => {
+    if (!channel || !jumpTarget || jumpTarget.channelKey !== channel.key) return;
+    const target = jumpTarget.messageId;
+    let cancelled = false;
+    void (async () => {
+      for (let page = 0; page < 40 && !cancelled; page++) {
+        const current = useChat.getState().messages[channel.key];
+        if (current?.items.some((m) => m.id === target) || current?.hasMore === false) break;
+        if (current?.loading) {
+          await new Promise((r) => setTimeout(r, 100));
+          continue;
+        }
+        await loadOlder();
+      }
+      if (cancelled) return;
+      useJump.getState().jump(null);
+      stickToBottom.current = false;
+      setHighlight(target);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [channel, jumpTarget, loadOlder]);
+  useEffect(() => {
+    if (!highlight) return;
+    const el = document.getElementById(`msg-${highlight}`);
+    el?.scrollIntoView({ block: "center" });
+    el?.focus({ preventScroll: true });
+    const timer = setTimeout(() => setHighlight(null), 3000);
+    return () => clearTimeout(timer);
+  }, [highlight]);
 
   // Encrypted DMs: join the MLS group and catch up once E2EE is running.
   const channelKey = channel?.key;
@@ -621,6 +663,15 @@ export function ChatView() {
         )}
         <button
           type="button"
+          className="icon-button header-search"
+          title={t("search.title")}
+          aria-label={t("search.title")}
+          onClick={() => setPanel("search")}
+        >
+          🔍
+        </button>
+        <button
+          type="button"
           className="icon-button header-bell"
           title={t("notifications.settings")}
           aria-label={t("notifications.settings")}
@@ -651,6 +702,7 @@ export function ChatView() {
       {panel === "devices" && <ChannelEncryptionModal channel={channel} onClose={() => setPanel(null)} />}
       {panel === "recovery" && <RecoveryKeyModal onClose={() => setPanel(null)} />}
       {panel === "formatting" && <FormattingHelp onClose={() => setPanel(null)} />}
+      {panel === "search" && <SearchModal channel={channel} onClose={() => setPanel(null)} />}
       {panel === "notifications" && (
         <NotificationSettingsModal targetKey={channel.key} onClose={() => setPanel(null)} />
       )}
@@ -689,6 +741,7 @@ export function ChatView() {
                   context={context}
                   myId={myId}
                   myRoles={myRoles}
+                  highlighted={highlight === m.id}
                 />
               </Fragment>
             );

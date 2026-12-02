@@ -358,6 +358,17 @@ export class ApiClient {
     if (before) q.set("before", before);
     return this.request<Message[]>("GET", `/channels/${channelId}/messages?${q}`);
   };
+  /** Searches the guild's unencrypted channels I can read, newest first. */
+  searchMessages = (
+    guildId: string,
+    query: { q: string; channelId?: string; authorId?: string; before?: string; limit?: number },
+  ) => {
+    const q = new URLSearchParams({ q: query.q, limit: String(query.limit ?? 25) });
+    if (query.channelId) q.set("channel_id", query.channelId);
+    if (query.authorId) q.set("author_id", query.authorId);
+    if (query.before) q.set("before", query.before);
+    return this.request<Message[]>("GET", `/guilds/${guildId}/messages/search?${q}`);
+  };
   sendMessage = (channelId: string, content: string, nonce?: string, attachments: string[] = []) =>
     this.request<Message>("POST", `/channels/${channelId}/messages`, { content, nonce, attachments });
   editMessage = (channelId: string, messageId: string, content: string) =>

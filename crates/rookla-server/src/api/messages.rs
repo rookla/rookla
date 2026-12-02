@@ -5,7 +5,9 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use rookla_proto::api::{limits, EditMessageRequest, HistoryQuery, Message, SendMessageRequest};
+use rookla_proto::api::{
+    limits, EditMessageRequest, HistoryQuery, Message, SearchQuery, SendMessageRequest,
+};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use time::OffsetDateTime;
@@ -200,6 +202,126 @@ pub async fn history(
     Ok(Json(with_attachments(&state, messages).await?))
 }
 
+/// Splits a search query into words and `"quoted phrases"`, as escaped
+/// `ILIKE` patterns. Duplicates and empty parts are dropped.
+pub(crate) fn search_patterns(q: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for (i, part) in q.split('"').enumerate() {
+        // Odd parts were inside quotes.
+        let parts: Vec<&str> = if i % 2 == 1 {
+            vec![part.trim()]
+        } else {
+            part.split_whitespace().collect()
+        };
+        for term in parts {
+            let term = term.to_lowercase();
+            if !term.is_empty() && !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
+    }
+    terms
+        .into_iter()
+        .map(|t| {
+            let mut pattern = String::with_capacity(t.len() + 2);
+            pattern.push('%');
+            for c in t.chars() {
+                if matches!(c, '%' | '_' | '\\') {
+                    pattern.push('\\');
+                }
+                pattern.push(c);
+            }
+            pattern.push('%');
+            pattern
+        })
+        .collect()
+}
+
+/// `GET /guilds/{id}/messages/search`: messages in the guild's unencrypted
+/// channels the caller may read. Encrypted channels can only be searched
+/// on the client.
+pub async fn search(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<Json<Vec<Message>>> {
+    state.rate_limit(&format!("search:{me}"), crate::ratelimit::Rule::new(10, 20))?;
+    let access = super::guild_access(&state.db, guild_id, me).await?;
+    if query.q.chars().count() > limits::SEARCH_QUERY_MAX {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            format!(
+                "search query must be at most {} characters",
+                limits::SEARCH_QUERY_MAX
+            ),
+        ));
+    }
+    let patterns = search_patterns(&query.q);
+    if patterns.len() > limits::SEARCH_TERMS_MAX {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            format!(
+                "search query may have at most {} words",
+                limits::SEARCH_TERMS_MAX
+            ),
+        ));
+    }
+    if patterns.is_empty() && query.author_id.is_none() {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "search query is empty",
+        ));
+    }
+    let channels: Vec<i64> = super::visible_channels(&state, guild_id, me, access)
+        .await?
+        .into_iter()
+        .filter(|c| {
+            c.kind == rookla_proto::api::ChannelKind::Text
+                && !c.encrypted
+                && c.my_permissions
+                    .is_some_and(|p| p.has(Permissions::READ_HISTORY))
+                && query.channel_id.is_none_or(|id| id == c.id)
+        })
+        .map(|c| db_id(c.id))
+        .collect();
+    if channels.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let limit = query
+        .limit
+        .unwrap_or(limits::SEARCH_LIMIT_DEFAULT)
+        .clamp(1, limits::SEARCH_LIMIT_MAX);
+    // Every word must occur in the text or in a file name.
+    let mut sql = format!(
+        "{MESSAGE_SELECT} WHERE m.channel_id = ANY($1) AND m.mls_kind IS NULL AND m.id < $2
+         AND ($3::BIGINT IS NULL OR m.author_id = $3)"
+    );
+    for i in 0..patterns.len() {
+        let n = i + 5;
+        sql.push_str(&format!(
+            " AND (m.content ILIKE ${n} OR m.id IN (
+                 SELECT a.message_id FROM attachments a
+                 WHERE NOT a.encrypted AND a.message_id IS NOT NULL AND a.filename ILIKE ${n}))"
+        ));
+    }
+    sql.push_str(" ORDER BY m.id DESC LIMIT $4");
+    let mut q = sqlx::query_as::<_, MessageRow>(&sql)
+        .bind(&channels)
+        .bind(query.before.map(db_id).unwrap_or(i64::MAX))
+        .bind(query.author_id.map(db_id))
+        .bind(i64::from(limit));
+    for p in &patterns {
+        q = q.bind(p);
+    }
+    let rows = q.fetch_all(&state.db).await?;
+    let messages = rows
+        .into_iter()
+        .map(|r| to_message(&state, r, None))
+        .collect();
+    Ok(Json(with_attachments(&state, messages).await?))
+}
+
 /// `POST /channels/{id}/typing`: tells the others in the channel that I'm
 /// typing. Clients send it at most every few seconds; extra calls are
 /// accepted but not forwarded.
@@ -384,4 +506,18 @@ pub async fn delete(
         .await;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_patterns;
+
+    #[test]
+    fn splits_words_and_phrases() {
+        assert_eq!(
+            search_patterns(r#"Hello  "big World" hello 100%_x\"#),
+            vec!["%hello%", "%big world%", r"%100\%\_x\\%"]
+        );
+        assert!(search_patterns(r#"  "" "#).is_empty());
+    }
 }

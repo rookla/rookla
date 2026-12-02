@@ -25,6 +25,11 @@ pub mod limits {
     /// Encrypted messages may carry an encrypted thumbnail per file.
     pub const ATTACHMENTS_PER_ENCRYPTED_MESSAGE: usize = 2 * ATTACHMENTS_PER_MESSAGE;
     pub const FILENAME_MAX: usize = 200;
+    /// Message search: longest query, most words, page size.
+    pub const SEARCH_QUERY_MAX: usize = 200;
+    pub const SEARCH_TERMS_MAX: usize = 8;
+    pub const SEARCH_LIMIT_DEFAULT: u32 = 25;
+    pub const SEARCH_LIMIT_MAX: u32 = 50;
 }
 
 // ---------------------------------------------------------------- models
@@ -537,6 +542,22 @@ pub struct HistoryQuery {
     /// Only messages with an id larger than this, oldest first (used by
     /// encrypted channels to catch up in order).
     pub after: Option<Snowflake>,
+    pub limit: Option<u32>,
+}
+
+/// `GET /guilds/{id}/messages/search`: finds messages in the guild's
+/// unencrypted channels the caller can read, newest first. Every word of
+/// `q` (or `"quoted phrase"`) must occur in the content or a file name,
+/// case-insensitively.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+    /// Only this channel.
+    pub channel_id: Option<Snowflake>,
+    /// Only messages by this user (server-local id).
+    pub author_id: Option<Snowflake>,
+    /// Only messages with an id smaller than this (paging).
+    pub before: Option<Snowflake>,
     pub limit: Option<u32>,
 }
 

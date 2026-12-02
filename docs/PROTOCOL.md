@@ -116,6 +116,7 @@ member's highest coloured role.
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
 | POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
 | POST   | `/channels/{id}/typing` → 204; sends `TYPING_START {channel_id, user}` to everyone who sees the channel (at most one per user and channel every 4 s; clients send every 8 s while typing and show it for 10 s or until that user's next message) | SEND_MESSAGES |
+| GET    | `/guilds/{id}/messages/search?q=&channel_id=&author_id=&before=&limit=` → messages newest first (limit ≤ 50, default 25). Every word or `"quoted phrase"` of `q` (≤ 200 chars, ≤ 8 terms) must occur in the content or a file name, case-insensitively. Only unencrypted text channels where the caller has VIEW_CHANNELS + READ_HISTORY; `q` may be empty if `author_id` is set. 400 `invalid_query` | member |
 | PUT    | `/users/@me/notification-settings/{id}` `{level?, muted}` | member of the guild / can view the channel |
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
 | GET    | `/invites/{code}` | logged in |

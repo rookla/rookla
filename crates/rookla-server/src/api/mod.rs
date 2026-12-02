@@ -71,6 +71,7 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(guilds::delete),
         )
         .route("/guilds/{guild_id}/members", get(guilds::members))
+        .route("/guilds/{guild_id}/messages/search", get(messages::search))
         .route("/guilds/{guild_id}/members/@me", delete(guilds::leave))
         .route(
             "/guilds/{guild_id}/members/{user_id}",

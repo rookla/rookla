@@ -191,7 +191,8 @@
     "too_many_attachments": "Too many files in one message.",
     "quota_exceeded": "You have used up your storage on this server. Delete old files or wait until they expire.",
     "storage_full": "This server has no storage left for files.",
-    "dm_hosted_elsewhere": "A conversation with this person already exists on their server."
+    "dm_hosted_elsewhere": "A conversation with this person already exists on their server.",
+    "invalid_query": "This search is not valid (max. 200 characters and 8 words)."
   },
   "settings": {
     "tabs": {
@@ -736,5 +737,21 @@
     "cannotPlay": "This file can't be played here. Download it instead.",
     "quotaExceeded": "Not enough storage left on this server (your limit is {{size}}).",
     "removed": "This file is no longer available."
+  },
+  "search": {
+    "title": "Search messages",
+    "placeholder": "Search…",
+    "scope": "Where to search",
+    "wholeGuild": "Whole guild",
+    "thisChannel": "Only #{{name}}",
+    "author": "From",
+    "anyone": "Anyone",
+    "submit": "Search",
+    "serverHint": "Every word must occur. Use \"quotes\" for phrases. Encrypted channels are not included.",
+    "localHint": "This conversation is end-to-end encrypted, so only messages loaded on this device are searched.",
+    "none": "No messages found.",
+    "count_one": "{{count}}{{more}} result",
+    "count_other": "{{count}}{{more}} results",
+    "more": "Load more"
   }
 }

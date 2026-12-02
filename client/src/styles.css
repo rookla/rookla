@@ -1710,13 +1710,68 @@ button.author:hover {
   flex-shrink: 0;
 }
 
-.chat-header .header-bell {
+.chat-header .header-search {
   margin-left: auto;
 }
 
-.chat-header .header-bell + .e2ee-badge,
-.chat-header .e2ee-badge + .header-bell {
+.chat-header .e2ee-badge + .header-search {
   margin-left: 0;
+}
+
+/* ------------------------------------------------------------- search */
+
+.search-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search-form input {
+  flex: 1 1 220px;
+}
+
+.search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.search-hit:hover,
+.search-hit:focus-visible {
+  background: var(--hover);
+}
+
+.search-hit-text {
+  overflow-wrap: anywhere;
+}
+
+.search-hit mark {
+  background: rgba(178, 106, 0, 0.25);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.message.jump-highlight {
+  background: var(--active);
+  transition: background 0.6s;
 }
 
 /* ------------------------------------------------------------- markdown */

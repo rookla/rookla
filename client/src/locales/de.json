@@ -191,7 +191,8 @@
     "too_many_attachments": "Zu viele Dateien in einer Nachricht.",
     "quota_exceeded": "Dein Speicher auf diesem Server ist voll. Lösche alte Dateien oder warte, bis sie ablaufen.",
     "storage_full": "Auf diesem Server ist kein Speicher für Dateien mehr frei.",
-    "dm_hosted_elsewhere": "Mit dieser Person gibt es bereits eine Unterhaltung auf ihrem Server."
+    "dm_hosted_elsewhere": "Mit dieser Person gibt es bereits eine Unterhaltung auf ihrem Server.",
+    "invalid_query": "Diese Suche ist ungültig (max. 200 Zeichen und 8 Wörter)."
   },
   "settings": {
     "tabs": {
@@ -736,5 +737,21 @@
     "cannotPlay": "Diese Datei kann hier nicht abgespielt werden. Lade sie stattdessen herunter.",
     "quotaExceeded": "Nicht mehr genug Speicher auf diesem Server (dein Limit: {{size}}).",
     "removed": "Diese Datei ist nicht mehr verfügbar."
+  },
+  "search": {
+    "title": "Nachrichten durchsuchen",
+    "placeholder": "Suchen…",
+    "scope": "Wo suchen",
+    "wholeGuild": "Ganze Community",
+    "thisChannel": "Nur #{{name}}",
+    "author": "Von",
+    "anyone": "Allen",
+    "submit": "Suchen",
+    "serverHint": "Jedes Wort muss vorkommen. \"Anführungszeichen\" suchen nach Wortgruppen. Verschlüsselte Kanäle werden nicht durchsucht.",
+    "localHint": "Diese Unterhaltung ist Ende-zu-Ende-verschlüsselt, daher werden nur die auf diesem Gerät geladenen Nachrichten durchsucht.",
+    "none": "Keine Nachrichten gefunden.",
+    "count_one": "{{count}}{{more}} Treffer",
+    "count_other": "{{count}}{{more}} Treffer",
+    "more": "Mehr laden"
   }
 }
