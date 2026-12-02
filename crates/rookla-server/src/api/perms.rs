@@ -153,6 +153,133 @@ pub async fn channel_overwrites(
     .await?)
 }
 
+/// Everything needed to compute any member's channel permissions in a
+/// guild, loaded once. The gateway shares one per event, so a role or
+/// channel change costs a few queries instead of several per connection.
+pub struct GuildSnapshot {
+    guild_id: Snowflake,
+    owner_id: i64,
+    /// Role id -> (permissions, position); includes `@everyone`.
+    roles: HashMap<i64, (u64, i32)>,
+    channels: Vec<super::ChannelRow>,
+    overwrites: HashMap<i64, Vec<OverwriteRow>>,
+}
+
+impl GuildSnapshot {
+    pub async fn load(db: &sqlx::PgPool, guild_id: Snowflake) -> ApiResult<Self> {
+        let owner_id: i64 = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1")
+            .bind(db_id(guild_id))
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(|| crate::error::ApiError::not_found("guild"))?;
+        let roles: Vec<(i64, i64, i32)> =
+            sqlx::query_as("SELECT id, permissions, position FROM roles WHERE guild_id = $1")
+                .bind(db_id(guild_id))
+                .fetch_all(db)
+                .await?;
+        let channels = sqlx::query_as(&format!(
+            "SELECT {} FROM channels WHERE guild_id = $1 ORDER BY position, id",
+            super::CHANNEL_COLUMNS
+        ))
+        .bind(db_id(guild_id))
+        .fetch_all(db)
+        .await?;
+        Ok(Self {
+            guild_id,
+            owner_id,
+            roles: roles
+                .into_iter()
+                .map(|(id, p, pos)| (id, (p as u64, pos)))
+                .collect(),
+            channels,
+            overwrites: guild_overwrites(db, guild_id).await?,
+        })
+    }
+
+    /// The member's guild-level access, as [`super::guild_access`] computes it.
+    pub fn access(&self, user_id: Snowflake, role_ids: &[i64]) -> GuildAccess {
+        let owner_id = sf(self.owner_id);
+        if owner_id == user_id {
+            return GuildAccess {
+                owner_id,
+                permissions: Permissions::ALL,
+                top_position: i32::MAX,
+            };
+        }
+        let everyone = self.roles.get(&db_id(self.guild_id)).map_or(0, |r| r.0);
+        let mut permissions = everyone;
+        let mut top_position = 0;
+        for id in role_ids {
+            if let Some((p, pos)) = self.roles.get(id) {
+                permissions |= p;
+                top_position = top_position.max(*pos);
+            }
+        }
+        GuildAccess {
+            owner_id,
+            permissions: Permissions(permissions).truncate(),
+            top_position,
+        }
+    }
+
+    /// Whether the member can see one channel of this guild.
+    pub fn can_view(&self, channel_id: i64, user_id: Snowflake, role_ids: Vec<i64>) -> bool {
+        let ctx = MemberContext {
+            guild_id: db_id(self.guild_id),
+            user_id: db_id(user_id),
+            access: self.access(user_id, &role_ids),
+            role_ids,
+        };
+        let empty = Vec::new();
+        let ows = self.overwrites.get(&channel_id).unwrap_or(&empty);
+        ctx.channel_permissions(ows).has(Permissions::VIEW_CHANNELS)
+    }
+
+    /// Channels the member can see, with their permissions.
+    pub fn visible_channels(
+        &self,
+        user_id: Snowflake,
+        role_ids: Vec<i64>,
+    ) -> Vec<rookla_proto::api::Channel> {
+        let ctx = MemberContext {
+            guild_id: db_id(self.guild_id),
+            user_id: db_id(user_id),
+            access: self.access(user_id, &role_ids),
+            role_ids,
+        };
+        let empty = Vec::new();
+        self.channels
+            .iter()
+            .filter_map(|row| {
+                let ows = self.overwrites.get(&row.id).unwrap_or(&empty);
+                let perms = ctx.channel_permissions(ows);
+                perms
+                    .has(Permissions::VIEW_CHANNELS)
+                    .then(|| super::channel_from_row(row.clone(), Vec::new(), ows, Some(perms)))
+            })
+            .collect()
+    }
+}
+
+/// Role ids of a guild member, or `None` if they aren't a member.
+pub async fn member_role_ids(
+    db: &sqlx::PgPool,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Option<Vec<i64>>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')
+         FROM members m
+         LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+         WHERE m.guild_id = $1 AND m.user_id = $2
+         GROUP BY m.user_id",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .fetch_optional(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

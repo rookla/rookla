@@ -23,7 +23,8 @@ use rookla_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{interval_at, timeout, Instant};
 
-use crate::api::{guild_access, load_guild_detail, load_user, users::list_dms, visible_channels};
+use crate::api::perms::{member_role_ids, GuildSnapshot};
+use crate::api::{load_guild_detail, load_user, users::list_dms};
 use crate::events::{Envelope, Topic};
 use crate::guard::Control;
 use crate::state::{db_id, sf, AppState};
@@ -181,6 +182,11 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                         socket.send(WsMessage::Text(envelope.json.clone().into())).await?;
                     }
                     Route::Replace(event) => send_event(&mut socket, &event).await?,
+                    Route::ReplaceMany(events) => {
+                        for event in &events {
+                            send_event(&mut socket, event).await?;
+                        }
+                    }
                 }
             }
             signal = control.recv() => {
@@ -218,6 +224,8 @@ enum Route {
     Forward,
     /// Send a connection-specific version of the event.
     Replace(Box<ServerEvent>),
+    /// Send several connection-specific events instead.
+    ReplaceMany(Vec<ServerEvent>),
 }
 
 /// Per-connection view: subscribed topics and visible guild channels.
@@ -255,16 +263,27 @@ impl Session {
     }
 
     /// Recomputes visible channels of a guild after permission changes.
-    async fn reload_guild(&mut self, state: &AppState, guild_id: Snowflake) {
-        let result = async {
-            let access = guild_access(&state.db, guild_id, self.user_id).await?;
-            visible_channels(state, guild_id, self.user_id, access).await
-        }
-        .await;
-        match result {
-            Ok(channels) => self.add_guild_channels(guild_id, &channels),
+    /// The guild data is loaded once per event and shared by all
+    /// connections; only the member's own roles are queried here.
+    async fn reload_guild(&mut self, state: &AppState, envelope: &Envelope, guild_id: Snowflake) {
+        let snapshot = envelope
+            .guild_snapshot
+            .0
+            .get_or_init(|| async {
+                GuildSnapshot::load(&state.db, guild_id)
+                    .await
+                    .ok()
+                    .map(Arc::new)
+            })
+            .await;
+        let roles = member_role_ids(&state.db, guild_id, self.user_id).await;
+        match (snapshot, roles) {
+            (Some(snapshot), Ok(Some(roles))) => {
+                let channels = snapshot.visible_channels(self.user_id, roles);
+                self.add_guild_channels(guild_id, &channels);
+            }
             // No longer a member (or a transient error): hide everything.
-            Err(_) => self.channels.retain(|_, (g, _)| *g != guild_id),
+            _ => self.channels.retain(|_, (g, _)| *g != guild_id),
         }
     }
 
@@ -326,16 +345,23 @@ impl Session {
                     return Route::Skip;
                 };
                 let was_visible = self.can_view(c.id);
-                self.reload_guild(state, guild_id).await;
+                self.reload_guild(state, envelope, guild_id).await;
                 match self.channels.get(&c.id) {
                     Some((_, perms)) => {
                         let mut mine = c.clone();
                         mine.my_permissions = Some(*perms);
-                        Route::Replace(Box::new(if was_visible {
-                            ServerEvent::ChannelUpdate(mine)
-                        } else {
-                            ServerEvent::ChannelCreate(mine)
-                        }))
+                        if was_visible {
+                            return Route::Replace(Box::new(ServerEvent::ChannelUpdate(mine)));
+                        }
+                        // Newly visible: also show who is in it (voice).
+                        let mut events = vec![ServerEvent::ChannelCreate(mine)];
+                        let only = HashSet::from([c.id]);
+                        if let Ok(states) =
+                            crate::voice::guild_voice_states(state, guild_id, &only).await
+                        {
+                            events.extend(states.into_iter().map(ServerEvent::VoiceStateUpdate));
+                        }
+                        Route::ReplaceMany(events)
                     }
                     None if was_visible => Route::Replace(Box::new(ServerEvent::ChannelDelete {
                         id: c.id,
@@ -354,15 +380,15 @@ impl Session {
 
             // Role changes may change what this user can see.
             ServerEvent::RoleUpdate(role) => {
-                self.reload_guild(state, role.guild_id).await;
+                self.reload_guild(state, envelope, role.guild_id).await;
                 Route::Forward
             }
             ServerEvent::RoleDelete { guild_id, .. } => {
-                self.reload_guild(state, *guild_id).await;
+                self.reload_guild(state, envelope, *guild_id).await;
                 Route::Forward
             }
             ServerEvent::MemberUpdate { guild_id, member } if member.user.id == me => {
-                self.reload_guild(state, *guild_id).await;
+                self.reload_guild(state, envelope, *guild_id).await;
                 Route::Forward
             }
             _ => Route::Forward,

@@ -327,6 +327,29 @@ async fn everyone_here_and_role_mentions(db: PgPool) {
     // Carol's guild detail lists her roles.
     let (_, ready) = connect(&srv, &carol.token).await;
     assert_eq!(ready["d"]["guilds"][0]["my_roles"][0], role_id);
+
+    // Members who can't see the channel get no mention record, so it
+    // doesn't show up once the channel becomes visible.
+    let hide = format!("/channels/{general}/overwrites/{}", carol.id);
+    let view = rookla_proto::Permissions::VIEW_CHANNELS.to_string();
+    let (status, _) = srv
+        .call(
+            Method::PUT,
+            &hide,
+            Some(&alice.token),
+            Some(json!({"kind": "member", "deny": view})),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    send(&srv, &alice, &general, "@everyone secret").await;
+    send(&srv, &alice, &general, &format!("<@&{role_id}> secret")).await;
+    let (status, _) = srv
+        .call(Method::DELETE, &hide, Some(&alice.token), None)
+        .await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(mention_count(&srv, &carol, &general).await, 2);
+    // Bob read up to his own last message; only "@everyone secret" counts.
+    assert_eq!(mention_count(&srv, &bob, &general).await, 1);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

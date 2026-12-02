@@ -30,6 +30,21 @@ pub struct Envelope {
     pub topic: Topic,
     pub event: ServerEvent,
     pub json: String,
+    /// Guild permission data, loaded by the first connection that needs it
+    /// and shared by all others receiving this event.
+    pub guild_snapshot: GuildSnapshotCell,
+}
+
+/// Lazily loaded [`crate::api::perms::GuildSnapshot`] (`None` on error).
+#[derive(Default)]
+pub struct GuildSnapshotCell(
+    pub tokio::sync::OnceCell<Option<Arc<crate::api::perms::GuildSnapshot>>>,
+);
+
+impl std::fmt::Debug for GuildSnapshotCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuildSnapshotCell")
+    }
 }
 
 #[derive(Clone)]
@@ -58,7 +73,12 @@ impl EventBus {
             }
         };
         // An error only means nobody is listening right now.
-        let _ = self.tx.send(Arc::new(Envelope { topic, event, json }));
+        let _ = self.tx.send(Arc::new(Envelope {
+            topic,
+            event,
+            json,
+            guild_snapshot: GuildSnapshotCell::default(),
+        }));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Envelope>> {

@@ -37,10 +37,7 @@ use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Snowflake, UserId};
 use time::OffsetDateTime;
 
-use super::perms::{channel_overwrites, MemberContext};
-use super::{
-    channel_access, guild_access, load_channel, ChannelAccess, ChannelRow, KIND_DM, KIND_TEXT,
-};
+use super::{channel_access, load_channel, ChannelAccess, ChannelRow, KIND_DM, KIND_TEXT};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
@@ -531,25 +528,27 @@ pub async fn channel_viewers(
     guild_id: Snowflake,
     channel_id: i64,
 ) -> ApiResult<Vec<Snowflake>> {
-    let members: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM members WHERE guild_id = $1")
-        .bind(db_id(guild_id))
-        .fetch_all(&state.db)
-        .await?;
-    let overwrites = channel_overwrites(&state.db, channel_id).await?;
-    let mut out = Vec::new();
-    for user in members.into_iter().map(sf) {
-        let Ok(access) = guild_access(&state.db, guild_id, user).await else {
-            continue;
-        };
-        let ctx = MemberContext::load(&state.db, guild_id, user, access).await?;
-        if ctx
-            .channel_permissions(&overwrites)
-            .has(rookla_proto::Permissions::VIEW_CHANNELS)
-        {
-            out.push(user);
-        }
-    }
-    Ok(out)
+    // Two queries for all members instead of two per member.
+    let members: Vec<(i64, Vec<i64>)> = sqlx::query_as(
+        "SELECT m.user_id,
+                COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')
+         FROM members m
+         LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+         WHERE m.guild_id = $1
+         GROUP BY m.user_id",
+    )
+    .bind(db_id(guild_id))
+    .fetch_all(&state.db)
+    .await?;
+    let snapshot = super::perms::GuildSnapshot::load(&state.db, guild_id).await?;
+    Ok(members
+        .into_iter()
+        .filter_map(|(user, roles)| {
+            snapshot
+                .can_view(channel_id, sf(user), roles)
+                .then_some(sf(user))
+        })
+        .collect())
 }
 
 async fn participant_handles(

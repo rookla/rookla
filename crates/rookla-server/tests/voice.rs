@@ -494,3 +494,35 @@ async fn disconnect_and_kick(db: PgPool) {
         .await;
     assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn newly_visible_channel_brings_its_voice_states(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let s = setup(&srv, &owner, &[&bob, &carol]).await;
+    let view = rookla_proto::Permissions::VIEW_CHANNELS.to_string();
+    let hide = format!("/channels/{}/overwrites/{}", s.voice, carol.id);
+    let _: Channel = srv
+        .ok(
+            Method::PUT,
+            &hide,
+            &owner.token,
+            Some(json!({"kind":"member","deny": view})),
+            StatusCode::OK,
+        )
+        .await;
+    joined(&srv, &s.voice, &bob.id, "PA_b").await;
+
+    let (mut ws, _) = connect(&srv, &carol.token).await;
+    let (status, _) = srv
+        .call(Method::DELETE, &hide, Some(&owner.token), None)
+        .await;
+    assert!(status.is_success(), "{status}");
+    let created = next_of(&mut ws, "CHANNEL_CREATE").await;
+    assert_eq!(created["id"], s.voice);
+    let state = next_of(&mut ws, "VOICE_STATE_UPDATE").await;
+    assert_eq!(state["channel_id"], s.voice);
+    assert_eq!(state["user"]["id"], bob.id);
+}

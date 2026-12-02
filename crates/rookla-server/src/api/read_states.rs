@@ -215,24 +215,49 @@ pub async fn store_mentions(
     if parsed.users.is_empty() && roles.is_empty() && !everyone && !here {
         return Ok(());
     }
-    sqlx::query(
-        "INSERT INTO message_mentions (message_id, user_id, channel_id)
-         SELECT $1, m.user_id, $2 FROM members m
-         WHERE m.guild_id = $3 AND m.user_id <> $4
-           AND ($5 OR m.user_id = ANY($6) OR m.user_id = ANY($7)
-                OR EXISTS (SELECT 1 FROM member_roles mr
-                           WHERE mr.guild_id = m.guild_id AND mr.user_id = m.user_id
-                             AND mr.role_id = ANY($8)))
-         ON CONFLICT DO NOTHING",
+    // Mentioned members with their roles; only those who can see the
+    // channel get a record (otherwise it would turn up as unread later).
+    let candidates: Vec<(i64, Vec<i64>)> = sqlx::query_as(
+        "SELECT m.user_id,
+                COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')
+         FROM members m
+         LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+         WHERE m.guild_id = $1 AND m.user_id <> $2
+           AND ($3 OR m.user_id = ANY($4) OR m.user_id = ANY($5)
+                OR EXISTS (SELECT 1 FROM member_roles r
+                           WHERE r.guild_id = m.guild_id AND r.user_id = m.user_id
+                             AND r.role_id = ANY($6)))
+         GROUP BY m.user_id",
     )
-    .bind(db_id(message_id))
-    .bind(db_id(channel_id))
     .bind(guild)
     .bind(db_id(author))
     .bind(everyone)
     .bind(&parsed.users)
     .bind(&online)
     .bind(&roles)
+    .fetch_all(&state.db)
+    .await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let snapshot = super::perms::GuildSnapshot::load(&state.db, *guild_id).await?;
+    let channel = db_id(channel_id);
+    let users: Vec<i64> = candidates
+        .into_iter()
+        .filter_map(|(user, role_ids)| {
+            snapshot
+                .can_view(channel, sf(user), role_ids)
+                .then_some(user)
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO message_mentions (message_id, user_id, channel_id)
+         SELECT $1, u, $2 FROM unnest($3::BIGINT[]) AS u
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(db_id(message_id))
+    .bind(channel)
+    .bind(&users)
     .execute(&state.db)
     .await?;
     Ok(())
