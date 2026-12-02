@@ -86,7 +86,7 @@ existence is not revealed.
 | GET    | `/guilds/{id}` | member |
 | PATCH  | `/guilds/{id}` `{name?}` | MANAGE_GUILD |
 | DELETE | `/guilds/{id}` | owner |
-| GET    | `/guilds/{id}/members` | member |
+| GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
 | POST   | `/guilds/{id}/roles` `{name, permissions?}` | MANAGE_ROLES |
 | PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?}` | MANAGE_ROLES |
@@ -335,7 +335,7 @@ payload); `READY` from the home server carries them as `privacy`.
 | Method | Path | Permission |
 |--------|------|------------|
 | DELETE | `/guilds/{id}/members/{user}?reason=` | KICK_MEMBERS (kick) |
-| GET    | `/guilds/{id}/bans` | BAN_MEMBERS |
+| GET    | `/guilds/{id}/bans?after=&limit=` | BAN_MEMBERS; newest first, paged like members. Kicks and bans also delete the person's own channel overwrites (leaving keeps them) |
 | PUT    | `/guilds/{id}/bans/{user}` `{reason?, delete_message_seconds?}` | BAN_MEMBERS |
 | DELETE | `/guilds/{id}/bans/{user}` | BAN_MEMBERS (unban) |
 | GET    | `/guilds/{id}/audit-log?before=&limit=` | MANAGE_GUILD |
@@ -380,6 +380,7 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | GET    | `/admin/reports?status=&before=` | escalated reports only |
 | POST   | `/admin/reports/{r}/resolve` | same body as guild resolve |
 | GET    | `/admin/users?q=` | username prefix search |
+| GET    | `/admin/audit-log?before=&limit=` | operator actions (suspensions, quotas, guild deletions, escalated reports), newest first |
 | PUT    | `/admin/users/{u}/suspension` `{reason?}` | operators cannot be suspended |
 | DELETE | `/admin/users/{u}/suspension` | lift suspension |
 | PUT    | `/admin/users/{u}/quota` `{quota_bytes}` | storage quota for one user; `null` = no limit |

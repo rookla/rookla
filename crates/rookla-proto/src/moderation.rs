@@ -125,6 +125,22 @@ pub struct AuditLogEntry {
     pub created_at: OffsetDateTime,
 }
 
+/// An entry of the operator audit log (`GET /admin/audit-log`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorAuditEntry {
+    pub id: Snowflake,
+    /// Missing if the operator's account was deleted.
+    pub actor: Option<User>,
+    /// `user_suspend`, `user_unsuspend`, `quota_set`, `quota_reset`,
+    /// `guild_delete` or `report_resolve`.
+    pub action: String,
+    pub target_id: Option<Snowflake>,
+    /// E.g. `user` (handle), `guild` (name), `reason`, `quota_bytes`.
+    pub details: BTreeMap<String, String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditLogQuery {
     pub before: Option<Snowflake>,

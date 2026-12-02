@@ -1,4 +1,4 @@
-//! Guild audit log: who changed what.
+//! Audit logs: who changed what in a guild, and what server operators did.
 //!
 //! Recording never fails the request that triggered it; errors are logged.
 
@@ -30,6 +30,42 @@ pub mod action {
     pub const VOICE_MUTE: &str = "voice_mute";
     pub const VOICE_UNMUTE: &str = "voice_unmute";
     pub const VOICE_DISCONNECT: &str = "voice_disconnect";
+}
+
+/// Stable action names stored in `operator_audit_log.action`.
+pub mod operator {
+    pub const USER_SUSPEND: &str = "user_suspend";
+    pub const USER_UNSUSPEND: &str = "user_unsuspend";
+    pub const QUOTA_SET: &str = "quota_set";
+    pub const QUOTA_RESET: &str = "quota_reset";
+    pub const GUILD_DELETE: &str = "guild_delete";
+    pub const REPORT_RESOLVE: &str = "report_resolve";
+}
+
+/// Appends an entry to the operator audit log.
+pub async fn record_operator(
+    state: &AppState,
+    actor: Snowflake,
+    action: &str,
+    target: Option<Snowflake>,
+    details: &[(&str, &str)],
+) {
+    let details: BTreeMap<&str, &str> = details.iter().copied().collect();
+    let details = serde_json::to_string(&details).unwrap_or_else(|_| "{}".to_owned());
+    let result = sqlx::query(
+        "INSERT INTO operator_audit_log (id, actor_id, action, target_id, details)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(db_id(state.ids.next()))
+    .bind(db_id(actor))
+    .bind(action)
+    .bind(target.map(db_id))
+    .bind(details)
+    .execute(&state.db)
+    .await;
+    if let Err(err) = result {
+        tracing::error!(error = %err, action, "failed to write operator audit log");
+    }
 }
 
 /// Appends an entry to a guild's audit log.

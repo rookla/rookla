@@ -422,7 +422,8 @@
     "title": "Server-Verwaltung",
     "tabs": {
       "reports": "Eskalierte Meldungen",
-      "users": "Benutzer"
+      "users": "Benutzer",
+      "audit": "Protokoll"
     },
     "reportsHint": "Von Mitgliedern oder Moderatoren eskalierte Meldungen, Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten.",
     "search": "Suchen",
@@ -439,7 +440,16 @@
     "quotaCustom": "individuell",
     "quotaMb": "Kontingent in MB (leer = kein Limit)",
     "setQuota": "Kontingent setzen",
-    "resetQuota": "Standard verwenden"
+    "resetQuota": "Standard verwenden",
+    "quotaUnlimited": "kein Limit",
+    "audit": {
+      "user_suspend": "sperrte",
+      "user_unsuspend": "hob die Sperre auf von",
+      "quota_set": "setzte das Speicherkontingent von",
+      "quota_reset": "setzte das Speicherkontingent zurück von",
+      "guild_delete": "löschte die Community",
+      "report_resolve": "bearbeitete eine eskalierte Meldung:"
+    }
   },
   "voice": {
     "title": "Sprache",

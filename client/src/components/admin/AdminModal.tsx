@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
+  adminAuditLog,
   adminReports,
   adminResolveReport,
   adminUsers,
@@ -10,6 +11,7 @@ import {
   suspendUser,
   unsuspendUser,
   type AdminUser,
+  type OperatorAuditEntry,
   type Report,
   type ReportStatus,
 } from "../../api/moderation";
@@ -19,7 +21,7 @@ import { Avatar, Modal } from "../common";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
-type Tab = "reports" | "users";
+type Tab = "reports" | "users" | "audit";
 
 function Reports() {
   const { t } = useTranslation();
@@ -196,6 +198,65 @@ function Users() {
   );
 }
 
+const AUDIT_PAGE = 50;
+
+/** What operators of this server did, newest first. */
+function OperatorAudit() {
+  const { t, i18n } = useTranslation();
+  const api = useApi();
+  const [entries, setEntries] = useState<OperatorAuditEntry[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const { error, busy, run } = useAction();
+  const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
+
+  const load = (before?: string) =>
+    void run(async () => {
+      const page = await adminAuditLog(api, before);
+      setEntries((list) => [...(before ? (list ?? []) : []), ...page]);
+      setHasMore(page.length === AUDIT_PAGE);
+    });
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
+
+  const detail = (e: OperatorAuditEntry) => {
+    const d = e.details;
+    if (e.action === "quota_set") {
+      const quota = d.quota_bytes === "unlimited" ? t("admin.quotaUnlimited") : formatSize(Number(d.quota_bytes ?? 0));
+      return `${d.user ?? ""} (${quota})`;
+    }
+    if (e.action === "report_resolve") return d.status ? t(`reports.status.${d.status}`, { defaultValue: d.status }) : "";
+    return d.user ?? d.guild ?? "";
+  };
+
+  if (entries === null) return error ? <p className="error">{error}</p> : <p className="muted">{t("common.loading")}</p>;
+  return (
+    <div className="stack">
+      {entries.length === 0 && <p className="muted">{t("audit.empty")}</p>}
+      <ul className="audit-list">
+        {entries.map((e) => (
+          <li key={e.id}>
+            <span className="muted small">{date.format(new Date(e.created_at))}</span>
+            <span>
+              <strong>{e.actor?.display_name ?? t("audit.unknownActor")}</strong>{" "}
+              {t(`admin.audit.${e.action}`, { defaultValue: e.action })} <strong>{detail(e)}</strong>
+              {e.details.reason && <span className="muted"> — {e.details.reason}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="error">{error}</p>}
+      {hasMore && (
+        <button type="button" className="secondary" disabled={busy} onClick={() => load(entries[entries.length - 1]?.id)}>
+          {t("audit.more")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Server operator tools; only offered to users the server marks as admin. */
 export function AdminModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
@@ -203,7 +264,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t("admin.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist">
-        {(["reports", "users"] as const).map((id) => (
+        {(["reports", "users", "audit"] as const).map((id) => (
           <button
             key={id}
             type="button"
@@ -219,6 +280,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
       <div className="stack">
         {tab === "reports" && <Reports />}
         {tab === "users" && <Users />}
+        {tab === "audit" && <OperatorAudit />}
       </div>
     </Modal>
   );

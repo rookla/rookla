@@ -226,6 +226,23 @@ pub struct UploadLimits {
     pub used_bytes: u64,
 }
 
+/// Paging of user lists (`GET /guilds/{id}/members`, `GET /guilds/{id}/bans`):
+/// pass the last user id of a page as `after` to get the next one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PageQuery {
+    pub after: Option<Snowflake>,
+    /// 1-1000, default 1000.
+    pub limit: Option<u32>,
+}
+
+impl PageQuery {
+    pub const MAX: u32 = 1000;
+
+    pub fn limit(&self) -> i64 {
+        i64::from(self.limit.unwrap_or(Self::MAX).clamp(1, Self::MAX))
+    }
+}
+
 /// One of the caller's own uploads (`GET /users/@me/attachments`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnAttachment {

@@ -11,17 +11,19 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{
-    AdminUser, AdminUserQuery, Report, ReportQuery, ReportStatus, ResolveReportRequest,
-    SetQuotaRequest, SuspendRequest,
+    AdminUser, AdminUserQuery, AuditLogQuery, OperatorAuditEntry, Report, ReportQuery,
+    ReportStatus, ResolveReportRequest, SetQuotaRequest, SuspendRequest,
 };
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
 
 use super::reports::{fetch_report, resolve, to_report, ReportRow, REPORT_SELECT};
+use crate::audit::{operator, record_operator};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
-use crate::state::{db_id, AppState, UserRow};
+use crate::state::{db_id, sf, AppState, UserRow};
+use std::collections::BTreeMap;
 
 /// Fails with 403 unless `user` is a server operator.
 pub async fn require_admin(state: &AppState, user: Snowflake) -> ApiResult<()> {
@@ -76,6 +78,15 @@ pub async fn resolve_report(
     }
     let report = resolve(&state, row, me, req).await?;
     tracing::info!(report_id = %report.id, operator = %me, status = ?report.status, "report resolved");
+    let status = format!("{:?}", report.status).to_lowercase();
+    record_operator(
+        &state,
+        me,
+        operator::REPORT_RESOLVE,
+        Some(report.id),
+        &[("status", &status)],
+    )
+    .await;
     Ok(Json(report))
 }
 
@@ -193,6 +204,17 @@ pub async fn suspend(
     state.guard.set_suspended(user_id, true);
     crate::voice::disconnect_everywhere(&state, user_id).await;
     tracing::warn!(%user_id, operator = %me, "user suspended");
+    record_operator(
+        &state,
+        me,
+        operator::USER_SUSPEND,
+        Some(user_id),
+        &[
+            ("user", &target.user.handle.to_string()),
+            ("reason", reason.as_deref().unwrap_or("")),
+        ],
+    )
+    .await;
     Ok(Json(fetch_admin_user(&state, user_id).await?))
 }
 
@@ -203,13 +225,21 @@ pub async fn unsuspend(
     Path(user_id): Path<Snowflake>,
 ) -> ApiResult<Json<AdminUser>> {
     require_admin(&state, me).await?;
-    fetch_admin_user(&state, user_id).await?;
+    let target = fetch_admin_user(&state, user_id).await?;
     sqlx::query("UPDATE users SET suspended_at = NULL, suspension_reason = NULL WHERE id = $1")
         .bind(db_id(user_id))
         .execute(&state.db)
         .await?;
     state.guard.set_suspended(user_id, false);
     tracing::warn!(%user_id, operator = %me, "user unsuspended");
+    record_operator(
+        &state,
+        me,
+        operator::USER_UNSUSPEND,
+        Some(user_id),
+        &[("user", &target.user.handle.to_string())],
+    )
+    .await;
     Ok(Json(fetch_admin_user(&state, user_id).await?))
 }
 
@@ -220,19 +250,24 @@ pub async fn delete_guild(
     Path(guild_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
     require_admin(&state, me).await?;
-    let deleted = sqlx::query("DELETE FROM guilds WHERE id = $1")
+    let name: String = sqlx::query_scalar("DELETE FROM guilds WHERE id = $1 RETURNING name")
         .bind(db_id(guild_id))
-        .execute(&state.db)
+        .fetch_optional(&state.db)
         .await?
-        .rows_affected();
-    if deleted == 0 {
-        return Err(ApiError::not_found("guild"));
-    }
+        .ok_or_else(|| ApiError::not_found("guild"))?;
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::GuildDelete { id: guild_id },
     );
     tracing::warn!(%guild_id, operator = %me, "guild deleted by operator");
+    record_operator(
+        &state,
+        me,
+        operator::GUILD_DELETE,
+        Some(guild_id),
+        &[("guild", &name)],
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -267,12 +302,88 @@ async fn store_quota(
     stored: Option<i64>,
 ) -> ApiResult<Json<AdminUser>> {
     require_admin(state, me).await?;
-    fetch_admin_user(state, user_id).await?;
+    let target = fetch_admin_user(state, user_id).await?;
     sqlx::query("UPDATE users SET storage_quota = $2 WHERE id = $1")
         .bind(db_id(user_id))
         .bind(stored)
         .execute(&state.db)
         .await?;
     tracing::warn!(%user_id, operator = %me, quota = ?stored, "storage quota changed");
+    let (action, quota) = match stored {
+        None => (operator::QUOTA_RESET, String::new()),
+        Some(q) if q < 0 => (operator::QUOTA_SET, "unlimited".to_owned()),
+        Some(q) => (operator::QUOTA_SET, q.to_string()),
+    };
+    record_operator(
+        state,
+        me,
+        action,
+        Some(user_id),
+        &[
+            ("user", &target.user.handle.to_string()),
+            ("quota_bytes", &quota),
+        ],
+    )
+    .await;
     Ok(Json(fetch_admin_user(state, user_id).await?))
+}
+
+#[derive(sqlx::FromRow)]
+struct OperatorAuditRow {
+    id: i64,
+    action: String,
+    target_id: Option<i64>,
+    details: String,
+    created_at: OffsetDateTime,
+    actor_id: Option<i64>,
+    username: Option<String>,
+    home_server: Option<String>,
+    display_name: Option<String>,
+}
+
+/// `GET /admin/audit-log?before=&limit=`: what operators did, newest first.
+pub async fn audit_log(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<AuditLogQuery>,
+) -> ApiResult<Json<Vec<OperatorAuditEntry>>> {
+    require_admin(&state, me).await?;
+    let limit = query
+        .limit
+        .unwrap_or(50)
+        .clamp(1, rookla_proto::moderation::limits::AUDIT_LIMIT_MAX);
+    let rows: Vec<OperatorAuditRow> = sqlx::query_as(
+        "SELECT a.id, a.action, a.target_id, a.details, a.created_at,
+                u.id AS actor_id, u.username, u.home_server, u.display_name
+         FROM operator_audit_log a LEFT JOIN users u ON u.id = a.actor_id
+         WHERE a.id < $1 ORDER BY a.id DESC LIMIT $2",
+    )
+    .bind(query.before.map(db_id).unwrap_or(i64::MAX))
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| OperatorAuditEntry {
+                id: sf(r.id),
+                actor: match (r.actor_id, r.username, r.display_name) {
+                    (Some(id), Some(username), Some(display_name)) => {
+                        Some(state.user_from_row(UserRow {
+                            id,
+                            username,
+                            home_server: r.home_server,
+                            display_name,
+                            avatar_hash: None,
+                        }))
+                    }
+                    _ => None,
+                },
+                action: r.action,
+                target_id: r.target_id.map(sf),
+                details: serde_json::from_str::<BTreeMap<String, String>>(&r.details)
+                    .unwrap_or_default(),
+                created_at: r.created_at,
+            })
+            .collect(),
+    ))
 }

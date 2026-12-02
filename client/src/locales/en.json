@@ -422,7 +422,8 @@
     "title": "Server administration",
     "tabs": {
       "reports": "Escalated reports",
-      "users": "Users"
+      "users": "Users",
+      "audit": "Audit log"
     },
     "reportsHint": "Reports escalated by members or moderators, reports of possibly illegal content and reports from direct messages.",
     "search": "Search",
@@ -439,7 +440,16 @@
     "quotaCustom": "custom",
     "quotaMb": "Quota in MB (empty = no limit)",
     "setQuota": "Set quota",
-    "resetQuota": "Use default"
+    "resetQuota": "Use default",
+    "quotaUnlimited": "no limit",
+    "audit": {
+      "user_suspend": "suspended",
+      "user_unsuspend": "lifted the suspension of",
+      "quota_set": "set the storage quota of",
+      "quota_reset": "reset the storage quota of",
+      "guild_delete": "deleted the guild",
+      "report_resolve": "handled an escalated report:"
+    }
   },
   "voice": {
     "title": "Voice",

@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, CreateGuildRequest, Guild, GuildDetail, Member, UpdateGuildRequest,
+    limits, CreateGuildRequest, Guild, GuildDetail, Member, PageQuery, UpdateGuildRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
@@ -18,9 +18,6 @@ use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, AppState};
-
-/// Maximum number of members returned by the member list (paging in M3).
-const MEMBER_LIST_LIMIT: i64 = 1000;
 
 pub async fn create(
     State(state): State<Arc<AppState>>,
@@ -140,13 +137,19 @@ pub async fn members(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(guild_id): Path<Snowflake>,
+    Query(page): Query<PageQuery>,
 ) -> ApiResult<Json<Vec<Member>>> {
     guild_access(&state.db, guild_id, me).await?;
+    // Oldest members first; `after` continues behind that member.
     let rows: Vec<MemberRow> = sqlx::query_as(&format!(
-        "{MEMBER_SELECT} WHERE m.guild_id = $1 {MEMBER_GROUP} ORDER BY m.joined_at LIMIT $2"
+        "{MEMBER_SELECT} WHERE m.guild_id = $1
+           AND ($2::BIGINT IS NULL OR (m.joined_at, m.user_id) >
+                (SELECT joined_at, user_id FROM members WHERE guild_id = $1 AND user_id = $2))
+         {MEMBER_GROUP} ORDER BY m.joined_at, u.id LIMIT $3"
     ))
     .bind(db_id(guild_id))
-    .bind(MEMBER_LIST_LIMIT)
+    .bind(page.after.map(db_id))
+    .bind(page.limit())
     .fetch_all(&state.db)
     .await?;
     Ok(Json(

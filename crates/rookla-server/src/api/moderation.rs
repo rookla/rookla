@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
+use rookla_proto::api::PageQuery;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{limits, AuditLogEntry, AuditLogQuery, Ban, BanRequest, KickQuery};
 use rookla_proto::{Permissions, Snowflake};
@@ -78,12 +79,50 @@ async fn check_target(
 }
 
 async fn remove_member(state: &AppState, guild_id: Snowflake, user_id: Snowflake) -> ApiResult<()> {
+    let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
         .bind(db_id(guild_id))
         .bind(db_id(user_id))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    let channels = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
+    tx.commit().await?;
+    publish_channel_updates(state, guild_id, &channels).await;
     Ok(())
+}
+
+/// Removes a removed member's own channel overwrites, so they don't apply
+/// again if the person rejoins later. (Leaving keeps them: a member must not
+/// shed a deny by leaving and rejoining.) Returns the affected channels.
+async fn delete_member_overwrites(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM channel_overwrites o USING channels c
+         WHERE o.channel_id = c.id AND c.guild_id = $1
+           AND o.target_id = $2 AND o.target_kind = $3
+         RETURNING o.channel_id",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .bind(super::perms::TARGET_MEMBER)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+async fn publish_channel_updates(state: &AppState, guild_id: Snowflake, channels: &[i64]) {
+    for &id in channels {
+        let Ok(row) = super::users::fetch_channel(state, id).await else {
+            continue;
+        };
+        if let Ok(channel) = super::load_channel(state, row).await {
+            state
+                .bus
+                .publish(Topic::Guild(guild_id), ServerEvent::ChannelUpdate(channel));
+        }
+    }
 }
 
 fn publish_removal(state: &AppState, guild_id: Snowflake, user_id: Snowflake) {
@@ -170,6 +209,7 @@ pub async fn ban(
         .bind(db_id(user_id))
         .execute(&mut *tx)
         .await?;
+    let overwritten = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
     let purged: Vec<(i64, i64)> = if purge_secs > 0 {
         sqlx::query_as(
             "DELETE FROM messages m USING channels c
@@ -186,6 +226,7 @@ pub async fn ban(
         Vec::new()
     };
     tx.commit().await?;
+    publish_channel_updates(&state, guild_id, &overwritten).await;
 
     for (id, channel_id) in &purged {
         state.bus.publish(
@@ -261,6 +302,7 @@ pub async fn bans(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(guild_id): Path<Snowflake>,
+    Query(page): Query<PageQuery>,
 ) -> ApiResult<Json<Vec<Ban>>> {
     guild_access(&state.db, guild_id, me)
         .await?
@@ -268,9 +310,14 @@ pub async fn bans(
     let rows: Vec<BanRow> = sqlx::query_as(
         "SELECT u.id, u.username, u.home_server, u.display_name, b.reason, b.actor_id, b.created_at
          FROM guild_bans b JOIN users u ON u.id = b.user_id
-         WHERE b.guild_id = $1 ORDER BY b.created_at DESC LIMIT 1000",
+         WHERE b.guild_id = $1
+           AND ($2::BIGINT IS NULL OR (b.created_at, b.user_id) <
+                (SELECT created_at, user_id FROM guild_bans WHERE guild_id = $1 AND user_id = $2))
+         ORDER BY b.created_at DESC, b.user_id DESC LIMIT $3",
     )
     .bind(db_id(guild_id))
+    .bind(page.after.map(db_id))
+    .bind(page.limit())
     .fetch_all(&state.db)
     .await?;
     Ok(Json(

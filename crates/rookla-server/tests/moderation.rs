@@ -934,3 +934,239 @@ async fn gateway_connection_limit(db: PgPool) {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let _c = connect(&srv, &bob.token).await;
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn kick_and_ban_remove_member_overwrites(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob, &carol]).await;
+    // Personal grants in #general for Bob and Carol.
+    for user in [&bob, &carol] {
+        let (s, _) = srv
+            .call(
+                Method::PUT,
+                &format!("/channels/{}/overwrites/{}", g.general, user.id),
+                Some(&alice.token),
+                Some(json!({"kind":"member","allow": Permissions::MANAGE_MESSAGES.to_string()})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let overwrites = |srv: &TestServer| {
+        let db = srv.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM channel_overwrites WHERE target_kind = 1",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(overwrites(&srv).await, 2);
+
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/{}", g.id, bob.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(overwrites(&srv).await, 1);
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{}/bans/{}", g.id, carol.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(overwrites(&srv).await, 0);
+
+    // Bob rejoins without his old grant.
+    let rejoined: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let general = rejoined
+        .channels
+        .iter()
+        .find(|c| c.id.to_string() == g.general)
+        .unwrap();
+    let perms = general.my_permissions.unwrap().0;
+    assert_eq!(perms & Permissions::MANAGE_MESSAGES.0, 0);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn member_and_ban_lists_page(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let mut users = Vec::new();
+    for i in 0..5 {
+        users.push(srv.register(&format!("user{i}")).await);
+    }
+    let refs: Vec<&Session> = users.iter().collect();
+    let g = guild_with_members(&srv, &alice, &refs).await;
+
+    let mut seen = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let path = match &after {
+            Some(a) => format!("/guilds/{}/members?limit=2&after={a}", g.id),
+            None => format!("/guilds/{}/members?limit=2", g.id),
+        };
+        let page: Vec<Value> = srv
+            .ok(Method::GET, &path, &alice.token, None, StatusCode::OK)
+            .await;
+        seen.extend(
+            page.iter()
+                .map(|m| m["user"]["id"].as_str().unwrap().to_owned()),
+        );
+        if page.len() < 2 {
+            break;
+        }
+        after = Some(seen.last().unwrap().clone());
+    }
+    assert_eq!(seen.len(), 6);
+    assert_eq!(seen[0], alice.id, "oldest member first");
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 6);
+
+    for u in &users {
+        let (s, _) = srv
+            .call(
+                Method::PUT,
+                &format!("/guilds/{}/bans/{}", g.id, u.id),
+                Some(&alice.token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+    let first: Vec<Ban> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/bans?limit=3", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(first.len(), 3);
+    assert_eq!(
+        first[0].user.id.to_string(),
+        users[4].id,
+        "newest ban first"
+    );
+    let rest: Vec<Ban> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/bans?limit=3&after={}", g.id, first[2].user.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(rest.len(), 2);
+    assert_eq!(rest[1].user.id.to_string(), users[0].id);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operator_actions_are_logged(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &bob, &[]).await;
+
+    for (method, path, body) in [
+        (
+            Method::PUT,
+            format!("/admin/users/{}/suspension", bob.id),
+            Some(json!({"reason":"spam"})),
+        ),
+        (
+            Method::DELETE,
+            format!("/admin/users/{}/suspension", bob.id),
+            None,
+        ),
+        (
+            Method::PUT,
+            format!("/admin/users/{}/quota", bob.id),
+            Some(json!({"quota_bytes": 1024})),
+        ),
+        (
+            Method::DELETE,
+            format!("/admin/users/{}/quota", bob.id),
+            None,
+        ),
+    ] {
+        let (s, _) = srv.call(method, &path, Some(&admin.token), body).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+    }
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/admin/guilds/{}", g.id),
+            Some(&admin.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let log: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            "/admin/audit-log",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let actions: Vec<&str> = log.iter().map(|e| e["action"].as_str().unwrap()).collect();
+    assert_eq!(
+        actions,
+        [
+            "guild_delete",
+            "quota_reset",
+            "quota_set",
+            "user_unsuspend",
+            "user_suspend"
+        ]
+    );
+    assert_eq!(log[0]["details"]["guild"], "G");
+    assert_eq!(log[2]["details"]["quota_bytes"], "1024");
+    assert_eq!(log[4]["details"]["reason"], "spam");
+    assert_eq!(log[4]["details"]["user"], bob.handle);
+    assert_eq!(log[4]["actor"]["handle"], admin.handle);
+    let page: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/admin/audit-log?before={}&limit=2",
+                log[1]["id"].as_str().unwrap()
+            ),
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0]["action"], "quota_set");
+
+    let (s, _) = srv
+        .call(Method::GET, "/admin/audit-log", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}

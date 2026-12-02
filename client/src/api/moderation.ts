@@ -1,7 +1,7 @@
 // Moderation, reports, operator tools and account endpoints (milestone M3).
 // Mirrors `crates/rookla-proto/src/moderation.rs`.
 
-import type { ApiClient } from "./client";
+import { allPages, type ApiClient } from "./client";
 import type { DmPolicy, Id, PrivacySettings, User } from "./types";
 
 export interface Account {
@@ -25,6 +25,9 @@ export interface AuditLogEntry {
   details: Record<string, string>;
   created_at: string;
 }
+
+/** What a server operator did (`GET /admin/audit-log`). */
+export type OperatorAuditEntry = Omit<AuditLogEntry, "guild_id">;
 
 export const REPORT_CATEGORIES = [
   "spam",
@@ -119,7 +122,7 @@ export const ban = (
 export const unban = (api: ApiClient, guildId: Id, userId: Id) =>
   api.request<void>("DELETE", `/guilds/${guildId}/bans/${userId}`);
 export const listBans = (api: ApiClient, guildId: Id) =>
-  api.request<Ban[]>("GET", `/guilds/${guildId}/bans`);
+  allPages((after) => api.request<Ban[]>("GET", `/guilds/${guildId}/bans${after ? `?after=${after}` : ""}`), (b) => b.user.id);
 export const auditLog = (api: ApiClient, guildId: Id, before?: Id) =>
   api.request<AuditLogEntry[]>("GET", `/guilds/${guildId}/audit-log${q({ before, limit: "50" })}`);
 
@@ -160,6 +163,8 @@ export const suspendUser = (api: ApiClient, userId: Id, reason?: string) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/suspension`, { reason: reason || null });
 export const unsuspendUser = (api: ApiClient, userId: Id) =>
   api.request<AdminUser>("DELETE", `/admin/users/${userId}/suspension`);
+export const adminAuditLog = (api: ApiClient, before?: Id) =>
+  api.request<OperatorAuditEntry[]>("GET", `/admin/audit-log${q({ before, limit: "50" })}`);
 /** A storage quota for one user; null = no limit. */
 export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | null) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });

@@ -1,16 +1,35 @@
 //! Argon2id password hashing.
 //!
 //! Hashing is CPU- and memory-heavy by design, so it runs on the blocking
-//! thread pool instead of an async worker.
+//! thread pool instead of an async worker, and only a few hashes run at once
+//! (about half the cores): a flood of logins queues up instead of starving
+//! everything else of CPU and memory.
 
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+fn slots() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Semaphore::new((cores / 2).max(1))
+    })
+}
+
+async fn slot() -> Result<SemaphorePermit<'static>> {
+    slots()
+        .acquire()
+        .await
+        .map_err(|e| anyhow!("hashing slots closed: {e}"))
+}
 
 /// Hashes a password with Argon2id and a random salt (PHC string format).
 pub async fn hash(password: String) -> Result<String> {
+    let _slot = slot().await?;
     tokio::task::spawn_blocking(move || hash_blocking(&password)).await?
 }
 
@@ -19,6 +38,7 @@ pub async fn hash(password: String) -> Result<String> {
 /// Pass `None` for unknown users: a dummy hash is checked anyway so that the
 /// response time does not reveal whether a username exists.
 pub async fn verify(password: String, stored: Option<String>) -> Result<bool> {
+    let _slot = slot().await?;
     tokio::task::spawn_blocking(move || {
         let stored = match stored {
             Some(s) => s,

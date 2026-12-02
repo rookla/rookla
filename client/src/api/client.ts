@@ -295,7 +295,9 @@ export class ApiClient {
   leaveGuild = (guildId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/members/@me`);
   deleteGuild = (guildId: string) => this.request<void>("DELETE", `/guilds/${guildId}`);
-  members = (guildId: string) => this.request<Member[]>("GET", `/guilds/${guildId}/members`);
+  /** All members of a guild, loaded page by page. */
+  members = (guildId: string) =>
+    allPages((after) => this.request<Member[]>("GET", `/guilds/${guildId}/members${after ? `?after=${after}` : ""}`), (m) => m.user.id);
 
   createRole = (guildId: string, name: string, permissions = "0") =>
     this.request<Role>("POST", `/guilds/${guildId}/roles`, { name, permissions });
@@ -365,4 +367,22 @@ export class ApiClient {
   /** Marks a channel read up to `messageId`. */
   ack = (channelId: string, messageId: string) =>
     this.request<void>("POST", `/channels/${channelId}/ack`, { message_id: messageId });
+}
+
+/** Server page size of user lists (members, bans). */
+export const PAGE_SIZE = 1000;
+/** Stop after this many pages (100,000 entries). */
+const MAX_PAGES = 100;
+
+/** Loads a list the server returns in pages of `PAGE_SIZE`, keyed by `idOf`. */
+export async function allPages<T>(load: (after?: string) => Promise<T[]>, idOf: (item: T) => string): Promise<T[]> {
+  const all: T[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const page = await load(after);
+    all.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    after = idOf(page[page.length - 1]!);
+  }
+  return all;
 }

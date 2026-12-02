@@ -110,6 +110,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/admin/reports/{report_id}/resolve",
             post(admin::resolve_report),
         )
+        .route("/admin/audit-log", get(admin::audit_log))
         .route("/admin/users", get(admin::users))
         .route(
             "/admin/users/{user_id}/suspension",
