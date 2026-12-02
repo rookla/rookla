@@ -3,7 +3,8 @@ name = "rookla-e2ee"
 description = "Rookla end-to-end encryption (MLS via OpenMLS) for native and WebAssembly clients"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Permissive so that other clients and servers can use it (see README "License").
+license = "MIT OR Apache-2.0"
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true

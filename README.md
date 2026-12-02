@@ -167,4 +167,17 @@ cd client && npm run lint && npm run typecheck && npm test && npm run build
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE) © keksi2k
+© keksi2k. The parts have different licenses:
+
+| Part | License |
+|------|---------|
+| Server (`crates/rookla-server`, `migrations`, `deploy`, `docker`) and everything not listed below | [AGPL-3.0-or-later](LICENSE) |
+| Protocol types (`crates/rookla-proto`) | [MIT](crates/rookla-proto/LICENSE-MIT) or [Apache-2.0](crates/rookla-proto/LICENSE-APACHE), at your option |
+| E2EE library (`crates/rookla-e2ee`) | [MIT](crates/rookla-e2ee/LICENSE-MIT) or [Apache-2.0](crates/rookla-e2ee/LICENSE-APACHE), at your option |
+| Web client and desktop app (`client`) | [MIT](client/LICENSE-MIT) or [Apache-2.0](client/LICENSE-APACHE), at your option |
+
+The server is copyleft so that people who run a modified server share
+their changes. The protocol, the E2EE library and the client are
+permissive so that anyone can build their own clients, bots and servers on
+them. Contributions are accepted under the license of the part they
+change.

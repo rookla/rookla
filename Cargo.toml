@@ -7,6 +7,7 @@ exclude = ["client/src-tauri"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# The server; rookla-proto and rookla-e2ee override this (see README "License").
 license = "AGPL-3.0-or-later"
 authors = ["keksi2k <32579030+keksi2k@users.noreply.github.com>"]
 repository = "https://github.com/keksi2k/OpenCom"

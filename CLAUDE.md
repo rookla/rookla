@@ -54,4 +54,4 @@ Server config is env-only (`crates/rookla-server/src/config.rs`; table in README
 
 - Code, comments, docs and commit messages in English; UI in English + German.
 - Never put personal data in the repo. Author/copyright: `keksi2k`, email `32579030+keksi2k@users.noreply.github.com` (check `git config user.email` before committing).
-- License is currently AGPL-3.0-or-later (decision pending, see open points); new dependencies must pass `deny.toml`.
+- Licenses: server (and everything else) AGPL-3.0-or-later; `rookla-proto`, `rookla-e2ee` and `client` are MIT OR Apache-2.0, so they must never depend on the server or other copyleft code. New dependencies must pass `deny.toml`.

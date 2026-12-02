@@ -44,7 +44,7 @@
     "active": true,
     "targets": "all",
     "publisher": "keksi2k",
-    "copyright": "© keksi2k, AGPL-3.0-or-later",
+    "copyright": "© keksi2k, MIT OR Apache-2.0",
     "category": "SocialNetworking",
     "shortDescription": "Federated, open chat",
     "icon": [
