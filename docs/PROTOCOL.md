@@ -520,7 +520,7 @@ signature key. The user's **home server** certifies it:
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET    | `/users/@me/devices` | own devices with unclaimed key package count |
+| GET    | `/users/@me/devices` | own devices with unclaimed key package count and `last_resort_at` |
 | POST   | `/users/@me/devices` | `{name, signature_key}` → device with certificate (max 20) |
 | DELETE | `/users/@me/devices/{id}` | on sign-out; other members then remove it from groups |
 | POST   | `/users/@me/devices/{id}/key-packages` | `{key_packages[], last_resort?}`, max 50 per call, 100 stored |
@@ -533,6 +533,16 @@ device's MLS basic credential identity, so every member verifies every
 other member against the published key of *that user's* home server: a
 hosting server cannot inject devices for users of other servers. Uploaded
 key packages must carry exactly the device's certificate and key.
+
+**Key package lifetime.** Servers hand out key packages for 60 days after
+upload (`KEY_PACKAGE_MAX_AGE_DAYS`; OpenMLS packages expire after 84):
+older one-time packages are skipped and deleted, an older last-resort
+package is no longer handed out, and `key_packages` / `last_resort_at`
+only count fresh ones. Clients check on start and every 6 hours: they top
+up one-time packages below 10 (to 30), replace the last-resort package
+when it is older than 7 days, and drop the private parts of packages
+issued more than 90 days ago (a welcome for such a package fails and the
+device joins by external commit instead).
 
 ### Delivery service (hosting server)
 

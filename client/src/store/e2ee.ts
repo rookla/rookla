@@ -140,6 +140,16 @@ export function wasmCode(err: unknown): string {
 
 const KEY_PACKAGE_TARGET = 30;
 const KEY_PACKAGE_REFILL = 10;
+/** The last-resort key package is replaced this often. */
+const LAST_RESORT_ROTATE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * Private parts of key packages are dropped after this long (seconds).
+ * Servers stop handing packages out after 60 days; a welcome that arrives
+ * even later fails and the device joins by external commit instead.
+ */
+const KEY_PACKAGE_KEEP_S = 90 * 24 * 60 * 60;
+/** How often key packages are checked while running. */
+const KEY_PACKAGE_CHECK_MS = 6 * 60 * 60 * 1000;
 const PAGE = 100;
 
 export function groupIdOf(wasm: Wasm, channel: ChannelEntryLike): string {
@@ -420,15 +430,6 @@ async function start(home: ApiClient, account: string) {
     await store.putBytes("device", device.exportState());
     const mine = devices.find((d) => d.id === me.device_id)!;
 
-    // Keep enough key packages on the server for others to add us.
-    if (mine.key_packages < KEY_PACKAGE_REFILL) {
-      const fresh = JSON.parse(device.keyPackages(KEY_PACKAGE_TARGET - mine.key_packages, false)) as string[];
-      const lastResort = mine.key_packages === 0 ? (JSON.parse(device.keyPackages(1, true)) as string[])[0] : undefined;
-      // Their private parts must be stored before the packages are public.
-      await store.putBytes("device", device.exportState());
-      await rest.uploadKeyPackages(home, me.device_id, fresh, lastResort);
-    }
-
     const info = await rest.getBackup(home).catch((err) => {
       if (err instanceof ApiError && err.status === 404) return null;
       throw err;
@@ -448,6 +449,8 @@ async function start(home: ApiClient, account: string) {
     }
     const print = await fingerprint(device.signatureKey());
     ctx = { account, home, wasm, store, device, me, recoveryKey: recovery, release, trust };
+    await refreshKeyPackages(mine);
+    keyPackageTimer ??= setInterval(() => void refreshKeyPackages().catch(() => {}), KEY_PACKAGE_CHECK_MS);
     useE2ee.setState({
       status: "ready",
       device: { id: me.device_id, name: mine.name, fingerprint: print },
@@ -464,6 +467,35 @@ async function start(home: ApiClient, account: string) {
   }
 }
 
+let keyPackageTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Keeps enough fresh key packages on the server for others to add this
+ * device, replaces the last-resort package weekly and drops the private
+ * parts of packages too old to be used.
+ */
+async function refreshKeyPackages(known?: Device): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  const mine = known ?? (await rest.listDevices(c.home)).find((d) => d.id === c.me.device_id);
+  if (!mine || ctx !== c) return;
+  const now = Math.floor(Date.now() / 1000);
+  const fresh =
+    mine.key_packages < KEY_PACKAGE_REFILL
+      ? (JSON.parse(c.device.keyPackages(KEY_PACKAGE_TARGET - mine.key_packages, false, now)) as string[])
+      : [];
+  const lastAt = mine.last_resort_at ? Date.parse(mine.last_resort_at) : 0;
+  const lastResort =
+    Date.now() - lastAt > LAST_RESORT_ROTATE_MS
+      ? (JSON.parse(c.device.keyPackages(1, true, now)) as string[])[0]
+      : undefined;
+  const pruned = c.device.pruneKeyPackages(now, KEY_PACKAGE_KEEP_S);
+  if (!fresh.length && !lastResort && !pruned) return;
+  // Private parts must be stored before the packages are public.
+  await persist();
+  if (fresh.length || lastResort) await rest.uploadKeyPackages(c.home, c.me.device_id, fresh, lastResort);
+}
+
 /** Removes this device (on sign-out) and wipes its local state. */
 export async function stopE2ee(removeDevice: boolean): Promise<void> {
   await starting?.catch(() => {});
@@ -477,6 +509,8 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   keyCache.clear();
   if (trustTimer) clearInterval(trustTimer);
   trustTimer = null;
+  if (keyPackageTimer) clearInterval(keyPackageTimer);
+  keyPackageTimer = null;
   for (const timer of keyRefresh.values()) clearTimeout(timer);
   keyRefresh.clear();
   useE2ee.setState(initial);

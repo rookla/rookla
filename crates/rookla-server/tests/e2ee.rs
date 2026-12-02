@@ -95,8 +95,8 @@ async fn device(home: &TestServer, user: &Session, name: &str) -> Client {
     let me = mls
         .set_certificate(device.certificate.clone(), &server_keys(&[home]).await)
         .unwrap();
-    let packages = mls.key_packages(3, false).unwrap();
-    let last = mls.key_packages(1, true).unwrap().remove(0);
+    let packages = mls.key_packages(3, false, 0).unwrap();
+    let last = mls.key_packages(1, true, 0).unwrap().remove(0);
     let device: Device = home
         .ok(
             Method::POST,
@@ -188,7 +188,7 @@ async fn encrypted_dm_lifecycle(db: PgPool) {
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].name, "Alice laptop");
     // Key packages must belong to the device they are uploaded for.
-    let foreign = bob1.mls.key_packages(1, false).unwrap();
+    let foreign = bob1.mls.key_packages(1, false, 0).unwrap();
     let (s, body) = srv
         .call(
             Method::POST,
@@ -1127,4 +1127,82 @@ async fn encrypted_guild_channel_follows_permissions(db: PgPool) {
     // Bob's old device state can't read it.
     let enc = after.encrypted.as_ref().unwrap();
     assert!(bob1.mls.process(&group, &enc.data, &trust_ab).is_err());
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn old_key_packages_expire(db: PgPool) {
+    let pool = db.clone();
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let alice1 = device(&srv, &alice, "Alice laptop").await;
+    let mut bob1 = device(&srv, &bob, "Bob phone").await;
+    assert!(bob1.device.last_resort_at.is_some());
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let claim = || async {
+        let res: KeysClaimResponse = srv
+            .ok(
+                Method::POST,
+                &format!("/channels/{}/mls/claim", dm.id),
+                &alice.token,
+                Some(json!({"users": [bob.handle], "exclude_device": alice1.me})),
+                StatusCode::OK,
+            )
+            .await;
+        res.key_packages
+    };
+    let devices = || async {
+        let list: Vec<Device> = srv
+            .ok(
+                Method::GET,
+                "/users/@me/devices",
+                &bob.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        list.into_iter().next().unwrap()
+    };
+
+    // Two months later nothing of Bob's is handed out any more.
+    sqlx::query("UPDATE key_packages SET created_at = now() - interval '61 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(claim().await.is_empty());
+    let mine = devices().await;
+    assert_eq!(mine.key_packages, 0);
+    assert_eq!(mine.last_resort_at, None);
+    // The cleanup deletes the expired one-time packages (both users' three)
+    // but keeps the last-resort ones until they are replaced.
+    assert_eq!(
+        rookla_server::api::e2ee::purge_expired(&srv.state)
+            .await
+            .unwrap(),
+        6
+    );
+
+    // Rotating the last-resort package makes Bob reachable again.
+    let last = bob1.mls.key_packages(1, true, 0).unwrap().remove(0);
+    let _: Device = srv
+        .ok(
+            Method::POST,
+            &format!("/users/@me/devices/{}/key-packages", bob1.device.id),
+            &bob.token,
+            Some(json!({"last_resort": last})),
+            StatusCode::OK,
+        )
+        .await;
+    let claimed = claim().await;
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].key_package, last);
+    assert!(devices().await.last_resort_at.is_some());
 }

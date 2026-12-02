@@ -125,12 +125,26 @@ impl E2eeDevice {
             .map_err(js)
     }
 
-    /// JSON array of base64url key packages.
+    /// JSON array of base64url key packages; `now` is Unix seconds.
     #[wasm_bindgen(js_name = keyPackages)]
-    pub fn key_packages(&mut self, count: usize, last_resort: bool) -> Result<String, JsError> {
+    pub fn key_packages(
+        &mut self,
+        count: usize,
+        last_resort: bool,
+        now: f64,
+    ) -> Result<String, JsError> {
         self.0
-            .key_packages(count, last_resort)
+            .key_packages(count, last_resort, now as u64)
             .map(|p| to_json(&p))
+            .map_err(js)
+    }
+
+    /// Drops private parts of key packages older than `max_age` seconds
+    /// (keeping the newest last-resort one). Returns how many.
+    #[wasm_bindgen(js_name = pruneKeyPackages)]
+    pub fn prune_key_packages(&mut self, now: f64, max_age: f64) -> Result<usize, JsError> {
+        self.0
+            .prune_key_packages(now as u64, max_age as u64)
             .map_err(js)
     }
 

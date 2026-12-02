@@ -60,6 +60,7 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
     federation::outbox::spawn_background(state.clone());
     api::attachments::spawn_background(state.clone());
     api::admin::spawn_background(state.clone());
+    api::e2ee::spawn_background(state.clone());
     Ok(state)
 }
 

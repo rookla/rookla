@@ -1,20 +1,21 @@
 //! Serialization of a device's complete state.
 //!
 //! Format (all integers little-endian u32 lengths/counts):
-//! `"OCE2" | version=1 | signature public key | certificate JSON (may be
-//! empty) | entry count | (key, value)*` where entries are the raw
-//! OpenMLS key-value store.
+//! `"OCE2" | version=2 | signature public key | certificate JSON (may be
+//! empty) | entry count | (key, value)* | issued count | (hash ref,
+//! issued_at u64, last_resort u8)*` where entries are the raw OpenMLS
+//! key-value store. Version 1 has no issued key package list.
 
 use std::collections::HashMap;
 
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::types::SignatureScheme;
 
-use crate::device::{Device, Provider};
+use crate::device::{Device, IssuedKeyPackage, Provider};
 use crate::{cert, Error};
 
 const MAGIC: &[u8; 4] = b"OCE2";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 pub(crate) fn export(device: &Device) -> Vec<u8> {
     let values = device
@@ -41,12 +42,22 @@ pub(crate) fn export(device: &Device) -> Vec<u8> {
         put(&mut out, key);
         put(&mut out, value);
     }
+    out.extend_from_slice(&(device.issued.len() as u32).to_le_bytes());
+    for k in &device.issued {
+        put(&mut out, &k.hash_ref);
+        out.extend_from_slice(&k.issued_at.to_le_bytes());
+        out.push(u8::from(k.last_resort));
+    }
     out
 }
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
     let mut reader = Reader(bytes);
-    if reader.take(4)? != MAGIC || reader.take(1)? != [VERSION] {
+    if reader.take(4)? != MAGIC {
+        return Err(Error::InvalidState);
+    }
+    let version = reader.take(1)?[0];
+    if version != 1 && version != VERSION {
         return Err(Error::InvalidState);
     }
     let public = reader.chunk()?.to_vec();
@@ -57,6 +68,22 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
         let key = reader.chunk()?.to_vec();
         let value = reader.chunk()?.to_vec();
         values.insert(key, value);
+    }
+    let mut issued = Vec::new();
+    if version >= 2 {
+        for _ in 0..reader.u32()? {
+            let hash_ref = reader.chunk()?.to_vec();
+            let at: [u8; 8] = reader
+                .take(8)?
+                .try_into()
+                .map_err(|_| Error::InvalidState)?;
+            let last_resort = reader.take(1)?[0] != 0;
+            issued.push(IssuedKeyPackage {
+                hash_ref,
+                issued_at: u64::from_le_bytes(at),
+                last_resort,
+            });
+        }
     }
     if !reader.0.is_empty() {
         return Err(Error::InvalidState);
@@ -73,6 +100,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
         provider,
         signer,
         certificate: None,
+        issued,
     };
     if !cert.is_empty() {
         let certificate = cert::from_identity(&cert)?;

@@ -70,7 +70,7 @@ fn client(server: &Server, user: &UserId, device_id: u64) -> Client {
 }
 
 fn claim(client: &mut Client) -> ClaimedKeyPackage {
-    let package = client.device.key_packages(1, false).unwrap().remove(0);
+    let package = client.device.key_packages(1, false, 0).unwrap().remove(0);
     ClaimedKeyPackage {
         user: client.me.user.clone(),
         device_id: client.me.device_id,
@@ -339,8 +339,8 @@ fn server_side_key_package_inspection() {
     let a = Server::new("a.example", 1);
     let alice: UserId = "@alice:a.example".parse().unwrap();
     let mut alice1 = client(&a, &alice, 1);
-    let normal = alice1.device.key_packages(1, false).unwrap().remove(0);
-    let last = alice1.device.key_packages(1, true).unwrap().remove(0);
+    let normal = alice1.device.key_packages(1, false, 0).unwrap().remove(0);
+    let last = alice1.device.key_packages(1, true, 0).unwrap().remove(0);
     let info = inspect::key_package(&normal).unwrap();
     assert!(!info.last_resort);
     assert!(inspect::key_package(&last).unwrap().last_resort);
@@ -352,4 +352,94 @@ fn server_side_key_package_inspection() {
         alice1.device.signature_key()
     );
     assert!(inspect::key_package("AAAA").is_none());
+}
+
+#[test]
+fn old_key_packages_are_pruned() {
+    let a = Server::new("a.example", 1);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let trust = Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: keys(&[&a]),
+    };
+    let group = dm_group_id("a.example", Snowflake(9));
+    let mut alice1 = client(&a, &alice, 1);
+    let mut bob1 = client(&a, &bob, 2);
+
+    const DAY: u64 = 86_400;
+    let old = bob1.device.key_packages(1, false, 0).unwrap().remove(0);
+    let _old_last = bob1.device.key_packages(1, true, 0).unwrap();
+    let fresh_last = bob1
+        .device
+        .key_packages(1, true, 50 * DAY)
+        .unwrap()
+        .remove(0);
+    let fresh = bob1
+        .device
+        .key_packages(1, false, 50 * DAY)
+        .unwrap()
+        .remove(0);
+    assert_eq!(bob1.device.issued_key_packages(), 4);
+
+    // The list of issued packages survives a restart.
+    let state = bob1.device.export_state();
+    bob1.device = Device::import_state(&state).unwrap();
+    assert_eq!(bob1.device.issued_key_packages(), 4);
+
+    // After 60 days the first two are dropped; the newest last-resort
+    // package is always kept.
+    assert_eq!(
+        bob1.device.prune_key_packages(70 * DAY, 60 * DAY).unwrap(),
+        2
+    );
+    assert_eq!(
+        bob1.device.prune_key_packages(200 * DAY, 60 * DAY).unwrap(),
+        1
+    );
+    assert_eq!(bob1.device.issued_key_packages(), 1);
+
+    let package = |data: String| ClaimedKeyPackage {
+        user: bob1.me.user.clone(),
+        device_id: bob1.me.device_id,
+        certificate: DeviceCertificate {
+            payload: String::new(),
+            key_id: String::new(),
+            signature: String::new(),
+        },
+        key_package: data,
+    };
+    // A welcome for a dropped package can't be used...
+    let create = alice1
+        .device
+        .create_group(&group, &[package(old)], &trust)
+        .unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    assert!(bob1
+        .device
+        .join_welcome(&group, create.welcome.as_ref().unwrap(), &trust)
+        .is_err());
+    // ...but one for the kept last-resort package can (the newer one-time
+    // package `fresh` was dropped by the second prune). Alice first removes
+    // Bob's leaf that he could never use.
+    drop(fresh);
+    let remove = alice1
+        .device
+        .remove_members(&group, std::slice::from_ref(&bob1.me))
+        .unwrap();
+    assert!(remove.welcome.is_none());
+    alice1.device.merge_pending(&group).unwrap();
+    let add = alice1
+        .device
+        .add_members(&group, &[package(fresh_last)], &trust)
+        .unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    assert_eq!(
+        inspect::group_info_members(&add.group_info),
+        Some(2),
+        "group info counts the members"
+    );
+    bob1.device
+        .join_welcome(&group, add.welcome.as_ref().unwrap(), &trust)
+        .unwrap();
 }

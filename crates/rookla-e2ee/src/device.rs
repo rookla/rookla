@@ -19,6 +19,7 @@ use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::{MemoryStorage, RustCrypto};
 use openmls_traits::random::OpenMlsRand;
+use openmls_traits::storage::StorageProvider as _;
 use openmls_traits::types::SignatureScheme;
 use openmls_traits::OpenMlsProvider;
 use rookla_proto::e2ee::{ClaimedKeyPackage, DeviceCertificate, DeviceRef};
@@ -186,11 +187,23 @@ fn credential_device(credential: &Credential) -> Option<DeviceRef> {
     })
 }
 
+/// A key package this device generated, remembered so its private part can
+/// be dropped once the package can no longer be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IssuedKeyPackage {
+    /// The package's hash reference, serialized as OpenMLS stores it.
+    pub(crate) hash_ref: Vec<u8>,
+    /// Unix seconds.
+    pub(crate) issued_at: u64,
+    pub(crate) last_resort: bool,
+}
+
 /// The MLS state of one device.
 pub struct Device {
     pub(crate) provider: Provider,
     pub(crate) signer: SignatureKeyPair,
     pub(crate) certificate: Option<(DeviceCertificate, DeviceRef)>,
+    pub(crate) issued: Vec<IssuedKeyPackage>,
 }
 
 impl Device {
@@ -203,6 +216,7 @@ impl Device {
             provider,
             signer,
             certificate: None,
+            issued: Vec::new(),
         })
     }
 
@@ -249,10 +263,17 @@ impl Device {
     }
 
     /// Generates key packages for upload. The private parts stay in this
-    /// device's state until a welcome consumes them.
-    pub fn key_packages(&mut self, count: usize, last_resort: bool) -> Result<Vec<String>, Error> {
+    /// device's state until a welcome consumes them or
+    /// [`Device::prune_key_packages`] drops them. `now` is Unix seconds.
+    pub fn key_packages(
+        &mut self,
+        count: usize,
+        last_resort: bool,
+        now: u64,
+    ) -> Result<Vec<String>, Error> {
         let credential = self.credential()?;
-        (0..count)
+        let mut issued = Vec::with_capacity(count);
+        let packages = (0..count)
             .map(|_| {
                 // Key package extensions must be listed in the capabilities.
                 let mut builder = KeyPackage::builder().leaf_node_capabilities(Capabilities::new(
@@ -273,10 +294,54 @@ impl Device {
                         credential.clone(),
                     )
                     .map_err(mls)?;
+                let hash_ref = bundle
+                    .key_package()
+                    .hash_ref(self.provider.crypto())
+                    .map_err(mls)?;
+                issued.push(IssuedKeyPackage {
+                    hash_ref: serde_json::to_vec(&hash_ref).map_err(mls)?,
+                    issued_at: now,
+                    last_resort,
+                });
                 let bytes = bundle.key_package().tls_serialize_detached().map_err(mls)?;
                 Ok(b64(&bytes))
             })
-            .collect()
+            .collect::<Result<Vec<_>, Error>>()?;
+        self.issued.extend(issued);
+        Ok(packages)
+    }
+
+    /// Drops the private parts of key packages issued more than `max_age`
+    /// seconds before `now`, except the newest last-resort package. Servers
+    /// stop handing out packages long before that, so a welcome for a
+    /// dropped package is rare; the device then joins by external commit.
+    /// Returns how many were dropped.
+    pub fn prune_key_packages(&mut self, now: u64, max_age: u64) -> Result<usize, Error> {
+        let newest_last_resort = self
+            .issued
+            .iter()
+            .filter(|k| k.last_resort)
+            .map(|k| k.issued_at)
+            .max();
+        let (expired, kept): (Vec<_>, Vec<_>) = self.issued.drain(..).partition(|k| {
+            now.saturating_sub(k.issued_at) > max_age
+                && !(k.last_resort && Some(k.issued_at) == newest_last_resort)
+        });
+        self.issued = kept;
+        for k in &expired {
+            let hash_ref: KeyPackageRef =
+                serde_json::from_slice(&k.hash_ref).map_err(|_| Error::InvalidState)?;
+            self.provider
+                .storage()
+                .delete_key_package(&hash_ref)
+                .map_err(mls)?;
+        }
+        Ok(expired.len())
+    }
+
+    /// Number of key packages whose private part this device keeps.
+    pub fn issued_key_packages(&self) -> usize {
+        self.issued.len()
     }
 
     fn load(&self, group_id: &[u8]) -> Result<MlsGroup, Error> {

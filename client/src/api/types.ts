@@ -226,7 +226,10 @@ export interface Device {
   name: string;
   certificate: DeviceCertificate;
   created_at: string;
+  /** Unclaimed, unexpired one-time key packages. */
   key_packages: number;
+  /** When the current last-resort key package was uploaded (absent if none or expired). */
+  last_resort_at?: string | null;
 }
 
 export interface PublicDevice {

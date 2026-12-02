@@ -122,12 +122,50 @@ struct DeviceRow {
     certificate: String,
     created_at: OffsetDateTime,
     key_packages: i64,
+    last_resort_at: Option<OffsetDateTime>,
 }
 
-const DEVICE_SELECT: &str = "SELECT d.id, d.name, d.signature_key, d.certificate, d.created_at,
+/// SQL condition: the key package `k` is young enough to hand out
+/// ([`limits::KEY_PACKAGE_MAX_AGE_DAYS`]).
+const FRESH: &str = "k.created_at > now() - make_interval(days => 60)";
+const _: () = assert!(limits::KEY_PACKAGE_MAX_AGE_DAYS == 60, "update FRESH");
+
+/// Deletes expired one-time key packages (expired last-resort packages stay
+/// until the device replaces them, but are no longer handed out).
+pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
+    let deleted = sqlx::query(&format!(
+        "DELETE FROM key_packages k WHERE NOT k.last_resort AND NOT ({FRESH})"
+    ))
+    .execute(&state.db)
+    .await?;
+    Ok(deleted.rows_affected())
+}
+
+/// Runs [`purge_expired`] every few hours.
+pub fn spawn_background(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        loop {
+            tick.tick().await;
+            match purge_expired(&state).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed expired E2EE data"),
+                Err(e) => tracing::warn!(error = %e.message, "E2EE cleanup failed"),
+            }
+        }
+    });
+}
+
+fn device_select() -> String {
+    format!(
+        "SELECT d.id, d.name, d.signature_key, d.certificate, d.created_at,
             (SELECT count(*) FROM key_packages k
-             WHERE k.device_id = d.id AND NOT k.last_resort) AS key_packages
-     FROM devices d";
+             WHERE k.device_id = d.id AND NOT k.last_resort AND {FRESH}) AS key_packages,
+            (SELECT k.created_at FROM key_packages k
+             WHERE k.device_id = d.id AND k.last_resort AND {FRESH}) AS last_resort_at
+         FROM devices d"
+    )
+}
 
 fn parse_certificate(text: &str) -> ApiResult<DeviceCertificate> {
     serde_json::from_str(text).map_err(|_| ApiError::internal())
@@ -140,12 +178,14 @@ fn to_device(row: DeviceRow) -> ApiResult<Device> {
         certificate: parse_certificate(&row.certificate)?,
         created_at: row.created_at,
         key_packages: row.key_packages,
+        last_resort_at: row.last_resort_at,
     })
 }
 
 async fn my_device(state: &AppState, me: Snowflake, device_id: Snowflake) -> ApiResult<DeviceRow> {
     sqlx::query_as(&format!(
-        "{DEVICE_SELECT} WHERE d.id = $1 AND d.user_id = $2"
+        "{} WHERE d.id = $1 AND d.user_id = $2",
+        device_select()
     ))
     .bind(db_id(device_id))
     .bind(db_id(me))
@@ -160,7 +200,8 @@ async fn list_devices(
 ) -> ApiResult<Json<Vec<Device>>> {
     local_user(&state, me).await?;
     let rows: Vec<DeviceRow> = sqlx::query_as(&format!(
-        "{DEVICE_SELECT} WHERE d.user_id = $1 ORDER BY d.id"
+        "{} WHERE d.user_id = $1 ORDER BY d.id",
+        device_select()
     ))
     .bind(db_id(me))
     .fetch_all(&state.db)
@@ -315,6 +356,12 @@ async fn upload_key_packages(
     }
 
     let mut tx = state.db.begin().await?;
+    sqlx::query(&format!(
+        "DELETE FROM key_packages k WHERE k.device_id = $1 AND NOT k.last_resort AND NOT ({FRESH})"
+    ))
+    .bind(db_id(device_id))
+    .execute(&mut *tx)
+    .await?;
     for data in &req.key_packages {
         sqlx::query("INSERT INTO key_packages (device_id, data) VALUES ($1, $2)")
             .bind(db_id(device_id))
@@ -381,21 +428,23 @@ async fn local_claim(
         if exclude.is_some_and(|e| e.user == device.user && e.device_id == device.device_id) {
             continue;
         }
-        let one_time: Option<String> = sqlx::query_scalar(
+        let one_time: Option<String> = sqlx::query_scalar(&format!(
             "DELETE FROM key_packages WHERE id = (
-                 SELECT id FROM key_packages WHERE device_id = $1 AND NOT last_resort
-                 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-             RETURNING data",
-        )
+                 SELECT k.id FROM key_packages k
+                 WHERE k.device_id = $1 AND NOT k.last_resort AND {FRESH}
+                 ORDER BY k.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+             RETURNING data"
+        ))
         .bind(db_id(device.device_id))
         .fetch_optional(&state.db)
         .await?;
         let package = match one_time {
             Some(data) => Some(data),
             None => {
-                sqlx::query_scalar(
-                    "SELECT data FROM key_packages WHERE device_id = $1 AND last_resort",
-                )
+                sqlx::query_scalar(&format!(
+                    "SELECT k.data FROM key_packages k
+                     WHERE k.device_id = $1 AND k.last_resort AND {FRESH}"
+                ))
                 .bind(db_id(device.device_id))
                 .fetch_optional(&state.db)
                 .await?

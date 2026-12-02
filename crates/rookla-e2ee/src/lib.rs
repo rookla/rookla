@@ -120,6 +120,22 @@ pub mod inspect {
         }
     }
 
+    /// Number of members in a group info's ratchet tree (Rookla always
+    /// includes the tree), or `None` if it is not a group info with one.
+    pub fn group_info_members(data: &str) -> Option<usize> {
+        let message = MlsMessageIn::tls_deserialize_exact(unb64(data).ok()?).ok()?;
+        match message.extract() {
+            MlsMessageBodyIn::GroupInfo(info) => Some(
+                info.extensions()
+                    .ratchet_tree()?
+                    .ratchet_tree()
+                    .leaves()
+                    .count(),
+            ),
+            _ => None,
+        }
+    }
+
     /// Whether the data is a welcome message.
     pub fn is_welcome(data: &str) -> bool {
         unb64(data)

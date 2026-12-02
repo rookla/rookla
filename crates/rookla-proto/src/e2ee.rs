@@ -45,6 +45,10 @@ pub mod limits {
     /// Encrypted application messages may lag this many epochs behind the
     /// group's current epoch (clients keep that many past epochs).
     pub const PAST_EPOCHS: u64 = 3;
+    /// Key packages older than this are no longer handed out (one-time
+    /// ones are deleted). Clients rotate their last-resort package well
+    /// before, and OpenMLS packages expire after 84 days.
+    pub const KEY_PACKAGE_MAX_AGE_DAYS: i64 = 60;
     /// Backup entries per upload request.
     pub const BACKUP_ENTRIES_PER_UPLOAD: usize = 100;
     /// Encoded size of one backup entry.
@@ -114,8 +118,13 @@ pub struct Device {
     pub certificate: DeviceCertificate,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
-    /// Unclaimed key packages left (excluding the last-resort one).
+    /// Unclaimed key packages left (excluding the last-resort one and
+    /// expired ones).
     pub key_packages: i64,
+    /// When the current last-resort package was uploaded (`None` if there
+    /// is none, or it expired).
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_resort_at: Option<OffsetDateTime>,
 }
 
 /// A device of any user, as returned by key queries.
