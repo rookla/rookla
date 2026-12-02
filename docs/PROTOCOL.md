@@ -115,6 +115,7 @@ member's highest coloured role.
 | PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
 | POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
+| POST   | `/channels/{id}/typing` → 204; sends `TYPING_START {channel_id, user}` to everyone who sees the channel (at most one per user and channel every 4 s; clients send every 8 s while typing and show it for 10 s or until that user's next message) | SEND_MESSAGES |
 | PUT    | `/users/@me/notification-settings/{id}` `{level?, muted}` | member of the guild / can view the channel |
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
 | GET    | `/invites/{code}` | logged in |

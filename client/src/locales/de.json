@@ -82,7 +82,12 @@
     "mentionSuggestions": "Personen zum Erwähnen",
     "everyoneHint": "Alle Mitglieder benachrichtigen",
     "hereHint": "Mitglieder benachrichtigen, die online sind",
-    "roleHint": "Rolle"
+    "roleHint": "Rolle",
+    "typing": {
+      "one": "{{name}} schreibt…",
+      "two": "{{a}} und {{b}} schreiben…",
+      "many": "Mehrere Personen schreiben…"
+    }
   },
   "members": {
     "title": "Mitglieder — {{count}}",

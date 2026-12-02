@@ -2340,3 +2340,8 @@ kbd {
   text-align: left;
   border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
 }
+
+.typing {
+  min-height: 1.2em;
+  margin: 0;
+}

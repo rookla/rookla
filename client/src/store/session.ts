@@ -13,6 +13,7 @@ import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
+import { useTyping } from "./typing";
 import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage } from "./notifications";
 
 interface SessionState {
@@ -82,8 +83,13 @@ export const useSession = create<SessionState>((set, get) => {
       applyLocalMentions(server);
       decryptUnread();
     }
+    if (event.t === "TYPING_START") {
+      useTyping.getState().started(server, event.d.channel_id, event.d.user);
+      return;
+    }
     if (event.t === "MESSAGE_CREATE") {
       notifyMessage(server, event.d);
+      useTyping.getState().stopped(server, event.d.channel_id, event.d.author.id);
       onEncryptedMessage(server, event.d);
     }
 

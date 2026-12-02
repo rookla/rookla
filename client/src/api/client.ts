@@ -285,6 +285,7 @@ export class ApiClient {
   }
 
   remoteDms = () => this.request<RemoteDm[]>("GET", "/users/@me/remote-dms");
+  typing = (channelId: string) => this.request<void>("POST", `/channels/${channelId}/typing`);
   /** Other servers this account has sessions on (home server only). */
   federatedServers = () => this.request<string[]>("GET", "/users/@me/federated-servers");
   forgetFederatedServer = (server: string) =>

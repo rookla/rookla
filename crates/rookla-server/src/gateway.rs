@@ -318,6 +318,7 @@ impl Session {
             }
             ServerEvent::MessageDelete { channel_id, .. }
             | ServerEvent::AttachmentDelete { channel_id, .. }
+            | ServerEvent::TypingStart { channel_id, .. }
                 if guild_topic =>
             {
                 if self.can_view(*channel_id) {

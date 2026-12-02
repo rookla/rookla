@@ -306,6 +306,7 @@ export type ServerEvent =
   | { t: "MESSAGE_DELETE"; d: { id: Id; channel_id: Id } }
   | { t: "MESSAGE_ACK"; d: { channel_id: Id; message_id: Id } }
   | { t: "ATTACHMENT_DELETE"; d: { id: Id; channel_id: Id; message_id: Id } }
+  | { t: "TYPING_START"; d: { channel_id: Id; user: User } }
   | { t: "NOTIFICATION_SETTING_UPDATE"; d: NotificationSetting }
   | { t: "REMOTE_DM_CREATE"; d: RemoteDm }
   | { t: "MLS_WELCOME"; d: PendingWelcome }

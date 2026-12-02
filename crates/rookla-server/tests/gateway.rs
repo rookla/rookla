@@ -116,6 +116,19 @@ async fn delivers_guild_and_dm_events(db: PgPool) {
     assert_eq!(ev["d"]["content"], "hello bob");
     assert_eq!(ev["d"]["nonce"], "n1");
 
+    // Typing is forwarded once per few seconds.
+    let typing = format!("/channels/{general}/typing");
+    for _ in 0..2 {
+        let (s, _) = srv
+            .call(Method::POST, &typing, Some(&alice.token), None)
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "TYPING_START");
+    assert_eq!(ev["d"]["channel_id"], general.to_string());
+    assert_eq!(ev["d"]["user"]["handle"], alice.handle);
+
     // Heartbeat is acknowledged.
     bob_ws
         .send(Ws::text(r#"{"op":"heartbeat"}"#))

@@ -149,6 +149,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(messages::history).post(messages::send),
         )
         .route("/channels/{channel_id}/ack", post(read_states::ack))
+        .route("/channels/{channel_id}/typing", post(messages::typing))
         .route(
             "/channels/{channel_id}/attachments",
             post(attachments::upload),

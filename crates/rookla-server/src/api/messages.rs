@@ -200,6 +200,36 @@ pub async fn history(
     Ok(Json(with_attachments(&state, messages).await?))
 }
 
+/// `POST /channels/{id}/typing`: tells the others in the channel that I'm
+/// typing. Clients send it at most every few seconds; extra calls are
+/// accepted but not forwarded.
+pub async fn typing(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    let (row, access) = channel_access(&state, channel_id, me).await?;
+    reject_voice(&row)?;
+    access.require(Permissions::SEND_MESSAGES)?;
+    if row.kind == super::KIND_DM && super::privacy::dm_blocked(&state, channel_id).await? {
+        return Err(super::privacy::dm_blocked_error());
+    }
+    let rule = crate::ratelimit::Rule::new(1, 4);
+    if state
+        .rate_limit(&format!("typing:{me}:{channel_id}"), rule)
+        .is_err()
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let user = super::load_user(&state, me).await?;
+    publish(
+        &state,
+        &access,
+        ServerEvent::TypingStart { channel_id, user },
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn send(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,

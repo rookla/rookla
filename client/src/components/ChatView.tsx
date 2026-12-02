@@ -40,6 +40,7 @@ import type { FileRef } from "../e2ee/payload";
 import { inspectImage } from "../media";
 import { cleanFileBytes } from "../metadata";
 import { memberColor } from "../roles";
+import { resetTyping, sendTyping, useTypists } from "../store/typing";
 import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
 import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
@@ -74,6 +75,26 @@ function useChannel(): { channel: ChannelEntry | null; perms: string | null } {
         perms: channel?.my_permissions ?? g?.my_permissions ?? null,
       };
     }),
+  );
+}
+
+/** "Alice is typing…" below the message list. */
+function TypingIndicator({ channelKey, myId }: { channelKey: string; myId: string | undefined }) {
+  const { t } = useTranslation();
+  const typists = useTypists(channelKey, myId);
+  const names = typists.map((u) => u.display_name);
+  const text =
+    names.length === 0
+      ? ""
+      : names.length === 1
+        ? t("chat.typing.one", { name: names[0] })
+        : names.length === 2
+          ? t("chat.typing.two", { a: names[0], b: names[1] })
+          : t("chat.typing.many");
+  return (
+    <p className="typing muted small" aria-live="polite">
+      {text}
+    </p>
   );
 }
 
@@ -494,6 +515,7 @@ export function ChatView() {
           )
         : await api.sendMessage(channel.id, content, crypto.randomUUID(), ids);
       useChat.getState().upsertMessage(sent, channel.server);
+      resetTyping(api, channel.id);
       setDraft("");
       setPending([]);
       if (files.length) {
@@ -683,6 +705,7 @@ export function ChatView() {
             </button>
           </p>
         )}
+        <TypingIndicator channelKey={channel.key} myId={myId} />
         {sendError && <p className="error small">{sendError}</p>}
         {pending.length > 0 && (
           <div className="composer-files">
@@ -698,7 +721,10 @@ export function ChatView() {
             rows={1}
             maxLength={4000}
             placeholder={isDm ? t("chat.placeholderDm", { name: title }) : t("chat.placeholder", { name: title })}
-            onValueChange={setDraft}
+            onValueChange={(value) => {
+              setDraft(value);
+              if (value.trim()) sendTyping(api, channel.id);
+            }}
             targets={targets}
             context={context}
             disabled={sending}

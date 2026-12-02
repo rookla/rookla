@@ -87,6 +87,13 @@ pub enum ServerEvent {
         channel_id: Snowflake,
     },
 
+    /// Someone started typing (`POST /channels/{id}/typing`); clients show
+    /// it for about 10 seconds or until that user's next message.
+    TypingStart {
+        channel_id: Snowflake,
+        user: crate::api::User,
+    },
+
     /// The uploader deleted an attachment; clients show it as gone.
     AttachmentDelete {
         id: Snowflake,
