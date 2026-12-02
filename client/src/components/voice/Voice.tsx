@@ -9,6 +9,7 @@ import { useApiFor } from "../../store/session";
 import { listDevices, loadDevices, useVoice, type VoiceDevices, type VoiceParticipant } from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
+import { useMenu } from "../Menu";
 import { Icon } from "./icons";
 
 /** Voice states of one channel, in join order. */
@@ -241,14 +242,14 @@ function Tile({
 }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
-  const [menu, setMenu] = useState(false);
+  const menu = useMenu();
   const canMute = hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
   const canMove = hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.MOVE_MEMBERS);
   const track = screen ? participant.screen : participant.camera;
   const name = state?.user.display_name ?? participant.name;
 
   async function act(fn: () => Promise<void>) {
-    setMenu(false);
+    menu.close(false);
     try {
       await fn();
     } catch (err) {
@@ -273,14 +274,13 @@ function Tile({
           <button
             type="button"
             className="icon-button voice-tile-menu"
-            onClick={() => setMenu(!menu)}
+            {...menu.triggerProps}
             aria-label={t("voice.moderate", { name })}
-            aria-expanded={menu}
           >
             ⋯
           </button>
-          {menu && (
-            <div className="menu voice-menu" role="menu">
+          {menu.open && (
+            <div className="menu voice-menu" {...menu.menuProps}>
               {canMute && (
                 <button
                   type="button"

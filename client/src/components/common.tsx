@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
@@ -23,6 +24,21 @@ export function errorText(t: TFunction, err: unknown): string {
 /** Open modals, innermost last; only the innermost one reacts to Escape. */
 const modalStack: object[] = [];
 
+/** Elements that can take focus inside a container, in tab order. */
+function focusables(root: HTMLElement): HTMLElement[] {
+  return [
+    ...root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), video[controls], audio[controls]',
+    ),
+  ].filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+/** While a modal is open, the app behind it can't be reached. */
+function setBackgroundInert(inert: boolean) {
+  const root = document.getElementById("root");
+  if (root) root.inert = inert;
+}
+
 export function Modal({
   title,
   onClose,
@@ -36,6 +52,7 @@ export function Modal({
 }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
   // Callers pass inline closures; keep the latest without re-running effects.
   const onCloseRef = useRef(onClose);
@@ -46,13 +63,35 @@ export function Modal({
   useEffect(() => {
     const token = {};
     modalStack.push(token);
+    setBackgroundInert(true);
+    // Focus goes back where it was when the modal closes.
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && modalStack[modalStack.length - 1] === token) onCloseRef.current();
+      if (modalStack[modalStack.length - 1] !== token) return;
+      if (e.key === "Escape") {
+        onCloseRef.current();
+      } else if (e.key === "Tab" && ref.current) {
+        // Keep Tab inside the modal.
+        const list = focusables(ref.current);
+        if (!list.length) return;
+        const first = list[0];
+        const last = list[list.length - 1];
+        const inside = ref.current.contains(document.activeElement);
+        if (e.shiftKey && (document.activeElement === first || !inside)) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       modalStack.splice(modalStack.indexOf(token), 1);
+      if (!modalStack.length) setBackgroundInert(false);
+      if (previous?.isConnected) previous.focus();
     };
   }, []);
 
@@ -62,22 +101,54 @@ export function Modal({
     const target =
       root?.querySelector<HTMLElement>("input, textarea") ??
       root?.querySelector<HTMLElement>(".stack button");
-    target?.focus();
+    (target ?? root)?.focus();
   }, []);
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div
+        className={wide ? "modal wide" : "modal"}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        ref={ref}
+      >
         <header>
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button type="button" className="icon-button" onClick={onClose} aria-label={t("common.close")}>
             ×
           </button>
         </header>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
+}
+
+/**
+ * Arrow keys, Home and End move between the tabs of a `role="tablist"`
+ * and select the focused one.
+ */
+export function onTabListKey(e: ReactKeyboardEvent<HTMLElement>) {
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])')];
+  const at = tabs.indexOf(document.activeElement as HTMLElement);
+  const next =
+    e.key === "ArrowRight" || e.key === "ArrowDown"
+      ? at + 1
+      : e.key === "ArrowLeft" || e.key === "ArrowUp"
+        ? at - 1
+        : e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? tabs.length - 1
+            : null;
+  if (next === null || at === -1) return;
+  e.preventDefault();
+  const tab = tabs[(next + tabs.length) % tabs.length];
+  tab?.focus();
+  tab?.click();
 }
 
 /** First letters of up to two words, for guild and user avatars. */

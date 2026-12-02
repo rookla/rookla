@@ -17,6 +17,7 @@ import { useAccount } from "../store/hooks";
 import { VoiceChannelList, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
 import { MyAvatar, PresenceAvatar, StatusPicker } from "./Presence";
+import { useMenu } from "./Menu";
 
 /** Unread flag and mention count of one channel. */
 /** Unread flag (unless muted), mention count and muted flag of a channel. */
@@ -53,6 +54,7 @@ function TextChannelButton({
     <button
       type="button"
       className={`${active ? "active" : ""} ${unread ? "unread" : ""}`}
+      aria-current={active ? "page" : undefined}
       aria-label={unread ? `${name} (${t("unread.unread")})` : undefined}
       onClick={onSelect}
     >
@@ -86,6 +88,7 @@ function DmButton({
     <button
       type="button"
       className={`${active ? "active" : ""} ${unread ? "unread" : ""}`}
+      aria-current={active ? "page" : undefined}
       aria-label={unread ? `${title} (${t("unread.unread")})` : undefined}
       onClick={onSelect}
     >
@@ -113,7 +116,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const select = useChat((s) => s.select);
   const [modal, setModal] = useState<"channel" | "voice" | "invite" | "settings" | "notifications" | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const menu = useMenu();
   const isOwner = myId === guild.owner_id;
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_CHANNELS);
   const canInvite = hasPermission(guild.my_permissions, Permission.CREATE_INVITE);
@@ -141,7 +144,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
     );
 
   async function leaveOrDelete() {
-    setMenuOpen(false);
+    menu.close(false);
     const label = isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild");
     const ok = await confirmDialog({
       title: label,
@@ -162,31 +165,31 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   return (
     <>
       <header className="sidebar-header">
-        <button type="button" className="guild-name" onClick={() => setMenuOpen(!menuOpen)} aria-expanded={menuOpen}>
+        <button type="button" className="guild-name" {...menu.triggerProps}>
           <span className="guild-title">
             <span>{guild.name}</span>
             {guild.server !== homeServer && <span className="muted small">{guild.server}</span>}
           </span>
           <span aria-hidden="true">▾</span>
         </button>
-        {menuOpen && (
-          <div className="menu" role="menu">
+        {menu.open && (
+          <div className="menu" {...menu.menuProps}>
             {canInvite && (
-              <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("invite"))}>
+              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("invite"))}>
                 {t("sidebar.invite")}
               </button>
             )}
             {canManage && (
-              <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("channel"))}>
+              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("channel"))}>
                 {t("sidebar.createChannel")}
               </button>
             )}
             {canSettings && (
-              <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("settings"))}>
+              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("settings"))}>
                 {t("sidebar.settings")}
               </button>
             )}
-            <button type="button" role="menuitem" onClick={() => (setMenuOpen(false), setModal("notifications"))}>
+            <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("notifications"))}>
               {t("notifications.settings")}
             </button>
             <button type="button" role="menuitem" className="danger" onClick={() => void leaveOrDelete()}>

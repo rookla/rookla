@@ -14,7 +14,7 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
-import { Avatar, Modal } from "../common";
+import { Avatar, Modal, onTabListKey } from "../common";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
@@ -303,13 +303,14 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
   const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "encryption", "files", "reports"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
-      <div className="tabs" role="tablist">
+      <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
         {tabs.map((id) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={tab === id}
+            tabIndex={tab === id ? 0 : -1}
             className={tab === id ? "active" : ""}
             onClick={() => setTab(id)}
           >

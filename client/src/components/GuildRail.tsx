@@ -49,6 +49,7 @@ function GuildButton({ guildKey, active, onSelect }: { guildKey: Key; active: bo
       className={`rail-item ${active ? "active" : ""} ${unread ? "unread" : ""}`}
       title={name}
       aria-label={label}
+      aria-current={active ? "page" : undefined}
       onClick={onSelect}
     >
       {initials(g.name)}
@@ -73,12 +74,13 @@ export function GuildRail() {
   const [modal, setModal] = useState<"create" | "join" | null>(null);
 
   return (
-    <nav className="guild-rail" aria-label={t("rail.directMessages")}>
+    <nav className="guild-rail" aria-label={t("rail.label")}>
       <button
         type="button"
         className={`rail-item ${selected === "@me" ? "active" : ""}`}
         title={t("rail.directMessages")}
         aria-label={t("rail.directMessages")}
+        aria-current={selected === "@me" ? "page" : undefined}
         onClick={() => select("@me")}
       >
         ✉

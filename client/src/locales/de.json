@@ -47,7 +47,8 @@
     "directMessages": "Direktnachrichten",
     "createGuild": "Community erstellen",
     "joinGuild": "Community beitreten",
-    "remoteGuild": "{{name}} (auf {{server}})"
+    "remoteGuild": "{{name}} (auf {{server}})",
+    "label": "Communities und Direktnachrichten"
   },
   "sidebar": {
     "textChannels": "Textkanäle",
@@ -770,5 +771,10 @@
       "dnd": "Bitte nicht stören (keine Benachrichtigungen)",
       "invisible": "Unsichtbar (offline erscheinen)"
     }
+  },
+  "a11y": {
+    "skipToComposer": "Zur Nachrichteneingabe springen",
+    "messages": "Nachrichten in {{name}}",
+    "newMessage": "Neue Nachricht von {{name}}: {{text}}"
   }
 }

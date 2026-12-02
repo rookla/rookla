@@ -5,7 +5,7 @@ import { hasPermission, Permission, type Role } from "../../api/types";
 import { useChat, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useApiFor } from "../../store/session";
-import { Avatar, errorText, Modal } from "../common";
+import { Avatar, errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
 import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
 import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
@@ -347,13 +347,14 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
   if (hasPermission(perms, Permission.MANAGE_GUILD)) tabs.push("audit");
   return (
     <Modal title={t("settings.guild.title", { name: guild.name })} onClose={onClose} wide>
-      <div className="tabs" role="tablist">
+      <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
         {tabs.map((id) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={tab === id}
+            tabIndex={tab === id ? 0 : -1}
             className={tab === id ? "active" : ""}
             onClick={() => setTab(id)}
           >

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ban, kick } from "../../api/moderation";
 import type { GuildDetail, User } from "../../api/types";
 import { useApi } from "../../store/session";
-import { Modal } from "../common";
+import { Modal, onTabListKey } from "../common";
 import { useAction } from "../useAction";
 
 /** Purge options for "delete recent messages" when banning, in seconds. */
@@ -43,12 +43,13 @@ export function ModerateMemberModal({
     <Modal title={t("moderation.title", { name: user.display_name })} onClose={onClose}>
       <form className="stack" onSubmit={onSubmit}>
         <p className="muted small">{user.handle}</p>
-        <div className="tabs" role="tablist">
+        <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
           {canKick && (
             <button
               type="button"
               role="tab"
               aria-selected={mode === "kick"}
+              tabIndex={mode === "kick" ? 0 : -1}
               className={mode === "kick" ? "active" : ""}
               onClick={() => setMode("kick")}
             >
@@ -60,6 +61,7 @@ export function ModerateMemberModal({
               type="button"
               role="tab"
               aria-selected={mode === "ban"}
+              tabIndex={mode === "ban" ? 0 : -1}
               className={mode === "ban" ? "active" : ""}
               onClick={() => setMode("ban")}
             >

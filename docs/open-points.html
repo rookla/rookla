@@ -195,8 +195,10 @@ const ITEMS = [
   { area: "Client features", status: "done", priority: "low", title: "Role colours", note: "Done: roles have a colour (0xRRGGBB); member list and message authors use the highest coloured role." },
   { area: "Client features", status: "done", priority: "low", title: "Plural forms in translations",
     note: "Done: invite preview uses i18next plural keys (EN+DE); a test checks _one/_other pairs." },
-  { area: "Client features", status: "open", priority: "normal", title: "Accessibility pass",
-    note: "Focus trap in modals, keyboard navigation in menus, screen reader labels review." },
+  { area: "Client features", status: "done", priority: "normal", title: "Accessibility pass",
+    note: "Done: modals trap Tab, make the app behind them inert, are labelled by their title and return focus on close; menus open with ArrowDown and move with arrows/Home/End, Escape returns to the button; tab lists use arrow keys with roving tabindex; aria-current on the selected guild/channel; skip link to the composer; new messages from others are announced in a live region; all icon buttons are labelled." },
+  { area: "Client features", status: "open", priority: "low", title: "Accessibility follow-ups",
+    note: "Test with real screen readers (NVDA, VoiceOver), audit colour contrast in both themes, honour prefers-reduced-motion, keyboard access to message actions (edit/delete/report appear on hover only, though they are focusable)." },
 
   // ---------------------------------------------------------------- Desktop & distribution
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",

@@ -33,6 +33,19 @@ function Shell() {
   }
   return (
     <div className="shell">
+      <a
+        className="skip-link"
+        href="#composer"
+        onClick={(e) => {
+          const field = document.querySelector<HTMLElement>("#composer textarea");
+          if (field) {
+            e.preventDefault();
+            field.focus();
+          }
+        }}
+      >
+        {t("a11y.skipToComposer")}
+      </a>
       <GuildRail />
       <Sidebar />
       {guild && voiceChannel ? (

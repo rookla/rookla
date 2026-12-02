@@ -47,7 +47,8 @@
     "directMessages": "Direct messages",
     "createGuild": "Create a guild",
     "joinGuild": "Join a guild",
-    "remoteGuild": "{{name}} (on {{server}})"
+    "remoteGuild": "{{name}} (on {{server}})",
+    "label": "Guilds and direct messages"
   },
   "sidebar": {
     "textChannels": "Text channels",
@@ -770,5 +771,10 @@
       "dnd": "Do not disturb (no notifications)",
       "invisible": "Invisible (appear offline)"
     }
+  },
+  "a11y": {
+    "skipToComposer": "Skip to message input",
+    "messages": "Messages in {{name}}",
+    "newMessage": "New message from {{name}}: {{text}}"
   }
 }

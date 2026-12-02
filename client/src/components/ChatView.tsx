@@ -100,6 +100,29 @@ function TypingIndicator({ channelKey, myId }: { channelKey: string; myId: strin
   );
 }
 
+/** Reads new messages from others to screen readers. */
+function NewMessageAnnouncer({ items, myId }: { items: DisplayMessage[]; myId: string | undefined }) {
+  const { t } = useTranslation();
+  const last = items[items.length - 1];
+  // The newest message seen so far, updated during render (no effect needed).
+  const [seen, setSeen] = useState<string | null>(last?.message.id ?? null);
+  const [text, setText] = useState("");
+  // Encrypted messages count once decrypted.
+  if (last && last.message.id !== seen && (last.body !== null || last.problem !== "pending")) {
+    setSeen(last.message.id);
+    // Not on open, not for my own messages, not for older pages.
+    const newer = seen !== null && BigInt(last.message.id) > BigInt(seen);
+    if (newer && last.message.author.id !== myId && last.body !== null) {
+      setText(t("a11y.newMessage", { name: last.message.author.display_name, text: last.body.slice(0, 300) }));
+    }
+  }
+  return (
+    <div className="visually-hidden" aria-live="polite">
+      {text}
+    </div>
+  );
+}
+
 function MessageItem({
   display,
   channel,
@@ -706,7 +729,14 @@ export function ChatView() {
       {panel === "notifications" && (
         <NotificationSettingsModal targetKey={channel.key} onClose={() => setPanel(null)} />
       )}
-      <div className="messages" ref={listRef} onScroll={onScroll}>
+      <div
+        className="messages"
+        ref={listRef}
+        onScroll={onScroll}
+        role="region"
+        aria-label={t("a11y.messages", { name: title })}
+        tabIndex={0}
+      >
         {history && !history.hasMore && (
           <p className="channel-start">
             {isDm ? t("chat.welcomeDm", { name: title }) : t("chat.welcome", { name: title })}
@@ -748,7 +778,7 @@ export function ChatView() {
           })}
         </ul>
       </div>
-      <footer className="composer">
+      <footer className="composer" id="composer">
         {changed.length > 0 && (
           <p className="verify-warning small">
             <span aria-hidden="true">⚠ </span>
@@ -759,6 +789,7 @@ export function ChatView() {
           </p>
         )}
         <TypingIndicator channelKey={channel.key} myId={myId} />
+        <NewMessageAnnouncer items={items} myId={myId} />
         {sendError && <p className="error small">{sendError}</p>}
         {pending.length > 0 && (
           <div className="composer-files">

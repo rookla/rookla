@@ -19,7 +19,7 @@ import {
 } from "../../api/moderation";
 import { formatSize } from "../../store/files";
 import { useApi } from "../../store/session";
-import { Avatar, Modal } from "../common";
+import { Avatar, Modal, onTabListKey } from "../common";
 import { ReportList } from "../moderation/ReportList";
 import { useAction } from "../useAction";
 
@@ -375,13 +375,14 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("reports");
   return (
     <Modal title={t("admin.title")} onClose={onClose} wide>
-      <div className="tabs" role="tablist">
+      <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
         {(["reports", "users", "audit", "transparency"] as const).map((id) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={tab === id}
+            tabIndex={tab === id ? 0 : -1}
             className={tab === id ? "active" : ""}
             onClick={() => setTab(id)}
           >
