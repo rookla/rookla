@@ -8,7 +8,7 @@ pub mod avatars;
 mod channels;
 pub mod data;
 pub mod e2ee;
-mod guilds;
+pub mod guilds;
 mod invites;
 mod messages;
 pub mod moderation;

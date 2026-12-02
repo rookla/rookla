@@ -207,7 +207,39 @@ pub async fn delete_account(
         ));
     }
 
-    crate::voice::disconnect_everywhere(&state, me).await;
+    let avatar = erase(&state, me, req.delete_messages).await?;
+    if let Some(hash) = avatar {
+        let _ = state
+            .storage
+            .delete(&super::avatars::key(db_id(me), &hash))
+            .await;
+    }
+    super::users::profile_changed(&state, me).await?;
+    let notify = state.clone();
+    let delete_messages = req.delete_messages;
+    tokio::spawn(async move {
+        if let Err(e) =
+            crate::federation::forward_account_deleted(&notify, me, delete_messages).await
+        {
+            tracing::warn!(code = e.code, "announcing the account deletion failed");
+        }
+    });
+    tracing::info!(user_id = %me, "account deleted by its owner");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Removes an account's memberships, sessions, devices and personal data
+/// and leaves an anonymous tombstone (`deleted_at`, suspended). Messages in
+/// channels stay unless `delete_messages`. Works for local accounts and for
+/// copies of remote ones (after their home server announced the deletion).
+/// Returns the old avatar hash. The caller handles owned guilds first.
+pub async fn erase(
+    state: &Arc<AppState>,
+    me: rookla_proto::Snowflake,
+    delete_messages: bool,
+) -> ApiResult<Option<String>> {
+    let id = db_id(me);
+    crate::voice::disconnect_everywhere(state, me).await;
     let mut tx = state.db.begin().await?;
     let guilds: Vec<i64> =
         sqlx::query_scalar("DELETE FROM members WHERE user_id = $1 RETURNING guild_id")
@@ -215,7 +247,7 @@ pub async fn delete_account(
             .fetch_all(&mut *tx)
             .await?;
     // Messages in channels: kept (shown as by a deleted user) unless asked.
-    let deleted: Vec<(i64, i64)> = if req.delete_messages {
+    let deleted: Vec<(i64, i64)> = if delete_messages {
         sqlx::query_as(&format!(
             "DELETE FROM messages WHERE author_id = $1 AND mls_kind IS DISTINCT FROM {}
              RETURNING id, channel_id",
@@ -270,9 +302,6 @@ pub async fn delete_account(
 
     // Rejects every token and closes gateway connections.
     state.guard.set_suspended(me, true);
-    if let Some(hash) = avatar {
-        let _ = state.storage.delete(&super::avatars::key(id, &hash)).await;
-    }
     for guild in guilds {
         state.bus.publish(
             Topic::Guild(sf(guild)),
@@ -283,15 +312,13 @@ pub async fn delete_account(
         );
     }
     for (message, channel) in deleted {
-        publish_message_delete(&state, sf(message), sf(channel)).await;
+        publish_message_delete(state, sf(message), sf(channel)).await;
     }
-    super::users::profile_changed(&state, me).await?;
     let cleanup = state.clone();
     tokio::spawn(async move {
         let _ = super::attachments::cleanup_once(&cleanup).await;
     });
-    tracing::info!(user_id = %me, "account deleted by its owner");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(avatar)
 }
 
 async fn publish_message_delete(

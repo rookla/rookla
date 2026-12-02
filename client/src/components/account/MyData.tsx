@@ -22,6 +22,7 @@ export function MyData() {
   const { t } = useTranslation();
   const api = useSession((s) => s.api);
   const signOut = useSession((s) => s.signOut);
+  const connectRemote = useSession((s) => s.connectRemote);
   const exporting = useAction();
   const deleting = useAction();
   const [password, setPassword] = useState("");
@@ -29,11 +30,27 @@ export function MyData() {
 
   if (!api) return null;
 
+  // One file with the export of the home server and of every other server
+  // that knows the account (guilds and conversations hosted there).
   const onExport = () =>
     void exporting.run(async () => {
-      const data = await exportData(api);
+      const servers = await api.federatedServers().catch(() => [] as string[]);
+      const exports: unknown[] = [await exportData(api)];
+      const unreachable: { server: string; error: string }[] = [];
+      for (const server of servers) {
+        try {
+          exports.push(await exportData(await connectRemote(server)));
+        } catch (err) {
+          unreachable.push({ server, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
       const date = new Date().toISOString().slice(0, 10);
-      download(`rookla-export-${api.serverName.replace(/[^a-z0-9.-]/gi, "_")}-${date}.json`, data);
+      download(`rookla-export-${api.serverName.replace(/[^a-z0-9.-]/gi, "_")}-${date}.json`, {
+        format: "rookla-export-bundle/1",
+        exported_at: new Date().toISOString(),
+        servers: exports,
+        unreachable,
+      });
     });
 
   const onDelete = async (e: FormEvent) => {

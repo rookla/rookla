@@ -117,6 +117,16 @@ pub struct ProfileUpdate {
     pub avatar: Option<String>,
 }
 
+/// `POST /s2s/account-deleted`: a user of the origin server deleted their
+/// account. Servers that know the user remove their memberships, sessions
+/// and personal data there, and their messages if `delete_messages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountDeleted {
+    pub user: UserId,
+    #[serde(default)]
+    pub delete_messages: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Empty {}
 

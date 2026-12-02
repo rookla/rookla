@@ -821,10 +821,10 @@
   },
   "data": {
     "exportTitle": "Download your data",
-    "exportHint": "A JSON file with everything this server stores about you: profile, guilds, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the server can't read them; download files from 'My files'.",
+    "exportHint": "A JSON file with everything your home server and every other server you use store about you: profile, guilds, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the servers can't read them; download files from 'My files'.",
     "exportButton": "Download my data",
     "deleteTitle": "Delete account",
-    "deleteHint": "Your profile, files, devices and sessions are removed and you leave every guild. Your username stays reserved so nobody can pose as you. Guilds you own must be handed over or deleted first. This cannot be undone.",
+    "deleteHint": "Your profile, files, devices and sessions are removed and you leave every guild, also on other servers you use (they are told right away, or as soon as they are reachable). Your username stays reserved so nobody can pose as you. Guilds you own on this server must be handed over or deleted first; guilds you own on other servers go to the member with the highest role. This cannot be undone.",
     "deleteMessages": "Also delete every message I wrote (otherwise they stay, shown as written by a deleted user)",
     "deleteButton": "Delete my account",
     "deleteConfirm": "Delete your account for good? Your messages stay, shown as written by a deleted user.",

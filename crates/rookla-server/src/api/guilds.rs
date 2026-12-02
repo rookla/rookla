@@ -145,6 +145,17 @@ async fn transfer(
         }
         Some(true) => {}
     }
+    let guild = set_owner(state, guild_id, me, new_owner).await?;
+    Ok(Json(guild))
+}
+
+/// Makes `new_owner` (a member) the owner of the guild and tells everyone.
+pub async fn set_owner(
+    state: &Arc<AppState>,
+    guild_id: Snowflake,
+    me: Snowflake,
+    new_owner: Snowflake,
+) -> ApiResult<Guild> {
     let row: GuildRow = sqlx::query_as(
         "UPDATE guilds SET owner_id = $2 WHERE id = $1 RETURNING id, name, owner_id, created_at",
     )
@@ -175,7 +186,7 @@ async fn transfer(
         &[("owner", &owner)],
     )
     .await;
-    Ok(Json(guild))
+    Ok(guild)
 }
 
 pub async fn delete(

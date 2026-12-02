@@ -834,3 +834,176 @@ async fn home_server_lists_federated_servers(db: PgPool) {
     federation_token(&a, &alice, &b).await;
     assert_eq!(list().await.1, json!([b.server_name]));
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn account_deletion_reaches_other_servers(db: PgPool) {
+    let db_b = second_database(&db, "b").await;
+    let pool_b = db_b.clone();
+    let a = spawn(db).await;
+    let b = spawn(db_b).await;
+    let alice = a.register("alice").await;
+    let bob = b.register("bob").await;
+    let carol = b.register("carol").await;
+    let dave = b.register("dave").await;
+    let alice_at_b = remote_session(&a, &alice, &b).await;
+
+    // Three guilds on B: Bob's (Alice chats there), one Alice gets with
+    // Carol and Dave in it (Dave has a role), one Alice gets alone.
+    let mut guilds = Vec::new();
+    for name in ["Bob's", "Shared", "Lonely"] {
+        let g: GuildDetail = b
+            .ok(
+                Method::POST,
+                "/guilds",
+                &bob.token,
+                Some(json!({ "name": name })),
+                StatusCode::CREATED,
+            )
+            .await;
+        let invite: Invite = b
+            .ok(
+                Method::POST,
+                &format!("/guilds/{}/invites", g.guild.id),
+                &bob.token,
+                Some(json!({})),
+                StatusCode::CREATED,
+            )
+            .await;
+        let mut joiners = vec![&alice_at_b];
+        if name == "Shared" {
+            joiners.extend([&carol, &dave]);
+        }
+        for s in joiners {
+            let _: GuildDetail = b
+                .ok(
+                    Method::POST,
+                    &format!("/invites/{}", invite.code),
+                    &s.token,
+                    None,
+                    StatusCode::OK,
+                )
+                .await;
+        }
+        guilds.push(g);
+    }
+    let (bobs, shared, lonely) = (&guilds[0], &guilds[1], &guilds[2]);
+    let role: Value = b
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/roles", shared.guild.id),
+            &bob.token,
+            Some(json!({ "name": "helper" })),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (s, _) = b
+        .call(
+            Method::PUT,
+            &format!(
+                "/guilds/{}/members/{}/roles/{}",
+                shared.guild.id,
+                dave.id,
+                role["id"].as_str().unwrap()
+            ),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    for g in [shared, lonely] {
+        let _: Value = b
+            .ok(
+                Method::PATCH,
+                &format!("/guilds/{}", g.guild.id),
+                &bob.token,
+                Some(json!({ "owner_id": alice_at_b.id })),
+                StatusCode::OK,
+            )
+            .await;
+    }
+    let (s, _) = b
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/@me", lonely.guild.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let general = bobs.channels[0].id;
+    let sent: Message = b
+        .ok(
+            Method::POST,
+            &format!("/channels/{general}/messages"),
+            &alice_at_b.token,
+            Some(json!({ "content": "bye soon" })),
+            StatusCode::CREATED,
+        )
+        .await;
+
+    // Alice deletes her account at home, messages included.
+    let (s, body) = a
+        .call(
+            Method::DELETE,
+            "/users/@me",
+            Some(&alice.token),
+            Some(json!({ "password": "hunter2hunter2", "delete_messages": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+
+    // B erases its copy of her.
+    let mut deleted = false;
+    for _ in 0..50 {
+        let at: Option<Option<time::OffsetDateTime>> = sqlx::query_scalar(
+            "SELECT deleted_at FROM users WHERE username = 'alice' AND home_server = $1",
+        )
+        .bind(&a.server_name)
+        .fetch_optional(&pool_b)
+        .await
+        .unwrap();
+        if at.flatten().is_some() {
+            deleted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(deleted, "B never heard about the deletion");
+    let (s, _) = b
+        .call(Method::GET, "/users/@me", Some(&alice_at_b.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE user_id = $1")
+        .bind(alice_at_b.id.parse::<i64>().unwrap())
+        .fetch_one(&pool_b)
+        .await
+        .unwrap();
+    assert_eq!(members, 0);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE id = $1")
+        .bind(sent.id.0 as i64)
+        .fetch_one(&pool_b)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+    // Dave (highest role) owns the shared guild; the lonely one is gone.
+    let owner: i64 = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1")
+        .bind(shared.guild.id.0 as i64)
+        .fetch_one(&pool_b)
+        .await
+        .unwrap();
+    assert_eq!(owner.to_string(), dave.id);
+    let lonely_left: i64 = sqlx::query_scalar("SELECT count(*) FROM guilds WHERE id = $1")
+        .bind(lonely.guild.id.0 as i64)
+        .fetch_one(&pool_b)
+        .await
+        .unwrap();
+    assert_eq!(lonely_left, 0);
+    let name: String = sqlx::query_scalar(
+        "SELECT display_name FROM users WHERE username = 'alice' AND home_server = $1",
+    )
+    .bind(&a.server_name)
+    .fetch_one(&pool_b)
+    .await
+    .unwrap();
+    assert_eq!(name, rookla_server::api::data::DELETED_NAME);
+}

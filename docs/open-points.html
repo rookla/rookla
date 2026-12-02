@@ -317,8 +317,8 @@ const ITEMS = [
     note: "Voice channels, CONNECT/SPEAK/VIDEO/MUTE_MEMBERS/MOVE_MEMBERS, join tokens, signed webhooks, voice states on the gateway, enforcement on permission changes, server mute, disconnect, reconciliation, camera + screen share, device settings, lazy-loaded LiveKit client, dev LiveKit in docker compose." },
   { area: "Moderation (M3)", status: "done", priority: "normal", title: "Account export and self-service deletion",
     note: "Done: GET /users/@me/export (JSON download in Account → Your data), DELETE /users/@me with password (optionally deleting all messages; owners must transfer or delete guilds first, PATCH /guilds/{id} {owner_id}). Accounts become anonymous tombstones so the username is never reused." },
-  { area: "Moderation (M3)", status: "open", priority: "normal", title: "Account deletion across federation",
-    note: "Deleting an account renames it on other servers (profile forwarding) but doesn't remove its memberships, messages or DMs hosted there; needs an S2S 'account deleted' notice. The export only covers the home server." },
+  { area: "Moderation (M3)", status: "done", priority: "normal", title: "Account deletion across federation",
+    note: "Deleting an account renames it on other servers (profile forwarding) but doesn't remove its memberships, messages or DMs hosted there; Done: the home server now sends `/s2s/account-deleted` (outbox) to every server that knows the user; they erase memberships, sessions, data and optionally messages, and hand owned guilds to the member with the highest role (or delete them if nobody is left). The export downloads one bundle with the data of the home server and every federated server." },
 ];
 
 const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];

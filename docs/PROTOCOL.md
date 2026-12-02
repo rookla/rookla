@@ -356,8 +356,8 @@ clients render it without interpreting HTML and only link http(s) URLs.
 | PATCH  | `/users/@me` `{display_name}` | |
 | POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
 | GET    | `/users/@me/reports` | the caller's reports and their status |
-| GET    | `/users/@me/export` | everything the server stores about the caller as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
-| DELETE | `/users/@me` `{password, delete_messages?}` | local accounts only; 409 `owns_guilds` while the caller owns guilds. Leaves every guild (`MEMBER_REMOVE`), deletes devices, key backups, sessions, settings, invites and blocks, expires all uploads and removes the avatar; with `delete_messages` also every message (`MESSAGE_DELETE`). The row stays as a tombstone (`deleted_at`, suspended, display name "Deleted user", no password) so the username is never reused; the new profile is forwarded to other servers like any profile change. Reports stay until their retention ends |
+| GET    | `/users/@me/export` | everything the server stores about the caller (for a federated user: about their copy there) as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
+| DELETE | `/users/@me` `{password, delete_messages?}` | local accounts only; 409 `owns_guilds` while the caller owns guilds. Leaves every guild (`MEMBER_REMOVE`), deletes devices, key backups, sessions, settings, invites and blocks, expires all uploads and removes the avatar; with `delete_messages` also every message (`MESSAGE_DELETE`). The row stays as a tombstone (`deleted_at`, suspended, display name "Deleted user", no password) so the username is never reused; the new profile is forwarded to other servers like any profile change, and they are told to erase the account (`/s2s/account-deleted`). Reports stay until their retention ends |
 
 Access tokens carry the session (refresh token family) in the `sid`
 claim. Logging out, refresh token reuse, a password change or a suspension
@@ -872,6 +872,16 @@ signed `POST /s2s/profile {user, display_name, avatar}` to each of them
 that `user` belongs to the origin, updates only users it already knows and
 sends `USER_UPDATE` to everyone who sees them. Federated sessions also
 update the stored profile from the federation token.
+
+Account deletion: after `DELETE /users/@me` the home server also sends the
+signed `POST /s2s/account-deleted {user, delete_messages}` to each of those
+servers (via the outbox). The receiver erases its copy of the user like a
+local deletion: memberships (`MEMBER_REMOVE`), sessions, devices,
+settings, blocks, invites, uploads and, with `delete_messages`, their
+messages; the row stays as a "Deleted user" tombstone that later profile
+updates don't revive. Guilds the user owned there go to the remaining
+member with the highest role (earliest joined on ties) or are deleted when
+nobody else is left. DMs stay for the other participants.
 
 ### Signed S2S requests
 

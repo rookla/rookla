@@ -21,8 +21,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rookla_proto::api::{limits, TokenResponse};
 use rookla_proto::federation::{
-    DmBlockNotification, DmNotification, DmNotificationResponse, Empty, FederationSessionRequest,
-    FederationTokenRequest, FederationTokenResponse, ProfileUpdate, RemoteDm,
+    AccountDeleted, DmBlockNotification, DmNotification, DmNotificationResponse, Empty,
+    FederationSessionRequest, FederationTokenRequest, FederationTokenResponse, ProfileUpdate,
+    RemoteDm,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::user_id::validate_server_name;
@@ -58,6 +59,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/s2s/dm", post(receive_dm_notification))
         .route("/s2s/dm/block", post(receive_dm_block))
         .route("/s2s/profile", post(receive_profile))
+        .route("/s2s/account-deleted", post(receive_account_deleted))
         .route("/users/@me/remote-dms", get(my_remote_dms))
         .route("/users/@me/federated-servers", get(my_servers))
         .route(
@@ -108,8 +110,11 @@ pub async fn upsert_remote_user(
         "INSERT INTO users (id, username, home_server, display_name, avatar_hash)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT ON CONSTRAINT users_handle_unique
-         DO UPDATE SET display_name = EXCLUDED.display_name,
-                       avatar_hash = CASE WHEN $6 THEN EXCLUDED.avatar_hash
+         DO UPDATE SET display_name = CASE WHEN users.deleted_at IS NULL
+                                           THEN EXCLUDED.display_name
+                                           ELSE users.display_name END,
+                       avatar_hash = CASE WHEN $6 AND users.deleted_at IS NULL
+                                          THEN EXCLUDED.avatar_hash
                                           ELSE users.avatar_hash END
          RETURNING id",
     )
@@ -242,6 +247,132 @@ async fn receive_profile(
         .await?;
     }
     Ok(Json(Empty {}))
+}
+
+/// Tells every server that knows a local user that the account was
+/// deleted (queued for retries if one is down).
+pub async fn forward_account_deleted(
+    state: &AppState,
+    user_id: Snowflake,
+    delete_messages: bool,
+) -> ApiResult<()> {
+    let servers: Vec<String> =
+        sqlx::query_scalar("SELECT server FROM federation_peers WHERE user_id = $1")
+            .bind(db_id(user_id))
+            .fetch_all(&state.db)
+            .await?;
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let row = local_user_row(state, user_id).await?;
+    let handle = state.user_from_row(row).handle;
+    let body = serde_json::to_string(&AccountDeleted {
+        user: handle.clone(),
+        delete_messages,
+    })
+    .map_err(anyhow::Error::from)?;
+    let dedupe = format!("deleted:{handle}");
+    for server in servers {
+        if state.config.federation.check(&server).is_err() {
+            continue;
+        }
+        if let Err(e) = outbox::deliver(
+            state,
+            &server,
+            "/s2s/account-deleted",
+            &dedupe,
+            body.clone(),
+        )
+        .await
+        {
+            tracing::warn!(%server, code = e.code, "account deletion not delivered");
+        }
+    }
+    Ok(())
+}
+
+/// `POST /s2s/account-deleted` (signed): a user of the origin server
+/// deleted their account. Their copy here is erased like a local account;
+/// guilds they own here go to the member with the highest role (or are
+/// deleted when nobody else is left).
+async fn receive_account_deleted(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Empty>> {
+    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
+    let origin = s2s::verify(&state, &method, uri.path(), &headers, &body).await?;
+    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
+    let notice: AccountDeleted = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("invalid_body", "invalid account deletion"))?;
+    if notice.user.server_name() != origin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_sender",
+            "user does not belong to the origin server",
+        ));
+    }
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE username = $1 AND home_server = $2 AND deleted_at IS NULL",
+    )
+    .bind(notice.user.localpart())
+    .bind(&origin)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(id) = known else {
+        return Ok(Json(Empty {}));
+    };
+    let user = sf(id);
+    hand_over_guilds(&state, user).await?;
+    crate::api::data::erase(&state, user, notice.delete_messages).await?;
+    crate::api::users::publish_user_update(&state, user).await?;
+    tracing::info!(user = %notice.user, "remote account deleted by its home server");
+    Ok(Json(Empty {}))
+}
+
+/// Gives each guild `owner` owns to the remaining member with the highest
+/// role (earliest joined on ties), or deletes it if nobody else is left.
+async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<()> {
+    let guilds: Vec<i64> = sqlx::query_scalar("SELECT id FROM guilds WHERE owner_id = $1")
+        .bind(db_id(owner))
+        .fetch_all(&state.db)
+        .await?;
+    for guild in guilds {
+        let successor: Option<i64> = sqlx::query_scalar(
+            "SELECT m.user_id FROM members m JOIN users u ON u.id = m.user_id
+             LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+             LEFT JOIN roles r ON r.id = mr.role_id
+             WHERE m.guild_id = $1 AND m.user_id <> $2
+               AND u.suspended_at IS NULL AND u.deleted_at IS NULL
+             GROUP BY m.user_id, m.joined_at
+             ORDER BY max(r.position) DESC NULLS LAST, m.joined_at, m.user_id
+             LIMIT 1",
+        )
+        .bind(guild)
+        .bind(db_id(owner))
+        .fetch_optional(&state.db)
+        .await?;
+        let guild_id = sf(guild);
+        match successor {
+            Some(new_owner) => {
+                crate::api::guilds::set_owner(state, guild_id, owner, sf(new_owner)).await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM guilds WHERE id = $1")
+                    .bind(guild)
+                    .execute(&state.db)
+                    .await?;
+                state.bus.publish(
+                    crate::events::Topic::Guild(guild_id),
+                    rookla_proto::gateway::ServerEvent::GuildDelete { id: guild_id },
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn local_user_row(state: &AppState, user_id: Snowflake) -> ApiResult<UserRow> {
