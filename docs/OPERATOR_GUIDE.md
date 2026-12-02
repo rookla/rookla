@@ -1,0 +1,162 @@
+# Operator guide
+
+How to run a Rookla server for other people. For development setups see
+the README; all configuration variables are listed there.
+
+## What a server consists of
+
+| Part | Holds | Notes |
+|------|-------|-------|
+| `rookla-server` | – | One binary or the Docker image; runs database migrations on start. |
+| PostgreSQL (tested with 17) | accounts, communities, messages, encrypted DM ciphertext | The only stateful service besides the data directory. |
+| Data directory (`ROOKLA_DATA_DIR`) | `signing.key`, uploads (with local storage) | **Back up `signing.key`.** |
+| Reverse proxy | TLS certificates | Caddy, nginx, Traefik, … |
+| LiveKit (optional) | nothing persistent | Needed for voice and video channels. |
+
+The signing key is the server's identity: federation tokens, signed
+server-to-server requests and E2EE device certificates are verified with
+it. Losing it means other servers reject your server until their caches
+expire, and every device of every user has to be certified again.
+
+## Server name and TLS
+
+- `ROOKLA_SERVER_NAME` is part of every user id (`@alice:chat.example.org`)
+  and cannot be changed later.
+- `ROOKLA_PUBLIC_URL` is the https URL clients and other servers use.
+- To use a short name (`example.org`) while the server runs elsewhere,
+  serve a delegation document; see "Server name on another host" in the
+  README.
+- Federation requires HTTPS with a certificate other servers trust.
+  `ROOKLA_FEDERATION_INSECURE_HTTP` is for local development only.
+
+Example with Caddy (automatic certificates):
+
+```caddy
+chat.example.org {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+The proxy must:
+
+- forward paths unchanged (no prefix stripping or rewriting): signed
+  server-to-server requests cover the path;
+- pass WebSocket upgrades for `/api/v0/gateway` (Caddy does by default;
+  nginx needs `proxy_http_version 1.1` and the `Upgrade`/`Connection`
+  headers);
+- allow request bodies as large as `ROOKLA_UPLOAD_MAX_MB` (nginx:
+  `client_max_body_size`);
+- not buffer media responses if you want fast seeking (nginx:
+  `proxy_buffering off` for `/api/v0/attachments/`).
+
+Set `ROOKLA_TRUSTED_PROXY` to the proxy's IP so rate limits see the real
+client address. Bind the server to `127.0.0.1` (the default) or a private
+network so it can't be reached around the proxy.
+
+## Registration and operators
+
+- `ROOKLA_REGISTRATION=closed` stops new sign-ups (existing users and
+  federation keep working).
+- `ROOKLA_ADMINS=alice,bob` makes these local users operators: they see
+  escalated reports, can suspend accounts, set storage quotas, delete
+  communities and read the operator audit log.
+- Operators can export report numbers per period in the admin panel
+  ("Transparency") for transparency reporting.
+
+## Backups
+
+Back up together, at the same point in time if possible:
+
+1. PostgreSQL: `pg_dump -Fc rookla > rookla-$(date +%F).dump`
+   (restore with `pg_restore -d rookla --clean rookla-….dump`).
+2. The data directory: `signing.key` and, with local storage, `uploads/`.
+   With S3 storage, enable versioning or replication on the bucket.
+
+Uploads without a database row are harmless (they are simply not served);
+rows without an upload show the file as unavailable. Restoring an older
+database means messages and devices after the backup are gone; users'
+E2EE clients repair group state by re-joining, but messages encrypted in
+the meantime may not be readable.
+
+Test a restore on a second machine from time to time.
+
+## Upgrades
+
+1. Read the release notes.
+2. Take a backup (see above).
+3. Replace the binary or pull the new image and restart.
+
+Migrations run automatically on start and are append-only; downgrading
+after a migration ran is not supported, restore the backup instead. Run a
+single server process while it migrates.
+
+The gateway drops connections on restart; clients reconnect and resync on
+their own.
+
+## Voice and video (LiveKit)
+
+Voice needs a [LiveKit](https://livekit.io) server. `docker/livekit.yaml` is
+for development only (public key, loopback address). For production:
+
+- Run LiveKit on a host with a public IP and give it a TLS name, e.g.
+  `voice.example.org` behind the same proxy (LiveKit's signalling port
+  7880 → `wss://voice.example.org`).
+- Open the media ports: TCP 7881 and the UDP range from `rtc.port_range_*`
+  (default 50000–60000). Behind NAT set `rtc.use_external_ip: true` or
+  `rtc.node_ip`.
+- Users behind strict firewalls need TURN; enable LiveKit's built-in TURN
+  (`turn.enabled`, TLS on 5349 or 443) for best reachability.
+- Generate a fresh API key and secret (secret at least 32 characters) for
+  each Rookla server; never reuse the dev pair.
+- Point LiveKit's webhook at `https://chat.example.org/api/v0/voice/webhook`
+  with the same API key. Rookla rejects unsigned webhooks.
+- Configure Rookla: `ROOKLA_LIVEKIT_URL=wss://voice.example.org`,
+  `ROOKLA_LIVEKIT_API_KEY`, `ROOKLA_LIVEKIT_API_SECRET`, and
+  `ROOKLA_LIVEKIT_API_URL` if the server reaches LiveKit under another
+  address (e.g. `http://livekit:7880` in a private network).
+
+Media is encrypted in transit but LiveKit can see it; run LiveKit on
+infrastructure you control.
+
+## Storage
+
+- Local storage (`ROOKLA_STORAGE=local`) keeps uploads in
+  `<data_dir>/uploads`.
+- S3-compatible storage (`ROOKLA_STORAGE=s3` with `ROOKLA_S3_*`) works with
+  AWS, MinIO, Garage, Cloudflare R2 and similar; use `ROOKLA_S3_PATH_STYLE`
+  for MinIO/Garage.
+- Limit usage with `ROOKLA_UPLOAD_MAX_MB`, `ROOKLA_UPLOAD_QUOTA_MB` (per
+  user; operators can override per user) and `ROOKLA_STORAGE_QUOTA_GB`;
+  `ROOKLA_ATTACHMENT_MAX_AGE` deletes old uploads automatically.
+- Image metadata (location, camera) is removed from unencrypted uploads.
+
+## Monitoring
+
+- `GET /health` returns `{"status":"ok","version":…}`; use it for uptime
+  checks and container health probes.
+- Logs go to stdout; set the level with `RUST_LOG` (e.g.
+  `RUST_LOG=info,rookla_server=debug`).
+- Watch the PostgreSQL disk and connection count, and the upload storage.
+
+## Legal duties
+
+Running a service for others usually comes with legal obligations. Which
+apply depends on your country and audience, so check them for your case
+(this guide is not legal advice). Typical topics:
+
+- **Provider identification** (e.g. an imprint/"Impressum" in Germany).
+- **Privacy policy**: what is stored (accounts, messages, IP addresses in
+  logs and rate limits, uploads), how long, and who processes it (hosting,
+  S3, LiveKit). Rookla keeps closed reports for `ROOKLA_REPORT_RETENTION`
+  (default 365 days); attachments for `ROOKLA_ATTACHMENT_MAX_AGE` if set.
+- **Data subject requests**: users can delete their own files; account
+  export and deletion requests currently need an operator.
+- **Notice and action** (e.g. the EU Digital Services Act for hosting
+  services): reports with the category "illegal" go straight to the
+  operators; decisions are recorded in the operator audit log, and the
+  Transparency tab gives the numbers for a report.
+- **Terms of service** and a contact address for abuse reports.
+
+End-to-end encrypted DMs can't be read by operators; reports of encrypted
+messages contain text supplied by the reporter and are marked as
+unverified.

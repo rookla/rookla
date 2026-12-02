@@ -115,6 +115,9 @@ docker compose up --build
 The two servers reach each other under these names inside the Compose
 network and use plain HTTP (`ROOKLA_FEDERATION_INSECURE_HTTP`, dev only).
 
+Running a server for other people (TLS, backups, upgrades, production
+voice, legal duties): see [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md).
+
 ### Running behind a reverse proxy
 
 - Forward requests **unchanged**: same path, no prefix stripping or

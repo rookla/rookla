@@ -19,5 +19,5 @@ webhook:
     # `cargo run -p rookla-server` on the host
     - http://host.docker.internal:8080/api/v0/voice/webhook
     # the two compose servers
-    - http://server-a:8080/api/v0/voice/webhook
-    - http://server-b:8080/api/v0/voice/webhook
+    - http://server-a:8081/api/v0/voice/webhook
+    - http://server-b:8082/api/v0/voice/webhook

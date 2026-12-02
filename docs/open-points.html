@@ -199,8 +199,8 @@ const ITEMS = [
   { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (rookla://) for invites", note: "" },
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Release pipeline",
     note: "CI builds for Windows/macOS/Linux, versioning, auto-update (signed)." },
-  { area: "Desktop & distribution", status: "open", priority: "normal", title: "Operator guide",
-    note: "TLS reverse proxy, backups, upgrades, legal duties of server operators." },
+  { area: "Desktop & distribution", status: "done", priority: "normal", title: "Operator guide",
+    note: "Done: docs/OPERATOR_GUIDE.md covers TLS/reverse proxy, backups and restore, upgrades, storage, monitoring and an overview of legal duties (not legal advice). Account export/deletion for users is still missing." },
 
   { area: "Desktop & distribution", status: "open", priority: "normal", title: "Decide the license before going public",
     note: "Currently AGPL-3.0-or-later for everything (repo is private). Options: keep AGPL; MIT for everything; or AGPL for the server with MIT/Apache-2.0 for rookla-proto and the client (recommended). Switching is easy while keksi2k is the only author; later it needs every contributor's consent." },
@@ -220,8 +220,8 @@ const ITEMS = [
     note: "The sidebar only shows server mutes; LiveKit has no webhook for track mutes. Options: client-reported state via gateway op, or LiveKit participant attributes." },
   { area: "Voice", status: "done", priority: "normal", title: "Voice states for newly visible channels",
     note: "Done: when a channel becomes visible, the gateway sends its current voice states right after CHANNEL_CREATE." },
-  { area: "Voice", status: "open", priority: "normal", title: "Production LiveKit setup in the operator guide",
-    note: "TLS (wss), TURN/UDP ports, node_ip / external IP, separate API key per Rookla server, webhook URL. docker/livekit.yaml is dev-only." },
+  { area: "Voice", status: "done", priority: "normal", title: "Production LiveKit setup in the operator guide",
+    note: "Done: section 'Voice and video' in docs/OPERATOR_GUIDE.md (TLS, ports, TURN, external IP, per-server keys, webhook)." },
   { area: "Voice", status: "open", priority: "low", title: "Move members between voice channels, user limit, push-to-talk, per-user volume", note: "" },
   { area: "Voice", status: "open", priority: "normal", title: "Local voice dev setup fails in Firefox",
     note: "docker/livekit.yaml announces only 127.0.0.1; Firefox ignores loopback ICE candidates (media.peerconnection.ice.loopback=false) and hides host addresses, so ICE fails ('could not connect to the voice server'). Workaround: set that pref to true, or use Chrome. Fix: announce the LAN IP and bind the RTC ports accordingly. Also check why clicking an existing voice channel after a failed join only showed the device settings." },
@@ -303,6 +303,8 @@ const ITEMS = [
     note: "Kick, bans, audit log, reports with operator escalation, suspensions, session revocation, rate limits (incl. federation), JSON errors, security headers, account settings, server-wide security review." },
   { area: "Done", status: "done", priority: "high", title: "M4: voice and video (LiveKit)",
     note: "Voice channels, CONNECT/SPEAK/VIDEO/MUTE_MEMBERS/MOVE_MEMBERS, join tokens, signed webhooks, voice states on the gateway, enforcement on permission changes, server mute, disconnect, reconciliation, camera + screen share, device settings, lazy-loaded LiveKit client, dev LiveKit in docker compose." },
+  { area: "Moderation (M3)", status: "open", priority: "normal", title: "Account export and self-service deletion",
+    note: "Users can delete their files but not export or delete their account; operators must handle such requests manually (GDPR)." },
 ];
 
 const STATUS = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Done"]];
