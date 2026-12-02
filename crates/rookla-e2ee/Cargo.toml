@@ -34,3 +34,7 @@ wasm-bindgen = "0.2"
 
 [lints]
 workspace = true
+
+# `npm run wasm` builds with the workspace profile `wasm-release`.
+[package.metadata.wasm-pack.profile.custom]
+wasm-opt = ["-Oz"]

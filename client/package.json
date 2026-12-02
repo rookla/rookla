@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "npm run wasm && vite",
-    "wasm": "wasm-pack build ../crates/rookla-e2ee --target web --release --out-dir ../../client/src/e2ee/pkg --out-name rookla_e2ee --no-pack",
+    "wasm": "wasm-pack build ../crates/rookla-e2ee --target web --profile wasm-release --out-dir ../../client/src/e2ee/pkg --out-name rookla_e2ee --no-pack",
     "build": "npm run wasm && tsc -b && vite build",
     "lint": "eslint .",
     "typecheck": "tsc -b",
