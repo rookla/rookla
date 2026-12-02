@@ -246,6 +246,22 @@ async fn voice_states(srv: &TestServer, s: &Session, guild: &str) -> Vec<Value> 
     g["voice_states"].as_array().unwrap().clone()
 }
 
+/// Waits until nobody is in voice in the guild. Removals triggered by
+/// events (kicks, permission changes) run in the background: LiveKit is
+/// told first, then the state is deleted.
+async fn wait_voice_empty(srv: &TestServer, s: &Session, guild: &str) {
+    for _ in 0..50 {
+        if voice_states(srv, s, guild).await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!(
+        "voice states not cleared: {:?}",
+        voice_states(srv, s, guild).await
+    );
+}
+
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn disabled_without_livekit(db: PgPool) {
     let srv = spawn(db).await;
@@ -493,14 +509,14 @@ async fn disconnect_and_kick(db: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT);
     mock.wait_for("RemoveParticipant", |b| b["identity"] == bob.id.as_str())
         .await;
-    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+    wait_voice_empty(&srv, &owner, &s.guild).await;
 
     // Joins of non-members (old token) are rejected on the webhook.
     mock.calls.lock().unwrap().clear();
     joined(&srv, &s.voice, &bob.id, "PA_3").await;
     mock.wait_for("RemoveParticipant", |b| b["identity"] == bob.id.as_str())
         .await;
-    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+    wait_voice_empty(&srv, &owner, &s.guild).await;
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

@@ -60,6 +60,46 @@ pub async fn my_dms(
 }
 
 /// Opens (or returns the existing) DM channel with another user.
+/// Per-key async locks, dropped from the map once nobody holds them.
+static PAIR_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Holds the in-process lock for `key` until dropped.
+struct PairLock {
+    key: String,
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for PairLock {
+    fn drop(&mut self) {
+        let mut locks = PAIR_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.lock.take();
+        // The map's Arc and our guard's: nobody else waits for this key.
+        let unused = locks
+            .get(&self.key)
+            .is_some_and(|m| Arc::strong_count(m) <= 2);
+        drop(guard);
+        if unused {
+            locks.remove(&self.key);
+        }
+    }
+}
+
+async fn pair_lock(key: &str) -> PairLock {
+    let mutex = PAIR_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.to_owned())
+        .or_default()
+        .clone();
+    let guard = mutex.lock_owned().await;
+    PairLock {
+        key: key.to_owned(),
+        lock: Some(guard),
+    }
+}
+
 pub async fn create_dm(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -71,8 +111,22 @@ pub async fn create_dm(
     let remote = req.recipient.server_name() != state.config.server_name;
     // Concurrent requests for the same pair would each notify the other
     // server with their own channel id, and only one channel would be
-    // created. Serialize them; the lock ends with the transaction (when
-    // `_pair_lock` is dropped at the end of the request).
+    // created. Serialize them: first within this process, so waiting
+    // requests don't hold database connections (that could exhaust the
+    // pool), then across processes with an advisory lock that ends with
+    // the transaction (when `_pair_lock` is dropped at the end of the
+    // request).
+    let _local_lock = if remote {
+        Some(
+            pair_lock(&format!(
+                "{}:{me}:{}",
+                state.config.server_name, req.recipient
+            ))
+            .await,
+        )
+    } else {
+        None
+    };
     let _pair_lock = if remote {
         let mut tx = state.db.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
