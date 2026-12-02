@@ -9,7 +9,7 @@ On a Linux machine with Docker (a VPS, or a Raspberry Pi 4/5 with a 64-bit
 OS) and a domain whose DNS points at it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/<owner>/<repo>/main/deploy/install.sh
+curl -fsSLO https://raw.githubusercontent.com/rookla/rookla/main/deploy/install.sh
 sh install.sh
 ```
 
@@ -20,8 +20,8 @@ generated passwords, `docker-compose.yml`, `Caddyfile`, `livekit.yaml`) and
 starts:
 
 - PostgreSQL;
-- the Rookla server (`ghcr.io/<owner>/rookla-server`, amd64 and arm64);
-- Caddy with the web client (`ghcr.io/<owner>/rookla-web`), automatic HTTPS
+- the Rookla server (`ghcr.io/rookla/rookla-server`, amd64 and arm64);
+- Caddy with the web client (`ghcr.io/rookla/rookla-web`), automatic HTTPS
   certificates, and routing of `/api`, `/.well-known/rookla` and LiveKit's
   `/rtc` on the same domain;
 - LiveKit (optional) with generated keys, finding its public address via

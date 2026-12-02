@@ -4,7 +4,11 @@ A federated, open-source chat platform with Discord-style communities.
 Run your own server, keep your data, and still talk to everyone on the
 network.
 
-> **Status:** early development (milestone M2: federation).
+> **Status:** early development. Expect breaking changes, and don't rely on
+> it for anything critical yet. The end-to-end encryption of direct
+> messages builds on [OpenMLS](https://github.com/openmls/openmls) but has
+> **not been independently audited**. See [SECURITY.md](SECURITY.md) for
+> known limitations and how to report vulnerabilities.
 
 ## Why
 

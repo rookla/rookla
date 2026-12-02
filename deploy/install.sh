@@ -16,7 +16,7 @@
 set -eu
 
 DIR="${ROOKLA_DIR:-/opt/rookla}"
-IMAGE_OWNER="${ROOKLA_IMAGE_OWNER:-keksi2k}"
+IMAGE_OWNER="${ROOKLA_IMAGE_OWNER:-rookla}"
 YES=false
 PULL=true
 for arg in "$@"; do
