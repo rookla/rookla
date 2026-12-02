@@ -5,7 +5,9 @@ import { hasPermission, Permission, type User } from "../api/types";
 import { useChat } from "../store/chat";
 import { memberColor } from "../roles";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
-import { Avatar } from "./common";
+import { usePresence } from "../store/presence";
+import { keyOf } from "../store/chat";
+import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
 
@@ -18,6 +20,7 @@ export function MemberList({ guildId }: { guildId: string }) {
   const [target, setTarget] = useState<User | null>(null);
   const [card, setCard] = useState<User | null>(null);
   const blocked = useChat((s) => s.privacy?.blocked);
+  const statuses = usePresence((s) => s.statuses);
 
   if (!guild) return null;
   const canKick = hasPermission(guild.my_permissions, Permission.KICK_MEMBERS);
@@ -25,6 +28,11 @@ export function MemberList({ guildId }: { guildId: string }) {
   // The server enforces the role hierarchy; here we only hide hopeless cases.
   const moderatable = (user: User) => (canKick || canBan) && user.id !== myId && user.id !== guild.owner_id;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
+  const isOnline = (userId: string) => !!statuses[keyOf(guild.server, userId)];
+  const groups = [
+    { id: "online", list: sorted.filter((m) => isOnline(m.user.id)) },
+    { id: "offline", list: sorted.filter((m) => !isOnline(m.user.id)) },
+  ].filter((g) => g.list.length > 0);
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name;
   // Members whose account lives on another server than this guild.
   const remoteServer = (handle: string) => {
@@ -35,39 +43,44 @@ export function MemberList({ guildId }: { guildId: string }) {
   return (
     <aside className="member-list" aria-label={t("members.title", { count: sorted.length })}>
       <h3 className="section-title">{t("members.title", { count: sorted.length })}</h3>
-      <ul>
-        {sorted.map((m) => {
-          const roles = m.roles.map(roleName).filter(Boolean).join(", ");
-          const remote = remoteServer(m.user.handle);
-          return (
-            <li key={m.user.id} title={m.user.handle}>
-              <button type="button" className="member-open" onClick={() => setCard(m.user)}>
-                <Avatar name={m.user.display_name} user={m.user} size={28} />
-                <div>
-                  <div className="user-name">
-                    <span style={{ color: memberColor(m.roles, guild.roles) }}>{m.user.display_name}</span>
-                    {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
-                    {blocked?.includes(m.user.handle) && <span className="badge">{t("privacy.blocked")}</span>}
-                  </div>
-                  {remote && <div className="muted small member-server">{t("members.fromServer", { server: remote })}</div>}
-                  {roles && <div className="muted small">{roles}</div>}
-                </div>
-              </button>
-              {moderatable(m.user) && (
-                <button
-                  type="button"
-                  className="icon-button member-action"
-                  onClick={() => setTarget(m.user)}
-                  aria-label={t("moderation.title", { name: m.user.display_name })}
-                  title={t("moderation.title", { name: m.user.display_name })}
-                >
-                  ⋯
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {groups.map((group) => (
+        <section key={group.id} aria-label={t(`members.${group.id}`, { count: group.list.length })}>
+          <h4 className="member-group muted small">{t(`members.${group.id}`, { count: group.list.length })}</h4>
+          <ul>
+            {group.list.map((m) => {
+              const roles = m.roles.map(roleName).filter(Boolean).join(", ");
+              const remote = remoteServer(m.user.handle);
+              return (
+                <li key={m.user.id} title={m.user.handle} className={isOnline(m.user.id) ? "" : "member-offline"}>
+                  <button type="button" className="member-open" onClick={() => setCard(m.user)}>
+                    <PresenceAvatar server={guild.server} name={m.user.display_name} user={m.user} size={28} />
+                    <div>
+                      <div className="user-name">
+                        <span style={{ color: memberColor(m.roles, guild.roles) }}>{m.user.display_name}</span>
+                        {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
+                        {blocked?.includes(m.user.handle) && <span className="badge">{t("privacy.blocked")}</span>}
+                      </div>
+                      {remote && <div className="muted small member-server">{t("members.fromServer", { server: remote })}</div>}
+                      {roles && <div className="muted small">{roles}</div>}
+                    </div>
+                  </button>
+                  {moderatable(m.user) && (
+                    <button
+                      type="button"
+                      className="icon-button member-action"
+                      onClick={() => setTarget(m.user)}
+                      aria-label={t("moderation.title", { name: m.user.display_name })}
+                      title={t("moderation.title", { name: m.user.display_name })}
+                    >
+                      ⋯
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
       {card && (
         <UserCard
           user={card}

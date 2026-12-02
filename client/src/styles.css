@@ -2400,3 +2400,62 @@ kbd {
   min-height: 1.2em;
   margin: 0;
 }
+
+/* ------------------------------------------------------------- presence */
+
+.avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--surface-2);
+  background: var(--muted);
+  box-sizing: content-box;
+}
+
+.status-dot.status-online {
+  background: var(--ok);
+}
+
+.status-dot.status-idle {
+  background: #d99a00;
+}
+
+.status-dot.status-dnd {
+  background: var(--error);
+}
+
+.status-dot.status-offline {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+
+.member-group {
+  margin: 12px 0 4px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.member-offline .member-open {
+  opacity: 0.6;
+}
+
+.status-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-picker select {
+  flex: 1;
+  min-width: 0;
+}

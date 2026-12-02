@@ -19,8 +19,41 @@ use crate::Snowflake;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", content = "d", rename_all = "snake_case")]
 pub enum ClientOp {
-    Identify { token: String },
+    Identify {
+        token: String,
+        /// Initial presence of this connection (default: online), so an
+        /// invisible user never shows up online briefly.
+        #[serde(default)]
+        status: Option<PresenceStatus>,
+    },
     Heartbeat,
+    /// Changes this connection's presence, e.g. to `idle` after a while
+    /// without input. `offline` is treated as `invisible`.
+    Presence {
+        status: PresenceStatus,
+    },
+}
+
+/// Online status. Clients set `online`, `idle`, `dnd` or `invisible` per
+/// connection; others see the combination of all connections of a user
+/// (`dnd` > `online` > `idle`; invisible connections don't count) and
+/// `offline` instead of `invisible`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceStatus {
+    #[default]
+    Online,
+    Idle,
+    Dnd,
+    Invisible,
+    Offline,
+}
+
+/// The visible status of a user on this server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub user_id: Snowflake,
+    pub status: PresenceStatus,
 }
 
 /// Messages sent by the server.
@@ -43,6 +76,10 @@ pub enum ServerEvent {
         /// Notification settings for guilds and channels in this payload.
         #[serde(default)]
         notification_settings: Vec<NotificationSetting>,
+        /// Status of DM partners and of the user; guild members' status is
+        /// in each guild's `presences`. Offline users are left out.
+        #[serde(default)]
+        presences: Vec<Presence>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,
@@ -132,6 +169,10 @@ pub enum ServerEvent {
     /// the user, to everyone sharing a guild with them and to DM partners.
     UserUpdate(User),
 
+    /// A user's visible status changed. Sent to guilds they are in, to DM
+    /// partners and to the user.
+    PresenceUpdate(Presence),
+
     /// An encryption device was added to or removed from the user's
     /// account (home server only); clients reload `/users/@me/devices`.
     DevicesUpdate,
@@ -144,7 +185,15 @@ mod tests {
     #[test]
     fn wire_format() {
         let op: ClientOp = serde_json::from_str(r#"{"op":"identify","d":{"token":"x"}}"#).unwrap();
-        assert!(matches!(op, ClientOp::Identify { token } if token == "x"));
+        assert!(matches!(op, ClientOp::Identify { token, status: None } if token == "x"));
+        let op: ClientOp =
+            serde_json::from_str(r#"{"op":"presence","d":{"status":"dnd"}}"#).unwrap();
+        assert!(matches!(
+            op,
+            ClientOp::Presence {
+                status: PresenceStatus::Dnd
+            }
+        ));
 
         let op: ClientOp = serde_json::from_str(r#"{"op":"heartbeat"}"#).unwrap();
         assert!(matches!(op, ClientOp::Heartbeat));

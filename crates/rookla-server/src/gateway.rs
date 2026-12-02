@@ -100,7 +100,7 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
             return Ok(());
         }
     };
-    let Some(ClientOp::Identify { token }) = parse_op(&first) else {
+    let Some(ClientOp::Identify { token, status }) = parse_op(&first) else {
         close(&mut socket, codes::NOT_AUTHENTICATED, "expected identify").await;
         return Ok(());
     };
@@ -131,6 +131,13 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
     // 2. Subscribe first, then snapshot.
     let mut control = state.guard.subscribe();
     let mut events = state.bus.subscribe();
+    // Online before the snapshot, so READY includes the user's own status.
+    let presence = crate::presence::PresenceHandle::connect(
+        state.clone(),
+        user_id,
+        status.unwrap_or_default(),
+    )
+    .await;
     let (ready, mut session) = match build_ready(&state, user_id).await {
         Ok(r) => r,
         Err(_) => {
@@ -157,6 +164,13 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                             send_event(&mut socket, &ServerEvent::HeartbeatAck).await?;
                         }
                         Some(ClientOp::Identify { .. }) => {} // already identified
+                        Some(ClientOp::Presence { status }) => {
+                            // Extra changes are dropped; the next one counts.
+                            let rule = crate::ratelimit::Rule::new(5, 10);
+                            if state.rate_limit(&format!("presence:{user_id}"), rule).is_ok() {
+                                presence.update(status).await;
+                            }
+                        }
                         None => {
                             close(&mut socket, codes::DECODE_ERROR, "invalid payload").await;
                             break;
@@ -450,6 +464,9 @@ async fn build_ready(
     let notification_settings = crate::api::notification_settings::load(state, user_id, &targets)
         .await
         .map_err(|e| anyhow::anyhow!(e.message))?;
+    let presences = crate::presence::dm_presences(state, user_id)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.message))?;
     let privacy = if user.handle.server_name() == state.config.server_name {
         Some(
             crate::api::privacy::load_privacy(state, user_id)
@@ -469,6 +486,7 @@ async fn build_ready(
             privacy,
             read_states,
             notification_settings,
+            presences,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

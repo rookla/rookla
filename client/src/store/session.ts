@@ -13,6 +13,7 @@ import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
+import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { useTyping } from "./typing";
 import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage } from "./notifications";
 
@@ -72,6 +73,9 @@ const restoring = new Set<string>();
 const connecting = new Map<string, Promise<ApiClient>>();
 
 export const useSession = create<SessionState>((set, get) => {
+  setPresenceBroadcast((status) => {
+    for (const gateway of Object.values(get().gateways)) gateway.setPresence(status);
+  });
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
     const chat = useChat.getState();
     chat.apply(event, server);
@@ -82,6 +86,14 @@ export const useSession = create<SessionState>((set, get) => {
     if (event.t === "READY") {
       applyLocalMentions(server);
       decryptUnread();
+    }
+    if (event.t === "READY") {
+      usePresence.getState().ready(server, event.d.guilds, event.d.presences ?? []);
+    } else if (event.t === "GUILD_CREATE") {
+      usePresence.getState().guild(server, event.d);
+    } else if (event.t === "PRESENCE_UPDATE") {
+      usePresence.getState().update(server, event.d);
+      return;
     }
     if (event.t === "TYPING_START") {
       useTyping.getState().started(server, event.d.channel_id, event.d.user);
@@ -151,6 +163,7 @@ export const useSession = create<SessionState>((set, get) => {
           statuses: { ...s.statuses, [server]: status },
           ...(isHome ? { status } : {}),
         })),
+      currentStatus,
     );
     set((s) => ({
       clients: { ...s.clients, [server]: api },

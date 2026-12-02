@@ -92,7 +92,11 @@
   "members": {
     "title": "Mitglieder — {{count}}",
     "owner": "Besitzer",
-    "fromServer": "von {{server}}"
+    "fromServer": "von {{server}}",
+    "online_one": "Online — {{count}}",
+    "online_other": "Online — {{count}}",
+    "offline_one": "Offline — {{count}}",
+    "offline_other": "Offline — {{count}}"
   },
   "modal": {
     "createGuild": {
@@ -753,5 +757,18 @@
     "count_one": "{{count}}{{more}} Treffer",
     "count_other": "{{count}}{{more}} Treffer",
     "more": "Mehr laden"
+  },
+  "presence": {
+    "label": "Status",
+    "online": "Online",
+    "idle": "Abwesend",
+    "dnd": "Bitte nicht stören",
+    "offline": "Offline",
+    "choice": {
+      "online": "Online",
+      "idle": "Abwesend",
+      "dnd": "Bitte nicht stören (keine Benachrichtigungen)",
+      "invisible": "Unsichtbar (offline erscheinen)"
+    }
   }
 }

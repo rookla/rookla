@@ -20,11 +20,22 @@ export class Gateway {
   private attempts = 0;
   private stopped = false;
 
+  private ready = false;
+
   constructor(
     private readonly api: ApiClient,
     private readonly onEvent: (event: ServerEvent) => void,
     private readonly onStatus: (status: GatewayStatus) => void,
+    /** My online status, announced on identify. */
+    private readonly presence: () => string = () => "online",
   ) {}
+
+  /** Changes my online status on this server. */
+  setPresence(status: string) {
+    if (this.ready && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ op: "presence", d: { status } }));
+    }
+  }
 
   start() {
     this.stopped = false;
@@ -41,6 +52,7 @@ export class Gateway {
   }
 
   private cleanup() {
+    this.ready = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
   }
@@ -61,7 +73,7 @@ export class Gateway {
     const ws = new WebSocket(url);
     this.ws = ws;
 
-    ws.onopen = () => ws.send(JSON.stringify({ op: "identify", d: { token } }));
+    ws.onopen = () => ws.send(JSON.stringify({ op: "identify", d: { token, status: this.presence() } }));
     ws.onmessage = (msg) => {
       let event: ServerEvent;
       try {
@@ -73,6 +85,7 @@ export class Gateway {
         this.attempts = 0;
         this.onStatus("connected");
         this.cleanup();
+        this.ready = true;
         this.heartbeat = setInterval(
           () => ws.send(JSON.stringify({ op: "heartbeat" })),
           event.d.heartbeat_interval_ms,

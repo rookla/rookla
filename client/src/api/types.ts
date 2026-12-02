@@ -25,6 +25,16 @@ export interface GuildDetail extends Guild {
   voice_states?: VoiceState[];
   /** My roles (without @everyone). */
   my_roles?: Id[];
+  /** Members who are not offline. */
+  presences?: Presence[];
+}
+
+/** `invisible` is only ever sent by clients; others see `offline`. */
+export type PresenceStatus = "online" | "idle" | "dnd" | "invisible" | "offline";
+
+export interface Presence {
+  user_id: Id;
+  status: PresenceStatus;
 }
 
 export type ChannelKind = "text" | "dm" | "voice";
@@ -285,6 +295,8 @@ export type ServerEvent =
         privacy?: PrivacySettings;
         read_states?: ReadState[];
         notification_settings?: NotificationSetting[];
+        /** DM partners and me, if not offline. */
+        presences?: Presence[];
         heartbeat_interval_ms: number;
       };
     }
@@ -314,7 +326,8 @@ export type ServerEvent =
   | { t: "VOICE_STATE_REMOVE"; d: { guild_id: Id; channel_id: Id; user_id: Id } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" }
-  | { t: "USER_UPDATE"; d: User };
+  | { t: "USER_UPDATE"; d: User }
+  | { t: "PRESENCE_UPDATE"; d: Presence };
 
 /** The user's read position in one channel. */
 export interface ReadState {

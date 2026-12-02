@@ -333,7 +333,12 @@ async fn next_event(ws: &mut Socket) -> Value {
             .unwrap()
             .unwrap();
         if let Ws::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
+            let event: Value = serde_json::from_str(&text).unwrap();
+            // Presence changes interleave with everything; tests that
+            // care use their own reader.
+            if event["t"] != "PRESENCE_UPDATE" {
+                return event;
+            }
         }
     }
 }

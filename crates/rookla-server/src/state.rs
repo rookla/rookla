@@ -21,6 +21,8 @@ pub struct AppState {
     pub tokens: TokenService,
     pub bus: EventBus,
     pub guard: Guard,
+    /// Online status per gateway connection.
+    pub presence: crate::presence::PresenceTracker,
     pub limiter: Box<dyn RateLimiter>,
     /// Outbound federation: discovery cache and S2S client.
     pub federation: crate::federation::Federation,

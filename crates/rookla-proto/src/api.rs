@@ -72,6 +72,9 @@ pub struct GuildDetail {
     /// Roles of the requesting user (without `@everyone`).
     #[serde(default)]
     pub my_roles: Vec<Snowflake>,
+    /// Members who are not offline.
+    #[serde(default)]
+    pub presences: Vec<crate::gateway::Presence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

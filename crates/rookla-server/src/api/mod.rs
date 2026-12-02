@@ -504,6 +504,7 @@ pub async fn load_guild_detail(
         my_permissions: access.permissions,
         voice_states,
         my_roles: my_roles.into_iter().map(sf).collect(),
+        presences: crate::presence::guild_presences(state, guild_id).await?,
     })
 }
 

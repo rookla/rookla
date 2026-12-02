@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type Channel, type User } from "../api/types";
-import { channelPrefs, keyOf, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
+import { channelPrefs, keyOf, serverOf, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
 import { NotificationSettingsModal } from "./NotificationSettings";
 import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
@@ -16,6 +16,7 @@ import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
 import { VoiceChannelList, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
+import { MyAvatar, PresenceAvatar, StatusPicker } from "./Presence";
 
 /** Unread flag and mention count of one channel. */
 /** Unread flag (unless muted), mention count and muted flag of a channel. */
@@ -88,7 +89,7 @@ function DmButton({
       aria-label={unread ? `${title} (${t("unread.unread")})` : undefined}
       onClick={onSelect}
     >
-      <Avatar name={title} user={peer} size={24} />
+      <PresenceAvatar server={serverOf(channelKey)} name={title} user={peer} size={24} />
       <span className="channel-name">{title}</span>
       {muted && <MutedIcon />}
       <MentionBadge count={mentions} />
@@ -365,7 +366,7 @@ export function Sidebar() {
       <footer className="user-panel">
         {me && (
           <div className="user-info">
-            <Avatar name={me.display_name} user={me} size={32} />
+            <MyAvatar user={me} size={32} />
             <div>
               <div className="user-name">{me.display_name}</div>
               <div className="user-handle" title={me.handle}>
@@ -375,6 +376,7 @@ export function Sidebar() {
           </div>
         )}
         <div className={`connection status-${status}`}>{t(`status.${status}`)}</div>
+        <StatusPicker />
         <RemoteFailures />
         <div className="user-actions">
           <LanguageSwitcher />

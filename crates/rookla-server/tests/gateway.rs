@@ -35,7 +35,12 @@ async fn next_event(ws: &mut Socket) -> Value {
             .unwrap()
             .unwrap();
         if let Ws::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
+            let event: Value = serde_json::from_str(&text).unwrap();
+            // Presence changes interleave with everything; tests that
+            // care use their own reader.
+            if event["t"] != "PRESENCE_UPDATE" {
+                return event;
+            }
         }
     }
 }
@@ -202,4 +207,118 @@ async fn delivers_guild_and_dm_events(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(next_event(&mut bob_ws).await["t"], "HEARTBEAT_ACK");
+}
+
+/// Next event of the given type, skipping others (incl. presence).
+async fn next_of(ws: &mut Socket, t: &str) -> Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for event")
+            .unwrap()
+            .unwrap();
+        if let Ws::Text(text) = msg {
+            let event: Value = serde_json::from_str(&text).unwrap();
+            if event["t"] == t {
+                return event;
+            }
+        }
+    }
+}
+
+/// Next presence change of one user.
+async fn presence_of(ws: &mut Socket, user_id: &str) -> Value {
+    loop {
+        let ev = next_of(ws, "PRESENCE_UPDATE").await;
+        if ev["d"]["user_id"] == user_id {
+            return ev;
+        }
+    }
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn presence_follows_connections(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/invites", guild.guild.id),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+
+    let (mut a, ready) = connect(&srv.ws_url(), &alice.token).await;
+    // Alice sees herself online; Bob is offline and left out.
+    assert_eq!(
+        ready["d"]["guilds"][0]["presences"],
+        json!([{"user_id": alice.id, "status": "online"}])
+    );
+
+    // Bob connects invisibly: nobody is told.
+    let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":bob.token,"status":"invisible"}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let ready = next_event(&mut ws).await;
+    assert_eq!(ready["t"], "READY");
+    let mut b = ws;
+
+    // Going online, dnd, then offline is seen by Alice.
+    for (op, seen) in [
+        ("online", "online"),
+        ("dnd", "dnd"),
+        ("invisible", "offline"),
+    ] {
+        b.send(Ws::text(
+            json!({"op":"presence","d":{"status":op}}).to_string(),
+        ))
+        .await
+        .unwrap();
+        let ev = presence_of(&mut a, &bob.id).await;
+        assert_eq!(ev["d"], json!({"user_id": bob.id, "status": seen}));
+    }
+    b.send(Ws::text(
+        json!({"op":"presence","d":{"status":"idle"}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(presence_of(&mut a, &bob.id).await["d"]["status"], "idle");
+    // A new connection sees Bob idle in the guild snapshot.
+    let (_a2, ready) = connect(&srv.ws_url(), &alice.token).await;
+    let presences = ready["d"]["guilds"][0]["presences"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(presences.contains(&json!({"user_id": bob.id, "status": "idle"})));
+
+    // Disconnecting makes him offline.
+    b.close(None).await.unwrap();
+    let ev = presence_of(&mut a, &bob.id).await;
+    assert_eq!(ev["d"], json!({"user_id": bob.id, "status": "offline"}));
 }

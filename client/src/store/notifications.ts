@@ -11,6 +11,7 @@ import type { Payload } from "../e2ee/payload";
 import i18n from "../i18n";
 import { parseMarkdown, toPlainText } from "../markdown";
 import { encryptedMentionsMe, mentionsMe, type MentionContext } from "../mentions";
+import { doNotDisturb } from "./presence";
 import {
   channelPrefs,
   guildOfChannel,
@@ -113,6 +114,7 @@ function displayText(content: string, ctx: MentionContext): string {
 
 /** Shows a notification if the user isn't looking at that channel. */
 function show(server: string, message: Message, body: string): void {
+  if (doNotDisturb()) return;
   const chat = useChat.getState();
   const key = keyOf(server, message.channel_id);
   if (chat.selection.channelId === key && looking()) return;

@@ -613,14 +613,28 @@ report is marked `content_unverified` because the server cannot check it.
 
 WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
 
-1. Client sends `{"op":"identify","d":{"token":"<access token>"}}` within
-   10 s. The token is never put in the URL, so it does not end up in logs.
+1. Client sends `{"op":"identify","d":{"token":"<access token>",
+   "status"?:"online"}}` within 10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
-   remote_dms, privacy?, read_states, notification_settings,
-   heartbeat_interval_ms}}` (`privacy` only for users of this server).
+   remote_dms, privacy?, read_states, notification_settings, presences,
+   heartbeat_interval_ms}}` (`privacy` only for users of this server;
+   `presences` covers DM partners and the user, each guild carries the
+   `presences` of its members; offline users are left out).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
    server answers `HEARTBEAT_ACK` and closes the connection after 45 s
    without a heartbeat.
+4. Client may send `{"op":"presence","d":{"status":"online"|"idle"|"dnd"|"invisible"}}`
+   at any time (at most 5 per 10 s are applied).
+
+**Presence.** Each connection has a status (default `online`). Others see
+the combination of a user's connections on this server: `dnd` > `online` >
+`idle`; `invisible` connections don't count, and no connection means
+`offline`. Changes are sent as `PRESENCE_UPDATE {user_id, status}` to the
+user's guilds, DM partners and the user. Users of other servers are online
+here while they hold a gateway connection to this server. The status is
+kept in memory per process (like the event bus). Clients choose online,
+away, do not disturb (suppresses notifications) or invisible, and switch
+`online` to `idle` after 10 minutes without input.
 
 Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
@@ -628,7 +642,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
 `VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `MLS_WELCOME`,
-`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `USER_UPDATE` (a `User` whose display
+`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM
 partners), `DEVICES_UPDATE` (no payload: an
 encryption device was added to or removed from the user's account; sent by

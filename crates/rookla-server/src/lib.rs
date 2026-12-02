@@ -13,6 +13,7 @@ pub mod guard;
 pub mod ids;
 pub mod keys;
 pub mod metadata;
+pub mod presence;
 pub mod previews;
 pub mod ratelimit;
 pub mod routes;
@@ -75,6 +76,7 @@ pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<App
         tokens,
         bus: EventBus::new(),
         guard: guard::Guard::new(),
+        presence: presence::PresenceTracker::default(),
         limiter: Box::new(ratelimit::MemoryLimiter::default()),
         federation: federation::Federation::new(),
         voice,
