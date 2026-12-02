@@ -327,6 +327,27 @@ function DirectMessages() {
   );
 }
 
+/** Other servers that can't be reached right now. */
+function RemoteFailures() {
+  const { t } = useTranslation();
+  const failures = useSession((s) => s.remoteFailures);
+  const retry = useSession((s) => s.retryRemote);
+  const entries = Object.entries(failures);
+  if (!entries.length) return null;
+  return (
+    <ul className="remote-failures">
+      {entries.map(([server, f]) => (
+        <li key={server} className="connection status-closed" title={f.message}>
+          {f.retryAt === null ? t("status.remoteGaveUp", { server }) : t("status.remoteRetrying", { server })}{" "}
+          <button type="button" className="link-button" onClick={() => retry(server)}>
+            {t("status.retryNow")}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Sidebar() {
   const { t } = useTranslation();
   const guildId = useChat((s) => s.selection.guildId);
@@ -354,6 +375,7 @@ export function Sidebar() {
           </div>
         )}
         <div className={`connection status-${status}`}>{t(`status.${status}`)}</div>
+        <RemoteFailures />
         <div className="user-actions">
           <LanguageSwitcher />
           <button type="button" className="secondary" onClick={() => void signOut()}>

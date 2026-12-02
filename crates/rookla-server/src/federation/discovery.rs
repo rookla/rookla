@@ -10,7 +10,7 @@ use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use reqwest::Method;
 use rookla_proto::user_id::validate_server_name;
-use rookla_proto::WellKnown;
+use rookla_proto::{WellKnown, WellKnownDelegation};
 
 use super::http;
 use super::policy::FederationConfig;
@@ -55,15 +55,24 @@ impl DiscoveryCache {
 
     async fn fetch(&self, cfg: &FederationConfig, server: &str) -> Result<WellKnown, ApiError> {
         validate_server_name(server).map_err(|_| bad_peer("invalid server name"))?;
-        let scheme = if cfg.insecure_http { "http" } else { "https" };
-        let url = format!("{scheme}://{server}/.well-known/rookla");
-        let (status, body) =
-            http::send(cfg.insecure_http, Method::GET, &url, HeaderMap::new(), None).await?;
-        if !status.is_success() {
-            return Err(bad_peer(format!("discovery failed with HTTP {status}")));
-        }
-        let doc: WellKnown =
-            serde_json::from_slice(&body).map_err(|_| bad_peer("invalid discovery document"))?;
+        let mut host = server.to_owned();
+        let mut hops = 0;
+        let doc = loop {
+            let body = fetch_document(cfg, &host).await?;
+            match parse_document(&body)? {
+                Document::Full(doc) => break doc,
+                Document::Delegation(d) => {
+                    // The delegation must come from the server name itself.
+                    if hops > 0 || !d.server_name.eq_ignore_ascii_case(server) {
+                        return Err(bad_peer("invalid discovery delegation"));
+                    }
+                    validate_server_name(&d.delegate_to)
+                        .map_err(|_| bad_peer("invalid discovery delegation"))?;
+                    host = d.delegate_to;
+                    hops += 1;
+                }
+            }
+        };
         // A server can only speak for itself.
         if !doc.server_name.eq_ignore_ascii_case(server) {
             return Err(bad_peer("discovery document is for a different server"));
@@ -97,6 +106,31 @@ impl DiscoveryCache {
         let doc = self.fetch(cfg, server).await?;
         find_key(&doc, key_id).unwrap_or_else(|| Err(unknown_key()))
     }
+}
+
+async fn fetch_document(cfg: &FederationConfig, host: &str) -> Result<Vec<u8>, ApiError> {
+    let scheme = if cfg.insecure_http { "http" } else { "https" };
+    let url = format!("{scheme}://{host}/.well-known/rookla");
+    let (status, body) =
+        http::send(cfg.insecure_http, Method::GET, &url, HeaderMap::new(), None).await?;
+    if !status.is_success() {
+        return Err(bad_peer(format!("discovery failed with HTTP {status}")));
+    }
+    Ok(body.to_vec())
+}
+
+enum Document {
+    Full(WellKnown),
+    Delegation(WellKnownDelegation),
+}
+
+fn parse_document(body: &[u8]) -> Result<Document, ApiError> {
+    if let Ok(doc) = serde_json::from_slice::<WellKnown>(body) {
+        return Ok(Document::Full(doc));
+    }
+    serde_json::from_slice::<WellKnownDelegation>(body)
+        .map(Document::Delegation)
+        .map_err(|_| bad_peer("invalid discovery document"))
 }
 
 fn unknown_key() -> ApiError {

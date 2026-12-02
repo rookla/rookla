@@ -38,7 +38,10 @@
     "connecting": "Verbinde…",
     "reconnecting": "Verbindung verloren. Verbinde neu…",
     "connected": "Verbunden",
-    "closed": "Offline"
+    "closed": "Offline",
+    "remoteRetrying": "{{server}} ist nicht erreichbar. Neuer Versuch folgt…",
+    "remoteGaveUp": "{{server}} ist nicht erreichbar.",
+    "retryNow": "Jetzt erneut versuchen"
   },
   "rail": {
     "directMessages": "Direktnachrichten",
@@ -83,7 +86,8 @@
   },
   "members": {
     "title": "Mitglieder — {{count}}",
-    "owner": "Besitzer"
+    "owner": "Besitzer",
+    "fromServer": "von {{server}}"
   },
   "modal": {
     "createGuild": {
@@ -180,7 +184,8 @@
     "invalid_attachment": "Eine Datei konnte nicht gesendet werden. Bitte versuche es erneut.",
     "too_many_attachments": "Zu viele Dateien in einer Nachricht.",
     "quota_exceeded": "Dein Speicher auf diesem Server ist voll. Lösche alte Dateien oder warte, bis sie ablaufen.",
-    "storage_full": "Auf diesem Server ist kein Speicher für Dateien mehr frei."
+    "storage_full": "Auf diesem Server ist kein Speicher für Dateien mehr frei.",
+    "dm_hosted_elsewhere": "Mit dieser Person gibt es bereits eine Unterhaltung auf ihrem Server."
   },
   "settings": {
     "tabs": {

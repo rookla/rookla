@@ -59,6 +59,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/s2s/dm/block", post(receive_dm_block))
         .route("/s2s/profile", post(receive_profile))
         .route("/users/@me/remote-dms", get(my_remote_dms))
+        .route("/users/@me/federated-servers", get(my_servers))
+        .route(
+            "/users/@me/federated-servers/{server}",
+            axum::routing::delete(forget_server),
+        )
 }
 
 /// Records a one-time identifier. Returns false if it was already used.
@@ -276,6 +281,11 @@ async fn issue_token(
     }
     state.config.federation.check(&audience)?;
     remember_peer(&state, me, &audience).await?;
+    sqlx::query("UPDATE federation_peers SET reconnect = true WHERE user_id = $1 AND server = $2")
+        .bind(db_id(me))
+        .bind(&audience)
+        .execute(&state.db)
+        .await?;
     let handle = state.user_from_row(row.clone()).handle;
     let token = tokens::issue(
         &state,
@@ -475,6 +485,38 @@ pub async fn list_remote_dms(state: &AppState, user_id: Snowflake) -> ApiResult<
         .collect())
 }
 
+/// `GET /users/@me/federated-servers`: other servers the user opened
+/// sessions on (for reconnecting after a fresh login).
+async fn my_servers(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Vec<String>>> {
+    let servers = sqlx::query_scalar(
+        "SELECT server FROM federation_peers
+         WHERE user_id = $1 AND reconnect AND last_seen > now() - interval '180 days'
+         ORDER BY server",
+    )
+    .bind(db_id(me))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(servers))
+}
+
+/// `DELETE /users/@me/federated-servers/{server}`: no need to reconnect
+/// there (profile changes are still forwarded).
+async fn forget_server(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    axum::extract::Path(server): axum::extract::Path<String>,
+) -> ApiResult<Json<Empty>> {
+    sqlx::query("UPDATE federation_peers SET reconnect = false WHERE user_id = $1 AND server = $2")
+        .bind(db_id(me))
+        .bind(server.to_ascii_lowercase())
+        .execute(&state.db)
+        .await?;
+    Ok(Json(Empty {}))
+}
+
 async fn my_remote_dms(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -517,6 +559,23 @@ pub async fn prepare_remote_dm(
         if pair.is_some() {
             return Ok((sf(other), None));
         }
+    }
+    // The other side already hosts a DM with us: use that one.
+    let hosted_there: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM remote_dms
+                        WHERE user_id = $1 AND server = $2 AND with_handle = $3)",
+    )
+    .bind(db_id(me))
+    .bind(server)
+    .bind(recipient.to_string())
+    .fetch_one(&state.db)
+    .await?;
+    if hosted_there {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "dm_hosted_elsewhere",
+            "a DM with this user already exists on their server",
+        ));
     }
     let shares_guild = match existing {
         Some(other) => crate::api::privacy::shares_guild(state, me, sf(other)).await?,

@@ -458,6 +458,18 @@ async fn federated_direct_messages(db: PgPool) {
         )
         .await;
     assert_eq!(dms.len(), 1);
+
+    // Bob can't open a second DM with Alice hosted on his own server.
+    let (s, body) = b
+        .call(
+            Method::POST,
+            "/users/@me/channels",
+            Some(&bob.token),
+            Some(json!({"recipient": alice.handle})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "dm_hosted_elsewhere");
 }
 
 /// Builds the headers of a signed S2S request.
@@ -714,4 +726,106 @@ async fn moderation_applies_to_remote_users(db: PgPool) {
         .call(Method::GET, "/users/@me", Some(&alice.token), None)
         .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn concurrent_remote_dm_requests_create_one_channel(db: PgPool) {
+    let (a, b) = pair(db).await;
+    let alice = a.register_open("alice").await;
+    let bob = b.register_open("bob").await;
+    let open = || {
+        a.call(
+            Method::POST,
+            "/users/@me/channels",
+            Some(&alice.token),
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+        )
+    };
+    let results = futures_util::future::join_all((0..4).map(|_| open())).await;
+    let ids: Vec<String> = results
+        .iter()
+        .map(|(s, v)| {
+            assert_eq!(*s, StatusCode::OK, "{v}");
+            v["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    // Bob's server knows exactly that one channel.
+    let links: Vec<i64> = sqlx::query_scalar("SELECT channel_id FROM remote_dms")
+        .fetch_all(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].to_string(), ids[0]);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn discovery_follows_one_delegation(db: PgPool) {
+    // "example.org" (the delegator) only serves a delegation document; the
+    // real server A runs elsewhere but uses the delegator's name.
+    let delegator = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let name = format!("127.0.0.1:{}", delegator.local_addr().unwrap().port());
+    let db_b = second_database(&db, "b").await;
+    let a_name = name.clone();
+    let a = spawn_with(db, move |c| c.server_name = a_name).await;
+    let b = spawn(db_b).await;
+    let doc = json!({"server_name": name, "delegate_to": a.addr.to_string()});
+    let app = axum::Router::new().route(
+        "/.well-known/rookla",
+        axum::routing::get(move || {
+            let doc = doc.clone();
+            async move { axum::Json(doc) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(delegator, app).await.unwrap() });
+
+    let alice = a.register_open("alice").await;
+    assert!(alice.handle.ends_with(&format!(":{name}")));
+    // B verifies Alice's federation token with A's keys, found via delegation.
+    let token: FederationTokenResponse = a
+        .ok(
+            Method::POST,
+            "/federation/token",
+            &alice.token,
+            Some(json!({ "audience": b.server_name })),
+            StatusCode::OK,
+        )
+        .await;
+    let (status, body) = b
+        .call(
+            Method::POST,
+            "/federation/session",
+            None,
+            Some(json!({ "token": token.token })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["handle"], alice.handle);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn home_server_lists_federated_servers(db: PgPool) {
+    let (a, b) = pair(db).await;
+    let alice = a.register_open("alice").await;
+    let list = || {
+        a.call(
+            Method::GET,
+            "/users/@me/federated-servers",
+            Some(&alice.token),
+            None,
+        )
+    };
+    assert_eq!(list().await.1, json!([]));
+    remote_session(&a, &alice, &b).await;
+    assert_eq!(list().await.1, json!([b.server_name]));
+
+    let path = format!("/users/@me/federated-servers/{}", b.server_name);
+    let (s, _) = a
+        .call(Method::DELETE, &path, Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list().await.1, json!([]));
+    // A new session there lists it again.
+    federation_token(&a, &alice, &b).await;
+    assert_eq!(list().await.1, json!([b.server_name]));
 }

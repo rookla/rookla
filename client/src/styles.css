@@ -2282,3 +2282,9 @@ kbd {
 .actions.start {
   justify-content: flex-start;
 }
+
+.remote-failures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}

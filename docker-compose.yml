@@ -37,6 +37,11 @@ services:
     environment:
       ROOKLA_SERVER_NAME: server-a.localhost:8081
       ROOKLA_PUBLIC_URL: http://server-a.localhost:8081
+      # Same port inside and outside, so the server name works for browsers
+      # (*.localhost is loopback) and for the other server (network alias).
+      ROOKLA_BIND: 0.0.0.0:8081
+      # Plain http and private addresses between the two dev servers only.
+      ROOKLA_FEDERATION_INSECURE_HTTP: "true"
       DATABASE_URL: postgres://rookla:rookla-dev-only@postgres:5432/rookla_a
       ROOKLA_LIVEKIT_URL: ws://localhost:7880
       ROOKLA_LIVEKIT_API_URL: http://livekit:7880
@@ -44,7 +49,10 @@ services:
       ROOKLA_LIVEKIT_API_SECRET: rookla-dev-only-livekit-secret-change-me
     depends_on:
       postgres: { condition: service_healthy }
-    ports: ["127.0.0.1:8081:8080"]
+    ports: ["127.0.0.1:8081:8081"]
+    networks:
+      default:
+        aliases: [server-a.localhost]
     volumes: [server-a-data:/data]
 
   server-b:
@@ -52,6 +60,11 @@ services:
     environment:
       ROOKLA_SERVER_NAME: server-b.localhost:8082
       ROOKLA_PUBLIC_URL: http://server-b.localhost:8082
+      # Same port inside and outside, so the server name works for browsers
+      # (*.localhost is loopback) and for the other server (network alias).
+      ROOKLA_BIND: 0.0.0.0:8082
+      # Plain http and private addresses between the two dev servers only.
+      ROOKLA_FEDERATION_INSECURE_HTTP: "true"
       DATABASE_URL: postgres://rookla:rookla-dev-only@postgres:5432/rookla_b
       ROOKLA_LIVEKIT_URL: ws://localhost:7880
       ROOKLA_LIVEKIT_API_URL: http://livekit:7880
@@ -59,7 +72,10 @@ services:
       ROOKLA_LIVEKIT_API_SECRET: rookla-dev-only-livekit-secret-change-me
     depends_on:
       postgres: { condition: service_healthy }
-    ports: ["127.0.0.1:8082:8080"]
+    ports: ["127.0.0.1:8082:8082"]
+    networks:
+      default:
+        aliases: [server-b.localhost]
     volumes: [server-b-data:/data]
 
 volumes:

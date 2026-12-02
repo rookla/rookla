@@ -43,6 +43,15 @@ No authentication; CORS allowed from any origin without credentials.
 }
 ```
 
+**Delegation.** A server name can point to another host by serving
+`{"server_name": "example.org", "delegate_to": "chat.example.org"}` (host and
+optional port) instead. Servers and clients follow exactly one delegation;
+the delegate's document must carry the same `server_name` and must not
+delegate again.
+
+Reverse proxies must forward requests unchanged (no path rewriting):
+signed S2S requests cover the request path.
+
 `GET /health` returns `{"status":"ok","version":"<server version>"}`.
 
 ## Client API – *implemented*
@@ -663,7 +672,8 @@ after 10 s and accept at most 256 KiB.
 ### Discovery and keys
 
 A server fetches `https://{server}/.well-known/rookla` and caches it for
-10 minutes. The document's `server_name` must equal the requested server.
+10 minutes (following one delegation, see Discovery). The document's
+`server_name` must equal the requested server.
 Keys are looked up by `kid`; an unknown `kid` triggers one refetch (key
 rotation), at most every 30 s per server.
 
@@ -722,6 +732,17 @@ stores the link, answers `{ "display_name": "Bob" }` and sends Bob's clients
 contains these links as `remote_dms`; `GET /users/@me/remote-dms` lists them.
 Bob's client then opens a federated session at A, where the DM appears as a
 normal DM channel.
+
+A serializes concurrent DM requests for the same pair, so B only ever learns
+one channel id. If Bob later asks B for a DM with Alice while A already hosts
+one, B answers 409 `dm_hosted_elsewhere` (clients open the existing DM).
+
+The home server remembers on which servers a user opened federated sessions:
+`GET /users/@me/federated-servers` lists them (seen in the last 180 days), so
+clients reconnect there after a fresh login.
+`DELETE /users/@me/federated-servers/{server}` drops a server from that list
+(clients do this when nothing is left there); a new federation token for it
+adds it again.
 
 When Bob blocks or unblocks Alice, B tells A with the signed
 `POST /s2s/dm/block {channel_id, user: "@bob:B", blocked}`; A checks that

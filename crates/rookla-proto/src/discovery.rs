@@ -18,6 +18,18 @@ pub struct WellKnown {
     pub signing_keys: Vec<PublicSigningKey>,
 }
 
+/// Discovery delegation: served at `https://{server_name}/.well-known/rookla`
+/// instead of a [`WellKnown`] when the server runs on another host, e.g.
+/// `{"server_name": "example.org", "delegate_to": "chat.example.org"}`.
+/// The delegate's own document must name the same `server_name`. Only one
+/// hop is followed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WellKnownDelegation {
+    pub server_name: String,
+    /// Host (and optional port) serving the real discovery document.
+    pub delegate_to: String,
+}
+
 /// A server's public signing key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicSigningKey {

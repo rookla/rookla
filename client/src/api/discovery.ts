@@ -12,15 +12,36 @@ export function normalizeServerUrl(input: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
-export async function fetchWellKnown(serverUrl: string): Promise<WellKnown> {
-  const res = await fetch(`${normalizeServerUrl(serverUrl)}/.well-known/rookla`, {
+async function fetchDocument(baseUrl: string): Promise<Record<string, unknown>> {
+  const res = await fetch(`${baseUrl}/.well-known/rookla`, {
     headers: { Accept: "application/json" },
     credentials: "omit",
   });
   if (!res.ok) throw new Error(`discovery failed: HTTP ${res.status}`);
-  const doc = (await res.json()) as Partial<WellKnown>;
+  return (await res.json()) as Record<string, unknown>;
+}
+
+/** Host[:port] as allowed for a delegation target. */
+const HOST = /^[a-z0-9.-]+(:\d{1,5})?$/i;
+
+/**
+ * Fetches a server's discovery document. A server running on another host
+ * can publish `{"server_name", "delegate_to": "host[:port]"}` instead; one
+ * such hop is followed and the delegate must name the same server.
+ */
+export async function fetchWellKnown(serverUrl: string): Promise<WellKnown> {
+  const base = normalizeServerUrl(serverUrl);
+  let doc = await fetchDocument(base);
+  if (typeof doc.delegate_to === "string" && typeof doc.server_name === "string") {
+    const name = doc.server_name;
+    if (!HOST.test(doc.delegate_to)) throw new Error("invalid discovery delegation");
+    doc = await fetchDocument(`${new URL(base).protocol}//${doc.delegate_to}`);
+    if (typeof doc.server_name !== "string" || doc.server_name.toLowerCase() !== name.toLowerCase() || "delegate_to" in doc) {
+      throw new Error("invalid discovery delegation");
+    }
+  }
   if (typeof doc.server_name !== "string" || typeof doc.protocol_version !== "string") {
     throw new Error("not a Rookla discovery document");
   }
-  return doc as WellKnown;
+  return doc as unknown as WellKnown;
 }

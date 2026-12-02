@@ -68,7 +68,22 @@ pub async fn create_dm(
     state.rate_limit(&format!("dm:{me}"), state.config.limits.dms)?;
     // DMs with users of other servers are hosted here; their server is
     // notified first (and confirms the user exists).
-    let (other, preset_channel) = if req.recipient.server_name() != state.config.server_name {
+    let remote = req.recipient.server_name() != state.config.server_name;
+    // Concurrent requests for the same pair would each notify the other
+    // server with their own channel id, and only one channel would be
+    // created. Serialize them; the lock ends with the transaction (when
+    // `_pair_lock` is dropped at the end of the request).
+    let _pair_lock = if remote {
+        let mut tx = state.db.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("dm:{me}:{}", req.recipient))
+            .execute(&mut *tx)
+            .await?;
+        Some(tx)
+    } else {
+        None
+    };
+    let (other, preset_channel) = if remote {
         crate::federation::prepare_remote_dm(&state, me, &req.recipient).await?
     } else {
         let other: i64 =

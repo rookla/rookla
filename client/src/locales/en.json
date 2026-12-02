@@ -38,7 +38,10 @@
     "connecting": "Connecting…",
     "reconnecting": "Connection lost. Reconnecting…",
     "connected": "Connected",
-    "closed": "Offline"
+    "closed": "Offline",
+    "remoteRetrying": "Can't reach {{server}}. Retrying…",
+    "remoteGaveUp": "Can't reach {{server}}.",
+    "retryNow": "Retry now"
   },
   "rail": {
     "directMessages": "Direct messages",
@@ -83,7 +86,8 @@
   },
   "members": {
     "title": "Members — {{count}}",
-    "owner": "Owner"
+    "owner": "Owner",
+    "fromServer": "from {{server}}"
   },
   "modal": {
     "createGuild": {
@@ -180,7 +184,8 @@
     "invalid_attachment": "A file could not be sent. Please try again.",
     "too_many_attachments": "Too many files in one message.",
     "quota_exceeded": "You have used up your storage on this server. Delete old files or wait until they expire.",
-    "storage_full": "This server has no storage left for files."
+    "storage_full": "This server has no storage left for files.",
+    "dm_hosted_elsewhere": "A conversation with this person already exists on their server."
   },
   "settings": {
     "tabs": {

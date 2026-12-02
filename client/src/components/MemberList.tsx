@@ -25,6 +25,11 @@ export function MemberList({ guildId }: { guildId: string }) {
   const moderatable = (user: User) => (canKick || canBan) && user.id !== myId && user.id !== guild.owner_id;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name;
+  // Members whose account lives on another server than this guild.
+  const remoteServer = (handle: string) => {
+    const server = handle.slice(handle.indexOf(":") + 1);
+    return server && server !== guild.server ? server : null;
+  };
 
   return (
     <aside className="member-list" aria-label={t("members.title", { count: sorted.length })}>
@@ -32,6 +37,7 @@ export function MemberList({ guildId }: { guildId: string }) {
       <ul>
         {sorted.map((m) => {
           const roles = m.roles.map(roleName).filter(Boolean).join(", ");
+          const remote = remoteServer(m.user.handle);
           return (
             <li key={m.user.id} title={m.user.handle}>
               <button type="button" className="member-open" onClick={() => setCard(m.user)}>
@@ -42,6 +48,7 @@ export function MemberList({ guildId }: { guildId: string }) {
                     {m.user.id === guild.owner_id && <span className="badge">{t("members.owner")}</span>}
                     {blocked?.includes(m.user.handle) && <span className="badge">{t("privacy.blocked")}</span>}
                   </div>
+                  {remote && <div className="muted small member-server">{t("members.fromServer", { server: remote })}</div>}
                   {roles && <div className="muted small">{roles}</div>}
                 </div>
               </button>

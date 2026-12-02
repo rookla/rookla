@@ -107,9 +107,35 @@ Two federated servers plus Postgres, LiveKit and NATS:
 
 ```sh
 docker compose up --build
-# http://localhost:8081/.well-known/rookla
-# http://localhost:8082/.well-known/rookla
+# http://server-a.localhost:8081/.well-known/rookla
+# http://server-b.localhost:8082/.well-known/rookla
 ```
+
+The two servers reach each other under these names inside the Compose
+network and use plain HTTP (`ROOKLA_FEDERATION_INSECURE_HTTP`, dev only).
+
+### Running behind a reverse proxy
+
+- Forward requests **unchanged**: same path, no prefix stripping or
+  rewriting. Server-to-server requests are signed over the request path, so
+  a proxy that rewrites `/api/v0/...` breaks federation.
+- Set `ROOKLA_TRUSTED_PROXY` to the proxy's IP so rate limits see real
+  client addresses, and pass WebSocket upgrades for `/api/v0/gateway`.
+
+### Server name on another host (delegation)
+
+To use a short name like `example.org` while the server runs on
+`chat.example.org`, set `ROOKLA_SERVER_NAME=example.org` and
+`ROOKLA_PUBLIC_URL=https://chat.example.org`, and serve this file as
+`https://example.org/.well-known/rookla` (with
+`Access-Control-Allow-Origin: *` so web clients can read it):
+
+```json
+{"server_name": "example.org", "delegate_to": "chat.example.org"}
+```
+
+Servers and clients follow one such delegation and require the delegate's
+own document to name the same server.
 
 Checks (same as CI):
 

@@ -25,6 +25,10 @@ interface SessionState {
   status: GatewayStatus;
   /** Gateway status per server. */
   statuses: Record<string, GatewayStatus>;
+  /** Other servers that could not be reached, retried in the background. */
+  remoteFailures: Record<string, RemoteFailure>;
+  /** Retries a failed server right away. */
+  retryRemote: (server: string) => void;
   /** Restores stored sessions on startup. */
   restore: () => void;
   /** Discovers the server and logs in or registers. */
@@ -42,6 +46,26 @@ interface SessionState {
    */
   connectRemote: (server: string) => Promise<ApiClient>;
 }
+
+export interface RemoteFailure {
+  attempts: number;
+  /** When the next automatic attempt runs (ms epoch); null = given up. */
+  retryAt: number | null;
+  message: string;
+}
+
+/** Automatic attempts before waiting for the user to retry. */
+const MAX_REMOTE_ATTEMPTS = 8;
+
+/** Delay before retry `attempt` (1-based): 2 s, 6 s, 18 s, ... up to 5 min. */
+export function remoteRetryDelay(attempt: number): number {
+  return Math.min(2000 * 3 ** (attempt - 1), 5 * 60 * 1000);
+}
+
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Servers reconnected on startup, checked once for leftover content. */
+const restoring = new Set<string>();
 
 /** In-flight remote connections, to avoid opening two sessions at once. */
 const connecting = new Map<string, Promise<ApiClient>>();
@@ -78,6 +102,17 @@ export const useSession = create<SessionState>((set, get) => {
         .catch(() => {});
     }
 
+    // A server reconnected on startup where nothing is left (all guilds
+    // left, no DMs): don't reconnect there next time.
+    if (event.t === "READY" && restoring.delete(server)) {
+      const home = get().api;
+      const hostsDm = chat.remoteDms.some((d) => d.server === server);
+      if (home && !event.d.guilds.length && !event.d.dm_channels.length && !hostsDm) {
+        setRemoteServers(listRemoteServers().filter((s) => s !== server));
+        home.forgetFederatedServer(server).catch(() => {});
+      }
+    }
+
     // DMs hosted elsewhere: connect to their servers so they show up.
     if (server === chat.homeServer) {
       const servers =
@@ -86,11 +121,7 @@ export const useSession = create<SessionState>((set, get) => {
           : event.t === "REMOTE_DM_CREATE"
             ? [event.d.server]
             : [];
-      for (const remote of new Set(servers)) {
-        get()
-          .connectRemote(remote)
-          .catch(() => {});
-      }
+      for (const remote of new Set(servers)) ensureRemote(remote);
     }
   }
 
@@ -104,9 +135,7 @@ export const useSession = create<SessionState>((set, get) => {
       // The federated session expired or was revoked: drop it and open a
       // new one with a fresh federation token.
       stopServer(server);
-      get()
-        .connectRemote(server)
-        .catch(() => {});
+      ensureRemote(server);
     };
     const gateway = new Gateway(
       api,
@@ -142,11 +171,54 @@ export const useSession = create<SessionState>((set, get) => {
   function startHome(api: ApiClient) {
     useChat.getState().setHomeServer(api.serverName);
     start(api, true);
-    for (const server of listRemoteServers()) {
-      get()
-        .connectRemote(server)
-        .catch(() => {});
+    const reconnect = (servers: string[]) => {
+      for (const server of servers) {
+        if (server === api.serverName || get().clients[server] || retryTimers.has(server)) continue;
+        restoring.add(server);
+        ensureRemote(server);
+      }
+    };
+    reconnect(listRemoteServers());
+    // After a fresh login the local list is empty: ask the home server.
+    api
+      .federatedServers()
+      .then(reconnect)
+      .catch(() => {});
+  }
+
+  /** Connects to `server` in the background, retrying with backoff. */
+  function ensureRemote(server: string) {
+    const timer = retryTimers.get(server);
+    if (timer) {
+      clearTimeout(timer);
+      retryTimers.delete(server);
     }
+    get()
+      .connectRemote(server)
+      .then(() => {
+        if (!get().remoteFailures[server]) return;
+        set((s) => {
+          const { [server]: _done, ...rest } = s.remoteFailures;
+          void _done;
+          return { remoteFailures: rest };
+        });
+      })
+      .catch((err: unknown) => {
+        if (!get().api) return; // signed out meanwhile
+        const attempts = (get().remoteFailures[server]?.attempts ?? 0) + 1;
+        const delay = attempts < MAX_REMOTE_ATTEMPTS ? remoteRetryDelay(attempts) : null;
+        set((s) => ({
+          remoteFailures: {
+            ...s.remoteFailures,
+            [server]: {
+              attempts,
+              retryAt: delay === null ? null : Date.now() + delay,
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+        }));
+        if (delay !== null) retryTimers.set(server, setTimeout(() => ensureRemote(server), delay));
+      });
   }
 
   async function openRemote(server: string): Promise<ApiClient> {
@@ -192,6 +264,12 @@ export const useSession = create<SessionState>((set, get) => {
     gateways: {},
     status: "closed",
     statuses: {},
+    remoteFailures: {},
+
+    retryRemote: (server) => {
+      set((s) => ({ remoteFailures: { ...s.remoteFailures, [server]: { ...s.remoteFailures[server]!, retryAt: Date.now() } } }));
+      ensureRemote(server);
+    },
 
     restore: () => {
       if (get().api) return;
@@ -223,8 +301,11 @@ export const useSession = create<SessionState>((set, get) => {
       );
       await api?.logout();
       clearRemoteSessions();
+      for (const timer of retryTimers.values()) clearTimeout(timer);
+      retryTimers.clear();
+      restoring.clear();
       useChat.getState().reset();
-      set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed" });
+      set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
     },
 
     connectRemote: (server) => {
