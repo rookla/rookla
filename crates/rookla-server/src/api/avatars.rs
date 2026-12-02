@@ -75,6 +75,10 @@ pub async fn upload(
             "avatars must be PNG, JPEG, GIF or WebP images",
         ));
     }
+    let data = match crate::metadata::strip(&data) {
+        Some(clean) => clean.into(),
+        None => data,
+    };
     let digest = Sha256::digest(&data);
     let hash: String = digest
         .iter()

@@ -369,6 +369,11 @@ pub async fn upload(
     let sniffed = (!query.encrypted)
         .then(|| crate::previews::sniff_image(&data))
         .flatten();
+    // Location and camera details must not leave with the photo.
+    let data = match sniffed.and_then(|_| crate::metadata::strip(&data)) {
+        Some(clean) => Bytes::from(clean),
+        None => data,
+    };
     let content_type = if query.encrypted {
         "application/octet-stream".to_owned()
     } else if let Some(image) = sniffed {

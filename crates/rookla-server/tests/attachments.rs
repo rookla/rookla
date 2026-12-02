@@ -950,3 +950,75 @@ async fn range_requests_and_media_urls(db: PgPool) {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+/// A 40x20 JPEG with EXIF (orientation 6 = rotate 90°, plus a GPS marker).
+fn photo_with_exif() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8 * 6, y as u8 * 12, 50]));
+    let mut plain = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut plain),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let mut exif = b"Exif\0\0II\x2a\x00\x08\x00\x00\x00\x01\x00".to_vec();
+    exif.extend_from_slice(&[0x12, 0x01, 0x03, 0x00, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+    exif.extend_from_slice(b"GPS 52.5N 13.4E");
+    let mut out = plain[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(&exif);
+    out.extend_from_slice(&plain[2..]);
+    out
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn strips_image_metadata(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, _bob, _, channel) = setup(&srv).await;
+    let photo = photo_with_exif();
+    let res = srv
+        .http
+        .post(srv.url(&format!(
+            "/api/v0/channels/{channel}/attachments?filename=p.jpg"
+        )))
+        .bearer_auth(&alice.token)
+        .body(photo.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let att: Attachment = res.json().await.unwrap();
+    // Orientation still applies: shown as 20x40.
+    assert_eq!((att.width, att.height), (Some(20), Some(40)));
+    assert!(att.size < photo.len() as u64);
+    let bytes = download(&srv, &alice.token, att.id)
+        .await
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.len() as u64, att.size);
+    assert!(!bytes.windows(3).any(|w| w == b"GPS"));
+    assert!(image::load_from_memory(&bytes).is_ok());
+
+    // Avatars too.
+    let res = srv
+        .http
+        .put(srv.url("/api/v0/users/@me/avatar"))
+        .bearer_auth(&alice.token)
+        .body(photo)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let me: User = res.json().await.unwrap();
+    let hash = me.avatar.unwrap();
+    let res = srv
+        .http
+        .get(srv.url(&format!("/api/v0/avatars/alice/{hash}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.bytes().await.unwrap();
+    assert!(!bytes.windows(3).any(|w| w == b"GPS"));
+}

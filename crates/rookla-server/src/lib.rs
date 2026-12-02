@@ -12,6 +12,7 @@ pub mod gateway;
 pub mod guard;
 pub mod ids;
 pub mod keys;
+pub mod metadata;
 pub mod previews;
 pub mod ratelimit;
 pub mod routes;

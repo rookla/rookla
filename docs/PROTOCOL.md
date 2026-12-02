@@ -226,9 +226,12 @@ Uploads return an `Attachment {id, filename, size, content_type,
 encrypted, expires_at, expired, width, height, thumbnail}`; sending `attachments: [ids]` with a
 message (also allowed with empty `content`; encrypted messages send them in
 `encrypted.attachments`) attaches them, at most 10. Unsent uploads are
-deleted after an hour. Images are recognised by their bytes; everything
-else is served as `application/octet-stream` download with `nosniff` and a
-sandboxing CSP. `expires_in` (seconds) is capped by the operator's
+deleted after an hour. Images are recognised by their bytes and stored
+without metadata (EXIF/XMP/IPTC, text chunks; the JPEG orientation is
+kept), so `size` can be smaller than the upload; clients strip encrypted
+images the same way before encrypting. Images and declared audio/video are
+served inline with their type; everything else as `application/octet-stream`
+download. All files come with `nosniff` and a sandboxing CSP. `expires_in` (seconds) is capped by the operator's
 `ROOKLA_ATTACHMENT_MAX_AGE`, which also applies when none is given;
 expired files are deleted and reported as `expired` (410
 `attachment_expired` on download).

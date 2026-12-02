@@ -1,0 +1,6 @@
+[env]
+# Every server integration test creates and drops its own Postgres database
+# (#[sqlx::test]). With one thread per core, those setups and teardowns pile
+# up and some stall for ~30 s; 8 threads run the whole suite faster.
+# An explicit RUST_TEST_THREADS in the environment still wins.
+RUST_TEST_THREADS = { value = "8", force = false }

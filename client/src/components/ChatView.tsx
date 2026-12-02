@@ -38,6 +38,7 @@ import { uploadAttachment } from "../api/files";
 import { encryptFile } from "../e2ee/files";
 import type { FileRef } from "../e2ee/payload";
 import { inspectImage } from "../media";
+import { cleanFileBytes } from "../metadata";
 import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
 import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
@@ -432,7 +433,9 @@ export function ChatView() {
       for (const f of files) {
         progress(f.key, 0);
         if (channel.encrypted) {
-          const enc = await encryptFile(await f.file.arrayBuffer());
+          // Location and camera details must not leave with the photo.
+          const plain = await cleanFileBytes(f.file);
+          const enc = await encryptFile(plain);
           const uploaded = await uploadAttachment(api, channel.id, enc.ciphertext, {
             // The real name stays inside the encrypted message.
             filename: "file",
@@ -441,7 +444,7 @@ export function ChatView() {
             onProgress: (v) => progress(f.key, v),
           });
           ids.push(uploaded.id);
-          const ref: FileRef = { id: uploaded.id, name: f.file.name, type: f.file.type, size: f.file.size, key: enc.key, iv: enc.iv };
+          const ref: FileRef = { id: uploaded.id, name: f.file.name, type: f.file.type, size: plain.byteLength, key: enc.key, iv: enc.iv };
           // The server can't make previews of ciphertext: send our own.
           const image = await inspectImage(f.file);
           if (image) {
