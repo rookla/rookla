@@ -29,7 +29,7 @@ use crate::cert::{self, ServerKeys};
 use crate::{storage, Error};
 
 /// The only ciphersuite Rookla uses.
-pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519;
 const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ED25519;
 /// Plaintexts are padded to a multiple of this to hide their exact length.
 const PADDING: usize = 64;
@@ -168,9 +168,22 @@ fn join_config() -> MlsGroupJoinConfig {
         .build()
 }
 
+/// Leaf node capabilities: the ciphersuite (the post-quantum ones aren't in
+/// OpenMLS' defaults) and the key package extensions in use.
+fn capabilities() -> Capabilities {
+    Capabilities::new(
+        None,
+        Some(&[CIPHERSUITE]),
+        Some(&[ExtensionType::LastResort]),
+        None,
+        None,
+    )
+}
+
 fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
         .ciphersuite(CIPHERSUITE)
+        .capabilities(capabilities())
         .wire_format_policy(MIXED_CIPHERTEXT_WIRE_FORMAT_POLICY)
         .padding_size(PADDING)
         .max_past_epochs(rookla_proto::e2ee::limits::PAST_EPOCHS as usize)
@@ -307,14 +320,7 @@ impl Device {
         let mut issued = Vec::with_capacity(count);
         let packages = (0..count)
             .map(|_| {
-                // Key package extensions must be listed in the capabilities.
-                let mut builder = KeyPackage::builder().leaf_node_capabilities(Capabilities::new(
-                    None,
-                    None,
-                    Some(&[ExtensionType::LastResort]),
-                    None,
-                    None,
-                ));
+                let mut builder = KeyPackage::builder().leaf_node_capabilities(capabilities());
                 if last_resort {
                     builder = builder.mark_as_last_resort();
                 }
@@ -620,6 +626,11 @@ impl Device {
             .with_config(join_config())
             .build_group(&self.provider, info, self.credential()?)
             .map_err(mls)?
+            .leaf_node_parameters(
+                LeafNodeParameters::builder()
+                    .with_capabilities(capabilities())
+                    .build(),
+            )
             .load_psks(self.provider.storage())
             .map_err(mls)?
             .build(
