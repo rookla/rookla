@@ -23,7 +23,7 @@
     "livekit-client": "^2.25.0",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.87.0",
-    "qrcode-generator": "^1.4.4",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-i18next": "^18.0.3",
