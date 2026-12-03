@@ -6,7 +6,10 @@ import react from "@vitejs/plugin-react";
 const CSP = [
   "default-src 'self'",
   "connect-src 'self' http: https: ws: wss:",
-  "img-src 'self' data:",
+  // Attachments, avatars and link previews are loaded with the access token
+  // and shown as blob: URLs; media also streams from the (other) server.
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob: mediastream: http: https:",
   "style-src 'self'",
   // WebAssembly (end-to-end encryption) needs 'wasm-unsafe-eval'; it does
   // not allow eval() of JavaScript.
