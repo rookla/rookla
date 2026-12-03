@@ -166,6 +166,14 @@ pub fn fingerprint(dir: &Path) -> Option<String> {
 
 /// The readable part of an ACME error: Let's Encrypt's `detail` text if
 /// the error contains its problem document, else the error shortened.
+/// Pause after the `failures`-th failed certificate order in a row: at
+/// most four failed validations in the first hour, then one per hour (Let's
+/// Encrypt allows five per hour and domain).
+pub fn acme_retry_delay(failures: usize) -> std::time::Duration {
+    const MINUTES: [u64; 5] = [2, 10, 20, 30, 60];
+    std::time::Duration::from_secs(60 * MINUTES[failures.min(MINUTES.len() - 1)])
+}
+
 pub fn acme_detail(error: &str) -> String {
     // The problem document is quoted (escaped) inside the error text.
     let mut unescaped = error.replace("\\n", " ");
@@ -220,9 +228,11 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
             let challenge = state.challenge_rustls_config_with_provider(provider());
             let logs = logs.clone();
             tasks.push(tokio::spawn(async move {
+                let mut failures = 0usize;
                 while let Some(event) = state.next().await {
                     match event {
                         Ok(ok) => {
+                            failures = 0;
                             logs.push("host", format!("certificate: {ok:?}"));
                             if matches!(
                                 ok,
@@ -239,6 +249,20 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
                             if !ready {
                                 let _ = tls_tx.send(TlsStatus::Error(acme_detail(&text)));
                             }
+                            // rustls-acme retries after 1, 2, 4, 8 … seconds,
+                            // which uses up Let's Encrypt's limit of five failed
+                            // validations per hour within half a minute when the
+                            // router or firewall isn't ready yet. Wait longer.
+                            let wait = acme_retry_delay(failures);
+                            failures += 1;
+                            logs.push(
+                                "host",
+                                format!(
+                                    "certificate: next attempt in {} minutes",
+                                    wait.as_secs() / 60
+                                ),
+                            );
+                            tokio::time::sleep(wait).await;
                         }
                     }
                 }
@@ -494,6 +518,22 @@ mod tests {
         assert_eq!(route("/rtc", false), Route::Web);
         assert_eq!(route("/", true), Route::Web);
         assert_eq!(route("/assets/a.js", true), Route::Web);
+    }
+
+    #[test]
+    fn acme_retries_stay_under_the_limit() {
+        // Failed attempts at t = 0 and after each pause, within one hour.
+        let mut t = 0;
+        let mut in_first_hour = 1;
+        for i in 0.. {
+            t += acme_retry_delay(i).as_secs();
+            if t >= 3600 {
+                break;
+            }
+            in_first_hour += 1;
+        }
+        assert!(in_first_hour < 5, "{in_first_hour} attempts");
+        assert_eq!(acme_retry_delay(99).as_secs(), 3600);
     }
 
     #[test]
