@@ -10,6 +10,9 @@
 # Expects the clone in $DIR/src (DIR defaults to /opt/rookla) and an
 # existing .env. Images are tagged ghcr.io/<owner>/rookla-*:local.
 set -eu
+# Run from a neutral directory: the caller's may not be readable for the
+# service user (find and docker would fail).
+cd /
 
 DIR="${ROOKLA_DIR:-/opt/rookla}"
 BRANCH=main
