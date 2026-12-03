@@ -24,7 +24,7 @@
       "csp": {
         "default-src": "'self'",
         "connect-src": "'self' ipc: http://ipc.localhost http: https: ws: wss:",
-        "img-src": "'self' data:",
+        "img-src": "'self' data: blob:",
         "media-src": "'self' blob: mediastream: http: https:",
         "style-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
