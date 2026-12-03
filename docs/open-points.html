@@ -302,7 +302,7 @@ const ITEMS = [
   { area: "Self-hosting (M7)", status: "done", priority: "normal", title: "Alternative: one-command install on VPS / Raspberry Pi",
     note: "Done: deploy/install.sh sets up PostgreSQL, the server image, Caddy with the web client (ghcr rookla-web image) and automatic HTTPS, and optionally LiveKit with generated keys (STUN for the public address, /rtc on the same domain); re-running keeps .env. Images are multi-arch (amd64/arm64) from the release workflow. See OPERATOR_GUIDE \"Quick install\"." },
   { area: "Self-hosting (M7)", status: "open", priority: "low", title: "Code signing for Windows/macOS installers",
-    note: "Unsigned installers trigger SmartScreen/Gatekeeper warnings, which hurts the 'just double-click' goal. Cost and process to decide." },
+    note: "Decided 2026-12-03: no paid certificates for now. Installers ship unsigned (SmartScreen: 'More info → Run anyway'; macOS: right-click → Open), documented for users. The Tauri updater signature is free and stays. Once the repo is public, check free open-source signing (e.g. SignPath Foundation for Windows)." },
   { area: "Later milestones", status: "open", priority: "normal", title: "One-click self-hosting (M7)",
     note: "Goal: a small group double-clicks an installer on Windows and has a running instance. Server app (Tauri) with setup wizard and tray icon; embedded database (bundled Postgres or SQLite backend); LiveKit started as a sidecar with generated keys; reachability via UPnP port forwarding or public IPv6 with a self-test, or LAN-only mode; own domain with automatic ACME TLS; built-in backup and updates. Decided 2026-12-03: bundled Postgres, no relay/tunnel, no project subdomains; CGNAT users use a VPS/Raspberry Pi with install.sh." },
 
