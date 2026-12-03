@@ -15,6 +15,7 @@ set -euo pipefail
 
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-/backup/restic}"
 export RESTIC_PASSWORD_FILE=/etc/rookla-backup/restic-password
+export RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/rookla-backup}"
 DIR=/opt/rookla
 STAGE=/var/lib/rookla-backup
 PUSH_URL_FILE=/etc/rookla-backup/push-url
