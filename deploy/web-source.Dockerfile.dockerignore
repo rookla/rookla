@@ -1,0 +1,7 @@
+target
+data
+.git
+client/node_modules
+client/dist
+client/src/e2ee/pkg
+client/src-tauri/target

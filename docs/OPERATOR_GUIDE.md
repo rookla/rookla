@@ -51,6 +51,14 @@ Back up `/opt/rookla/.env`, the database and the `data` volume (see
 Backups): `docker compose exec postgres pg_dump -U rookla -Fc rookla > rookla.dump`
 and `docker run --rm -v rookla_data:/data -v "$PWD":/out alpine tar czf /out/rookla-data.tgz -C /data .`.
 
+Building from source instead of pulling released images (e.g. from a
+private clone): clone the repository to `/opt/rookla/src`, run `install.sh`
+once with `ROOKLA_VERSION=local --no-pull` after building, and update with
+`sh /opt/rookla/src/deploy/update-from-source.sh`. It pulls the clone,
+builds `rookla-server:local` and `rookla-web:local`
+(`deploy/web-source.Dockerfile`), copies `website/` to `/opt/rookla/site`
+and re-runs `install.sh`.
+
 The rest of this guide explains the parts for custom setups.
 
 ## What a server consists of
