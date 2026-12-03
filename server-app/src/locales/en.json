@@ -117,7 +117,10 @@
     "upnp_external_private": "The router reports {{public}}, which isn't a public address: another router sits in front of it, or your provider shares the address (CGNAT/DS-Lite).",
     "upnp_external_failed": "The router didn't report its public address ({{error}}).",
     "upnp_mapping_ok": "The router accepts port forwardings to {{local}} (a test forwarding was created and removed).",
-    "upnp_mapping_denied": "The router refuses port forwardings to {{local}} ({{error}}). Allow them for this computer (FRITZ!Box: Internet → Permit Access → Port Sharing → this device → \"Permit independent port sharing for this device\")."
+    "upnp_mapping_denied": "The router refuses port forwardings to {{local}} ({{error}}). Allow them for this computer (FRITZ!Box: Internet → Permit Access → Port Sharing → this device → \"Permit independent port sharing for this device\").",
+    "upnp_pinhole_ok": "The router opens IPv6 ports for {{address}} (a test pinhole was created). For opening IPv6 ports by hand, this computer's interface ID is {{iid}}.",
+    "upnp_pinhole_failed": "The router doesn't open IPv6 ports for {{address}} automatically ({{error}}). IPv4 is enough for most; to also allow IPv6, open the ports by hand for interface ID {{iid}} (FRITZ!Box: Port Sharing → this device → IPv6 → enter {{iid}} as the IPv6 interface ID; the one the FRITZ!Box suggests can be outdated).",
+    "upnp_pinhole_unsupported": "The router can't open IPv6 ports automatically. To allow IPv6, open the ports by hand for interface ID {{iid}} ({{address}})."
   },
   "invite": {
     "text": "Send someone a link: they open it, create an account and can then use the Rookla app or the browser.",

@@ -232,14 +232,15 @@ async fn forward_once(
             Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
+    let gateway6 = if ipv6_targets.is_empty() {
+        None
+    } else {
+        route_info().await.gateway6
+    };
     for addr in ipv6_targets {
         let mut ok = true;
         for p in ports {
-            let target = SocketAddrV6::new(*addr, p.port, 0, 0);
-            if let Err(e) = gateway
-                .add_pinhole(p.protocol.igd(), target, LEASE_SECS)
-                .await
-            {
+            if let Err(e) = add_pinhole(&gateway, gateway6, *addr, *p, LEASE_SECS).await {
                 ok = false;
                 logs.push("host", format!("UPnP IPv6 pinhole for {addr}: {e}"));
                 break;
@@ -505,12 +506,20 @@ fn parse_schema(xml: &str) -> Option<HashMap<String, Vec<String>>> {
 
 // --- Default gateway and network profile ------------------------------------
 
-/// The IPv4 default gateway and, on Windows, the network profile of its
-/// interface (`Public`, `Private` or `DomainAuthenticated`).
-#[derive(Debug, Default, Clone)]
+/// What this computer knows about its way to the router.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RouteInfo {
+    /// The IPv4 default gateway.
     pub gateway: Option<IpAddr>,
+    /// On Windows, the network profile of its interface (`Public`,
+    /// `Private` or `DomainAuthenticated`).
     pub profile: Option<String>,
+    /// The IPv6 default gateway (usually link-local) and the index of the
+    /// interface it is reached on.
+    pub gateway6: Option<(Ipv6Addr, u32)>,
+    /// Global IPv6 addresses that are not temporary (privacy) addresses:
+    /// the ones to open for incoming connections.
+    pub stable_ipv6: Vec<Ipv6Addr>,
 }
 
 pub async fn route_info() -> RouteInfo {
@@ -523,13 +532,25 @@ async fn default_gateway() -> Option<IpAddr> {
     route_info().await.gateway
 }
 
+fn is_global_v6(ip: &Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xe000) == 0x2000
+}
+
 #[cfg(windows)]
 async fn route_info_inner() -> RouteInfo {
-    const SCRIPT: &str = "$r = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' \
-        -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' } | \
+    const SCRIPT: &str = "$ErrorActionPreference = 'SilentlyContinue'; \
+        $r = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | \
+        Where-Object { $_.NextHop -ne '0.0.0.0' } | \
         Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1; \
-        if ($r) { $p = Get-NetConnectionProfile -InterfaceIndex $r.ifIndex \
-        -ErrorAction SilentlyContinue; \"$($r.NextHop)|$($p.NetworkCategory)\" }";
+        if ($r) { $p = Get-NetConnectionProfile -InterfaceIndex $r.ifIndex; \
+        \"v4|$($r.NextHop)|$($p.NetworkCategory)\" }; \
+        $r6 = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' | \
+        Where-Object { $_.NextHop -ne '::' } | \
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1; \
+        if ($r6) { \"v6|$($r6.NextHop)|$($r6.ifIndex)\"; \
+        Get-NetIPAddress -AddressFamily IPv6 -InterfaceIndex $r6.ifIndex | \
+        Where-Object { $_.SuffixOrigin -ne 'Random' -and $_.AddressState -eq 'Preferred' } | \
+        ForEach-Object { \"addr|$($_.IPAddress)\" } }";
     let mut cmd = crate::process::command(std::path::Path::new("powershell"));
     cmd.args([
         "-NoProfile",
@@ -545,26 +566,57 @@ async fn route_info_inner() -> RouteInfo {
     parse_windows_route(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Lines `v4|<gateway>|<profile>`, `v6|<gateway>|<ifindex>`, `addr|<ip>`.
 #[cfg(any(windows, test))]
 fn parse_windows_route(out: &str) -> RouteInfo {
-    let line = out.lines().map(str::trim).find(|l| l.contains('|'));
-    let Some((gw, profile)) = line.and_then(|l| l.split_once('|')) else {
-        return RouteInfo::default();
-    };
-    RouteInfo {
-        gateway: gw.trim().parse().ok(),
-        profile: Some(profile.trim().to_owned()).filter(|p| !p.is_empty()),
+    let mut info = RouteInfo::default();
+    for line in out.lines().map(str::trim) {
+        let f: Vec<&str> = line.split('|').map(str::trim).collect();
+        match f.as_slice() {
+            ["v4", gw, profile] => {
+                info.gateway = gw.parse().ok();
+                info.profile = Some((*profile).to_owned()).filter(|p| !p.is_empty());
+            }
+            ["v6", gw, index] => {
+                if let (Ok(gw), Ok(index)) = (gw.parse(), index.parse()) {
+                    info.gateway6 = Some((gw, index));
+                }
+            }
+            ["addr", ip] => {
+                if let Ok(ip) = ip.parse::<Ipv6Addr>() {
+                    if is_global_v6(&ip) {
+                        info.stable_ipv6.push(ip);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    info
 }
 
 #[cfg(target_os = "linux")]
 async fn route_info_inner() -> RouteInfo {
-    let table = tokio::fs::read_to_string("/proc/net/route")
-        .await
-        .unwrap_or_default();
+    let read =
+        |p: &'static str| async move { tokio::fs::read_to_string(p).await.unwrap_or_default() };
+    let (v4, v6, addrs) = tokio::join!(
+        read("/proc/net/route"),
+        read("/proc/net/ipv6_route"),
+        read("/proc/net/if_inet6")
+    );
+    let gateway6 = parse_proc_ipv6_route(&v6).and_then(|(gw, name)| {
+        let index = if_addrs::get_if_addrs()
+            .ok()?
+            .into_iter()
+            .find(|i| i.name == name)?
+            .index?;
+        Some((gw, index))
+    });
     RouteInfo {
-        gateway: parse_proc_route(&table),
+        gateway: parse_proc_route(&v4),
         profile: None,
+        gateway6,
+        stable_ipv6: parse_if_inet6(&addrs),
     }
 }
 
@@ -585,22 +637,76 @@ fn parse_proc_route(table: &str) -> Option<IpAddr> {
         .map(|(_, ip)| IpAddr::V4(ip))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn hex_v6(s: &str) -> Option<Ipv6Addr> {
+    u128::from_str_radix(s, 16).ok().map(Ipv6Addr::from)
+}
+
+/// Default route of `/proc/net/ipv6_route`: gateway and interface name.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_ipv6_route(table: &str) -> Option<(Ipv6Addr, String)> {
+    table
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (hex_v6(f.first()?)?.is_unspecified() && *f.get(1)? == "00").then_some(())?;
+            let gw = hex_v6(f.get(4)?)?;
+            let metric = u32::from_str_radix(f.get(5)?, 16).ok()?;
+            let name = (*f.get(9)?).to_owned();
+            (!gw.is_unspecified()).then_some((metric, gw, name))
+        })
+        .min_by_key(|(metric, _, _)| *metric)
+        .map(|(_, gw, name)| (gw, name))
+}
+
+/// Global, non-temporary addresses of `/proc/net/if_inet6`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_if_inet6(table: &str) -> Vec<Ipv6Addr> {
+    const TEMPORARY: u32 = 0x01;
+    const DEPRECATED: u32 = 0x20;
+    table
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let ip = hex_v6(f.first()?)?;
+            let flags = u32::from_str_radix(f.get(4)?, 16).ok()?;
+            (is_global_v6(&ip) && flags & (TEMPORARY | DEPRECATED) == 0).then_some(ip)
+        })
+        .collect()
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 async fn route_info_inner() -> RouteInfo {
-    let out = tokio::process::Command::new("route")
-        .args(["-n", "get", "default"])
-        .output()
-        .await;
-    let gateway = out.ok().and_then(|o| {
-        String::from_utf8_lossy(&o.stdout).lines().find_map(|l| {
-            l.trim()
-                .strip_prefix("gateway:")
-                .and_then(|g| g.trim().parse().ok())
-        })
+    async fn route(args: &[&str]) -> String {
+        tokio::process::Command::new("route")
+            .args(args)
+            .output()
+            .await
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+    let field = |out: &str, name: &str| {
+        out.lines()
+            .find_map(|l| l.trim().strip_prefix(name).map(|v| v.trim().to_owned()))
+    };
+    let v4 = route(&["-n", "get", "default"]).await;
+    let v6 = route(&["-n", "get", "-inet6", "default"]).await;
+    let gateway6 = field(&v6, "gateway:").and_then(|g| {
+        let addr: Ipv6Addr = g.split('%').next()?.parse().ok()?;
+        let name = field(&v6, "interface:")?;
+        let index = if_addrs::get_if_addrs()
+            .ok()?
+            .into_iter()
+            .find(|i| i.name == name)?
+            .index?;
+        Some((addr, index))
     });
     RouteInfo {
-        gateway,
+        gateway: field(&v4, "gateway:").and_then(|g| g.parse().ok()),
         profile: None,
+        gateway6,
+        // Temporary addresses can't be told apart here.
+        stable_ipv6: global_ipv6(),
     }
 }
 
@@ -608,6 +714,180 @@ async fn route_info_inner() -> RouteInfo {
 /// router's answers to the UPnP search and connections from other devices.
 pub fn is_public(info: &RouteInfo) -> bool {
     info.profile.as_deref() == Some("Public")
+}
+
+/// The interface identifier (last 64 bits) of an address, like
+/// `::274:658f:ac82:87c6`: what routers such as the FRITZ!Box ask for when
+/// opening IPv6 ports by hand.
+pub fn interface_id(ip: Ipv6Addr) -> String {
+    let s = ip.segments();
+    Ipv6Addr::new(0, 0, 0, 0, s[4], s[5], s[6], s[7]).to_string()
+}
+
+// --- IPv6 pinholes ----------------------------------------------------------
+
+/// Opens a pinhole for `target` through the router's
+/// `WANIPv6FirewallControl` service. IGD2 routers only accept a pinhole for
+/// the address the request comes from, so it is sent over IPv6 from
+/// `target` itself to the router's IPv6 address; only if that can't connect
+/// is the IPv4 path of `igd-next` tried. Returns the pinhole's id.
+async fn add_pinhole(
+    gateway: &Gateway<Tokio>,
+    gateway6: Option<(Ipv6Addr, u32)>,
+    target: Ipv6Addr,
+    port: Port,
+    lease: u32,
+) -> Result<u16, String> {
+    let Some(control) = gateway.ipv6_firewall_control_url.as_deref() else {
+        return Err("the router has no IPv6 firewall service".into());
+    };
+    let protocol = match port.protocol {
+        Protocol::Tcp => 6,
+        Protocol::Udp => 17,
+    };
+    let body = format!(
+        "<RemoteHost></RemoteHost><RemotePort>0</RemotePort>\
+         <InternalClient>{target}</InternalClient><InternalPort>{}</InternalPort>\
+         <Protocol>{protocol}</Protocol><LeaseTime>{lease}</LeaseTime>",
+        port.port
+    );
+    if let Some(router) = gateway6 {
+        match soap6(gateway, control, router, target, "AddPinhole", &body).await {
+            Ok(resp) => {
+                return tag(&resp, "UniqueID")
+                    .and_then(|id| id.parse().ok())
+                    .ok_or_else(|| soap_error(&resp));
+            }
+            Err(Soap6Error::Rejected(e)) => return Err(e),
+            Err(Soap6Error::Connect(e)) => {
+                return ipv4_pinhole(gateway, target, port, lease)
+                    .await
+                    .map_err(|e4| format!("{e4} (over IPv6: {e})"));
+            }
+        }
+    }
+    ipv4_pinhole(gateway, target, port, lease).await
+}
+
+async fn ipv4_pinhole(
+    gateway: &Gateway<Tokio>,
+    target: Ipv6Addr,
+    port: Port,
+    lease: u32,
+) -> Result<u16, String> {
+    gateway
+        .add_pinhole(
+            port.protocol.igd(),
+            SocketAddrV6::new(target, port.port, 0, 0),
+            lease,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn delete_pinhole(
+    gateway: &Gateway<Tokio>,
+    gateway6: Option<(Ipv6Addr, u32)>,
+    target: Ipv6Addr,
+    id: u16,
+) {
+    if let (Some(control), Some(router)) = (gateway.ipv6_firewall_control_url.as_deref(), gateway6)
+    {
+        let body = format!("<UniqueID>{id}</UniqueID>");
+        let _ = soap6(gateway, control, router, target, "DeletePinhole", &body).await;
+    }
+}
+
+enum Soap6Error {
+    /// The router couldn't be reached over IPv6.
+    Connect(String),
+    /// The router answered with an error.
+    Rejected(String),
+}
+
+fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
+    let len = xml[start..].find('<')?;
+    Some(xml[start..start + len].trim())
+}
+
+fn soap_error(resp: &str) -> String {
+    match (tag(resp, "errorCode"), tag(resp, "errorDescription")) {
+        (Some(code), Some(desc)) => format!("UPnP error {code}: {desc}"),
+        (Some(code), None) => format!("UPnP error {code}"),
+        _ => "unexpected answer from the router".into(),
+    }
+}
+
+/// One SOAP request to the IPv6 firewall service over IPv6, from `source`.
+async fn soap6(
+    gateway: &Gateway<Tokio>,
+    control: &str,
+    (router, scope): (Ipv6Addr, u32),
+    source: Ipv6Addr,
+    action: &str,
+    args: &str,
+) -> Result<String, Soap6Error> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // The control URL is either a path on the gateway or an absolute URL.
+    let (port, path) = match reqwest::Url::parse(control) {
+        Ok(url) => (
+            url.port_or_known_default().unwrap_or(80),
+            match url.query() {
+                Some(q) => format!("{}?{q}", url.path()),
+                None => url.path().to_owned(),
+            },
+        ),
+        Err(_) => (gateway.addr.port(), control.to_owned()),
+    };
+    let scope = if (router.segments()[0] & 0xffc0) == 0xfe80 {
+        scope
+    } else {
+        0
+    };
+    let service = "urn:schemas-upnp-org:service:WANIPv6FirewallControl:1";
+    let body = format!(
+        "<?xml version=\"1.0\"?>\
+         <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+         <s:Body><u:{action} xmlns:u=\"{service}\">{args}</u:{action}></s:Body></s:Envelope>"
+    );
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: [{router}]:{port}\r\n\
+         Content-Type: text/xml; charset=\"utf-8\"\r\n\
+         SOAPAction: \"{service}#{action}\"\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let exchange = async {
+        let socket =
+            tokio::net::TcpSocket::new_v6().map_err(|e| Soap6Error::Connect(e.to_string()))?;
+        socket
+            .bind(SocketAddr::V6(SocketAddrV6::new(source, 0, 0, 0)))
+            .map_err(|e| Soap6Error::Connect(e.to_string()))?;
+        let mut stream = socket
+            .connect(SocketAddr::V6(SocketAddrV6::new(router, port, 0, scope)))
+            .await
+            .map_err(|e| Soap6Error::Connect(e.to_string()))?;
+        let io = |e: std::io::Error| Soap6Error::Rejected(e.to_string());
+        stream.write_all(request.as_bytes()).await.map_err(io)?;
+        let mut resp = Vec::new();
+        (&mut stream)
+            .take(MAX_XML as u64)
+            .read_to_end(&mut resp)
+            .await
+            .map_err(io)?;
+        let resp = String::from_utf8_lossy(&resp).into_owned();
+        if resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200") {
+            Ok(resp)
+        } else {
+            Err(Soap6Error::Rejected(soap_error(&resp)))
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), exchange)
+        .await
+        .unwrap_or_else(|_| Err(Soap6Error::Connect("timed out".into())))
 }
 
 // --- Diagnosis ----------------------------------------------------------------
@@ -765,6 +1045,42 @@ pub async fn diagnose(configured: Option<IpAddr>) -> Vec<Check> {
             &[("local", local.to_string()), ("error", e.to_string())],
         )),
     }
+
+    // IPv6: a test pinhole for this computer's stable address.
+    if let Some(&addr) = route.stable_ipv6.first() {
+        let params = |extra: Option<String>| {
+            let mut p = vec![("address", addr.to_string()), ("iid", interface_id(addr))];
+            if let Some(e) = extra {
+                p.push(("error", e));
+            }
+            p
+        };
+        if gateway.ipv6_firewall_control_url.is_none() {
+            out.push(check(
+                "ipv6",
+                Level::Warn,
+                "upnp_pinhole_unsupported",
+                &params(None),
+            ));
+        } else {
+            let port = Port {
+                protocol: Protocol::Tcp,
+                port: TEST_PORT,
+            };
+            match add_pinhole(&gateway, route.gateway6, addr, port, 120).await {
+                Ok(id) => {
+                    delete_pinhole(&gateway, route.gateway6, addr, id).await;
+                    out.push(check("ipv6", Level::Ok, "upnp_pinhole_ok", &params(None)));
+                }
+                Err(e) => out.push(check(
+                    "ipv6",
+                    Level::Warn,
+                    "upnp_pinhole_failed",
+                    &params(Some(e)),
+                )),
+            }
+        }
+    }
     out
 }
 
@@ -875,10 +1191,31 @@ mod tests {
 
     #[test]
     fn parses_routes() {
-        let info = parse_windows_route("192.168.178.1|Public\r\n");
+        let info = parse_windows_route(
+            "v4|192.168.178.1|Public\r\nv6|fe80::d624:ddff:fe90:8153|15\r\n\
+             addr|2a09:a640:2000:c601:274:658f:ac82:87c6\r\naddr|fdbe:c42b:a69c::1\r\n",
+        );
         assert_eq!(info.gateway, Some("192.168.178.1".parse().unwrap()));
         assert!(is_public(&info));
-        assert!(parse_windows_route("").gateway.is_none());
+        assert_eq!(
+            info.gateway6,
+            Some(("fe80::d624:ddff:fe90:8153".parse().unwrap(), 15))
+        );
+        let stable: Ipv6Addr = "2a09:a640:2000:c601:274:658f:ac82:87c6".parse().unwrap();
+        assert_eq!(info.stable_ipv6, vec![stable]);
+        assert_eq!(parse_windows_route(""), RouteInfo::default());
+        assert_eq!(interface_id(stable), "::274:658f:ac82:87c6");
+
+        let v6 = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                  fe800000000000000000000000000001 00000400 00000001 00000000 00450003 eth0\n";
+        assert_eq!(
+            parse_proc_ipv6_route(v6),
+            Some(("fe80::1".parse().unwrap(), "eth0".to_owned()))
+        );
+        let inet6 = "2a09a6402000c6010274658fac8287c6 02 40 00 00 eth0\n\
+                     2a09a6402000c601842d1c2b63cd275d 02 40 00 01 eth0\n\
+                     fe800000000000000274658fac8287c6 02 40 20 80 eth0\n";
+        assert_eq!(parse_if_inet6(inet6), vec![stable]);
 
         let table = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
                      eth0\t00000000\t01B2A8C0\t0003\t0\t0\t100\t00000000\n\

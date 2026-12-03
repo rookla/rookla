@@ -117,7 +117,10 @@
     "upnp_external_private": "Der Router meldet {{public}}, das ist keine öffentliche Adresse: Davor hängt ein weiterer Router, oder dein Anbieter teilt die Adresse (CGNAT/DS-Lite).",
     "upnp_external_failed": "Der Router hat seine öffentliche Adresse nicht gemeldet ({{error}}).",
     "upnp_mapping_ok": "Der Router nimmt Portfreigaben an {{local}} an (eine Test-Freigabe wurde angelegt und wieder entfernt).",
-    "upnp_mapping_denied": "Der Router lehnt Portfreigaben an {{local}} ab ({{error}}). Erlaube sie für diesen Computer (FRITZ!Box: Internet → Freigaben → Portfreigaben → dieses Gerät → „Selbstständige Portfreigaben für dieses Gerät erlauben“)."
+    "upnp_mapping_denied": "Der Router lehnt Portfreigaben an {{local}} ab ({{error}}). Erlaube sie für diesen Computer (FRITZ!Box: Internet → Freigaben → Portfreigaben → dieses Gerät → „Selbstständige Portfreigaben für dieses Gerät erlauben“).",
+    "upnp_pinhole_ok": "Der Router öffnet IPv6-Ports für {{address}} (ein Test-Pinhole wurde angelegt). Für manuelle IPv6-Freigaben lautet die Interface-ID dieses Computers {{iid}}.",
+    "upnp_pinhole_failed": "Der Router öffnet IPv6-Ports für {{address}} nicht automatisch ({{error}}). Für die meisten reicht IPv4; um auch IPv6 zu erlauben, gib die Ports von Hand für die Interface-ID {{iid}} frei (FRITZ!Box: Portfreigaben → dieses Gerät → IPv6 → {{iid}} als IPv6-Interface-ID eintragen; die von der FRITZ!Box vorgeschlagene kann veraltet sein).",
+    "upnp_pinhole_unsupported": "Der Router kann IPv6-Ports nicht automatisch öffnen. Um IPv6 zu erlauben, gib die Ports von Hand für die Interface-ID {{iid}} ({{address}}) frei."
   },
   "invite": {
     "text": "Schick jemandem einen Link: Die Person öffnet ihn, erstellt ein Konto und kann dann die Rookla-App oder den Browser nutzen.",

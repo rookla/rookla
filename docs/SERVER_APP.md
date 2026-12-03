@@ -35,6 +35,14 @@ one-command installer is the better choice: see the
     | 7881 | TCP      | voice and video (fallback) |
     | 7882 | UDP      | voice and video |
 
+  - IPv6 (optional): the app opens the ports for this PC's stable IPv6
+    address with UPnP too. Routers only accept that when the request comes
+    from that address, so the app asks over IPv6. If the router doesn't
+    do it, open the ports by hand for this PC's **interface ID** (the last
+    four blocks of the address), which **Check router** shows. Windows
+    uses a different interface ID per network prefix, so the one a
+    FRITZ!Box suggests can be outdated; enter the one the app shows.
+    "Open the firewall for delegated IPv6 prefixes" is not needed.
   - a public IPv4 address or IPv6. Some connections (often cable or mobile
     internet, "DS-Lite" or "CGNAT") can't be reached from outside over
     IPv4 at all; the app's self-test detects that. Then ask your provider
