@@ -138,6 +138,13 @@ pub struct Settings {
     pub secrets: Secrets,
     #[serde(default)]
     pub backup: BackupSettings,
+    /// The setup wizard finished (operator account created).
+    #[serde(default = "yes")]
+    pub setup_done: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Settings {
@@ -152,6 +159,7 @@ impl Settings {
             ports: Ports::default(),
             secrets: Secrets::generate()?,
             backup: BackupSettings::default(),
+            setup_done: false,
         })
     }
 

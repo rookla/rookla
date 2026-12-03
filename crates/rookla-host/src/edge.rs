@@ -164,6 +164,29 @@ pub fn fingerprint(dir: &Path) -> Option<String> {
     Some(hex.join(":"))
 }
 
+/// The readable part of an ACME error: Let's Encrypt's `detail` text if
+/// the error contains its problem document, else the error shortened.
+pub fn acme_detail(error: &str) -> String {
+    // The problem document is quoted (escaped) inside the error text.
+    let mut unescaped = error.replace("\\n", " ");
+    while unescaped.contains("\\\"") {
+        unescaped = unescaped.replace("\\\\\"", "\"").replace("\\\"", "\"");
+    }
+    let detail = unescaped
+        .split("\"detail\":")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().strip_prefix('"'))
+        // The value ends before the next field or the end of the object.
+        .map(|rest| rest.split("\",").next().unwrap_or(rest))
+        .map(|d| d.trim_end_matches(['"', '}', ' ']).trim().to_owned())
+        .filter(|d| !d.is_empty());
+    let text = detail.unwrap_or_else(|| error.to_owned());
+    match text.char_indices().nth(300) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text,
+    }
+}
+
 /// Binds the HTTPS port (IPv4 and, if available, IPv6) and starts serving.
 pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edge> {
     let port = config.https_port;
@@ -210,10 +233,11 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
                             }
                         }
                         Err(err) => {
-                            logs.push("host", format!("certificate error: {err}"));
+                            let text = err.to_string();
+                            logs.push("host", format!("certificate error: {text}"));
                             let ready = *tls_tx.borrow() == TlsStatus::Ready;
                             if !ready {
-                                let _ = tls_tx.send(TlsStatus::Error(err.to_string()));
+                                let _ = tls_tx.send(TlsStatus::Error(acme_detail(&text)));
                             }
                         }
                     }
@@ -470,6 +494,21 @@ mod tests {
         assert_eq!(route("/rtc", false), Route::Web);
         assert_eq!(route("/", true), Route::Web);
         assert_eq!(route("/assets/a.js", true), Route::Web);
+    }
+
+    #[test]
+    fn acme_errors() {
+        let raw = r#"order: acme error: http request error: non 2xx http status: 400 "{
+  \"type\": \"urn:ietf:params:acme:error:rejectedIdentifier\",
+  \"detail\": \"Invalid identifiers requested :: Cannot issue for \\\"x.invalid\\\": Domain name does not end with a valid public suffix (TLD)\",
+  \"status\": 400
+}""#;
+        let d = acme_detail(raw);
+        assert_eq!(
+            d,
+            "Invalid identifiers requested :: Cannot issue for \"x.invalid\": Domain name does not end with a valid public suffix (TLD)"
+        );
+        assert_eq!(acme_detail("timeout"), "timeout");
     }
 
     #[test]

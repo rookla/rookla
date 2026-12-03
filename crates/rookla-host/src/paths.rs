@@ -10,7 +10,9 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: simplify(&root.into()),
+        }
     }
     /// `settings.json`: the configuration including generated secrets.
     pub fn settings(&self) -> PathBuf {
@@ -64,6 +66,7 @@ impl Binaries {
     /// The layout `scripts/fetch-server-app-sidecars` produces:
     /// `postgres/bin/…`, `livekit/livekit-server`, `rookla-server`, `web/`.
     pub fn in_dir(dir: &Path) -> Self {
+        let dir = &simplify(dir);
         let exe = |p: PathBuf| p.with_extension(std::env::consts::EXE_EXTENSION);
         let livekit = exe(dir.join("livekit").join("livekit-server"));
         Self {
@@ -92,5 +95,35 @@ impl Binaries {
             self.web.display()
         );
         Ok(())
+    }
+}
+
+/// Turns Windows verbatim paths (`\\?\D:\...`, as some APIs return them)
+/// into normal ones: PostgreSQL's tools can't handle them.
+pub fn simplify(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") && rest.as_bytes().get(1) == Some(&b':') => {
+            PathBuf::from(rest)
+        }
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_verbatim_prefix() {
+        assert_eq!(simplify(Path::new(r"\\?\D:\a\b")), PathBuf::from(r"D:\a\b"));
+        assert_eq!(
+            simplify(Path::new(r"\\?\UNC\srv\x")),
+            PathBuf::from(r"\\?\UNC\srv\x")
+        );
+        assert_eq!(
+            simplify(Path::new("/opt/rookla")),
+            PathBuf::from("/opt/rookla")
+        );
     }
 }

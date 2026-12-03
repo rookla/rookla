@@ -110,6 +110,7 @@ async fn main() -> Result<()> {
             if no_upnp {
                 settings.upnp = false;
             }
+            settings.setup_done = true;
             host.configure(settings).await?;
             println!("saved {}", host.layout().settings().display());
         }
@@ -134,6 +135,11 @@ async fn main() -> Result<()> {
             }
             let _ = tokio::signal::ctrl_c().await;
             host.stop().await;
+        }
+        // Read-only: finds the router and asks for its public address.
+        ["upnp-probe"] => {
+            let status = rookla_host::upnp::probe().await;
+            println!("{status:?}");
         }
         ["backup"] => {
             host.start().await?;

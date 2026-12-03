@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee", "crates/rookla-host"]
-# The desktop app has its own build (driven by the Tauri CLI).
-exclude = ["client/src-tauri"]
+# The desktop and server apps have their own builds (driven by the Tauri CLI).
+exclude = ["client/src-tauri", "server-app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

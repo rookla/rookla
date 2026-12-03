@@ -96,6 +96,11 @@ pub fn spawn(
 async fn find_gateway() -> Result<Gateway<Tokio>, String> {
     let mut options = SearchOptions::default();
     options.timeout = Some(Duration::from_secs(5));
+    // Search from the address of the default route: with several network
+    // adapters (VPN, Hyper-V), 0.0.0.0 may send the multicast elsewhere.
+    if let Some(ip @ IpAddr::V4(_)) = local_ip_towards(SocketAddr::from(([192, 0, 2, 1], 9))) {
+        options.bind_addr = SocketAddr::new(ip, 0);
+    }
     search_gateway(options)
         .await
         .map_err(|e| format!("no UPnP router found ({e}); forward the ports manually"))
@@ -198,6 +203,25 @@ async fn forward_once(ports: &[Port], ipv6_targets: &[Ipv6Addr], logs: &Logs) ->
         );
     }
     status
+}
+
+/// Finds the router and reads its public address without changing
+/// anything (diagnostics).
+pub async fn probe() -> UpnpStatus {
+    match find_gateway().await {
+        Ok(gateway) => UpnpStatus {
+            state: "ok",
+            gateway: Some(gateway.addr.ip().to_string()),
+            external_ip: gateway.get_external_ip().await.ok(),
+            local_ip: local_ip_towards(gateway.addr),
+            ..UpnpStatus::default()
+        },
+        Err(e) => UpnpStatus {
+            state: "failed",
+            error: Some(e),
+            ..UpnpStatus::default()
+        },
+    }
 }
 
 /// Removes the port mappings (best effort; pinholes expire by themselves).

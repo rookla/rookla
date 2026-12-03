@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Core only. The window calls the app's own commands (src/lib.rs); files, links, dialogs and updates are handled in Rust, so no plugin is exposed to the web view.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
