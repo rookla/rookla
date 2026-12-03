@@ -40,7 +40,7 @@ this.
 | Component        | Technology                                              |
 |------------------|---------------------------------------------------------|
 | Server           | Rust, tokio, axum (REST + WebSocket gateway), sqlx      |
-| Database         | PostgreSQL; SQLite for single-binary hobby setups       |
+| Database         | PostgreSQL (bundled with the one-click server app)       |
 | Event bus        | In-process for one node, NATS for clusters              |
 | Client           | TypeScript, React, Vite; Tauri for desktop (planned)    |
 | Voice/video      | LiveKit SFU, one per server (or shared, rooms namespaced) |
@@ -103,4 +103,4 @@ this.
 | **M4** | Voice and video (LiveKit) |
 | **M5** | End-to-end encryption for DMs and private channels (MLS) |
 | **M6** | Mobile clients, account migration |
-| **M7** | One-click self-hosting: server app for Windows (and macOS/Linux) with setup wizard, bundled database and voice, automatic reachability |
+| **M7** | One-click self-hosting: server app for Windows (and macOS/Linux) with setup wizard, bundled PostgreSQL and voice, direct reachability (UPnP/IPv6 with self-test) or LAN-only mode, own domain with ACME; no project-run relay or subdomain service |
