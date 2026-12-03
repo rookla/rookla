@@ -295,6 +295,8 @@ const ITEMS = [
     note: "Done: deleting an encrypted message leaves a tombstone (DB trigger, kept 180 days); clients purge the local copy and backup entry on MESSAGE_DELETE and catch up via /mls/deleted when opening the channel. Deleting a message also deletes its known edits. Edits are still new encrypted messages (only the author's are applied)." },
   { area: "E2EE (M5)", status: "done", priority: "normal", title: "Recovering a device state with a pending commit",
     note: "Done: an own commit found in the log at the device's epoch is merged (it shows up as an own private message); a commit still pending after catching up while the server reports the same epoch is discarded." },
+  { area: "E2EE (M5)", status: "open", priority: "low", title: "Post-quantum encryption",
+    note: "Against harvest-now-decrypt-later, key exchange matters most; signatures (PASETO Ed25519, device certificates, S2S) can follow later. MLS: check OpenMLS support for a hybrid X-Wing (ML-KEM-768 + X25519) ciphersuite, its WASM build and the larger key packages (~1.2 KB per ML-KEM key). A group's ciphersuite is fixed, so existing DMs/channels need a migration to new groups. TLS: verify the server-app edge (rustls) negotiates X25519MLKEM768." },
   { area: "Later milestones", status: "open", priority: "low", title: "Mobile apps (M6)", note: "" },
   { area: "Self-hosting (M7)", status: "done", priority: "high", title: "Decide: bundled Postgres or SQLite backend",
     note: "Decided 2026-12-03: bundle PostgreSQL with the server app and run it invisibly in the background. One code path; no SQLite backend." },
