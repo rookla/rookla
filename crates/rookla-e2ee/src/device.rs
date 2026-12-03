@@ -382,10 +382,17 @@ impl Device {
         self.issued.len()
     }
 
+    /// Loads a group. A group of an older ciphersuite is deleted and
+    /// treated as missing, so the device joins the group's successor.
     fn load(&self, group_id: &[u8]) -> Result<MlsGroup, Error> {
-        MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id))
+        let mut group = MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id))
             .map_err(mls)?
-            .ok_or(Error::NoGroup)
+            .ok_or(Error::NoGroup)?;
+        if group.ciphersuite() != CIPHERSUITE {
+            group.delete(self.provider.storage()).map_err(mls)?;
+            return Err(Error::NoGroup);
+        }
+        Ok(group)
     }
 
     /// Whether this device is a member of the group.

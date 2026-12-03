@@ -110,11 +110,12 @@ pub mod inspect {
         })
     }
 
-    /// Reads group id and epoch of a group info.
+    /// Reads group id and epoch of a group info; `None` for other data and
+    /// for groups of another ciphersuite.
     pub fn group_info(data: &str) -> Option<(Vec<u8>, u64)> {
         let message = MlsMessageIn::tls_deserialize_exact(unb64(data).ok()?).ok()?;
         match message.extract() {
-            MlsMessageBodyIn::GroupInfo(info) => {
+            MlsMessageBodyIn::GroupInfo(info) if info.ciphersuite() == crate::CIPHERSUITE => {
                 Some((info.group_id().as_slice().to_vec(), info.epoch().as_u64()))
             }
             _ => None,

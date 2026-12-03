@@ -667,3 +667,36 @@ fn largest_group_fits_the_size_limits() {
     creator.device.merge_pending(&group).unwrap();
     assert_eq!(creator.device.members(&group).unwrap().len(), n);
 }
+
+/// Group infos of the old classical ciphersuite are refused, so servers
+/// don't accept groups that a client with an outdated build creates.
+#[test]
+fn group_infos_of_other_ciphersuites_are_refused() {
+    use openmls::prelude::tls_codec::Serialize as _;
+    use openmls::prelude::*;
+    use openmls_basic_credential::SignatureKeyPair;
+    use openmls_rust_crypto::OpenMlsRustCrypto;
+
+    let provider = OpenMlsRustCrypto::default();
+    let export = |suite: Ciphersuite| {
+        let signer = SignatureKeyPair::new(suite.signature_algorithm()).unwrap();
+        signer.store(provider.storage()).unwrap();
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(b"someone".to_vec()).into(),
+            signature_key: signer.public().into(),
+        };
+        let config = MlsGroupCreateConfig::builder()
+            .ciphersuite(suite)
+            .capabilities(Capabilities::new(None, Some(&[suite]), None, None, None))
+            .use_ratchet_tree_extension(true)
+            .build();
+        let group = MlsGroup::new(&provider, &signer, &config, credential).unwrap();
+        let info = group
+            .export_group_info(provider.crypto(), &signer, true)
+            .unwrap();
+        URL_SAFE_NO_PAD.encode(info.tls_serialize_detached().unwrap())
+    };
+    let classic = export(Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519);
+    assert!(inspect::group_info(&classic).is_none());
+    assert!(inspect::group_info(&export(rookla_e2ee::CIPHERSUITE)).is_some());
+}

@@ -512,8 +512,11 @@ Requests time out after 30 s (503 `timeout`). Responses carry
 
 ## End-to-end encryption – *implemented*
 
-DMs are end-to-end encrypted with **MLS** (RFC 9420, ciphersuite
-`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) via OpenMLS. Clients run the
+DMs are end-to-end encrypted with **MLS** (RFC 9420, post-quantum hybrid
+ciphersuite `MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519`, X-Wing key
+exchange from draft-ietf-mls-pq-ciphersuites) via OpenMLS. Servers refuse
+key packages and group infos of other ciphersuites; clients drop local
+groups of the former classical suite and join the channel's new group. Clients run the
 `rookla-e2ee` crate compiled to WebAssembly. Servers never see plaintext;
 they only see who talks to whom, when, and message sizes (padded to 64
 bytes). New DMs are encrypted by default (`CreateDmRequest.encrypted`,
