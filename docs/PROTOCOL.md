@@ -359,6 +359,9 @@ clients render it without interpreting HTML and only link http(s) URLs.
 |--------|------|-------|
 | GET    | `/users/@me/account` | `{user, is_admin}`; `is_admin` marks server operators |
 | PATCH  | `/users/@me` `{display_name}` | |
+| GET    | `/users/@me/profile` | own self-written profile `{bio, pronouns, accent_color?, banner_color?}`; local users |
+| PATCH  | `/users/@me/profile` | same fields, all optional; an empty string clears. `bio` ≤ 500 characters (Markdown), `pronouns` ≤ 40 on one line, colours `#rrggbb` |
+| GET    | `/profiles?handle=` | any user's profile, asked at the caller's home server (local users only); 404 for unknown, deleted or suspended users. Other servers' users are fetched from their home server with the signed `POST /s2s/profile/query {user}` and re-checked against the same limits. Profiles are not replicated or cached by servers |
 | POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
 | GET    | `/users/@me/reports` | the caller's reports and their status |
 | GET    | `/users/@me/export` | everything the server stores about the caller (for a federated user: about their copy there) as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |

@@ -53,7 +53,7 @@ pub async fn export(
         &state,
         id,
         "SELECT id::text, username, home_server, display_name, avatar_hash, created_at,
-                dm_policy, storage_quota, now() AS exported_at
+                bio, pronouns, accent_color, banner_color, dm_policy, storage_quota, now() AS exported_at
          FROM users WHERE id = $1",
     )
     .await?;
@@ -289,6 +289,7 @@ pub async fn erase(
         .await?;
     let avatar: Option<String> = sqlx::query_scalar(
         "UPDATE users u SET display_name = $2, password_hash = NULL, avatar_hash = NULL,
+                bio = '', pronouns = '', accent_color = NULL, banner_color = NULL,
                 storage_quota = NULL, suspended_at = now(), suspension_reason = NULL,
                 deleted_at = now()
          FROM users o WHERE u.id = $1 AND o.id = u.id

@@ -15,6 +15,7 @@ pub mod moderation;
 pub mod notification_settings;
 pub mod perms;
 pub mod privacy;
+pub mod profiles;
 pub mod read_states;
 pub mod reports;
 mod roles;
@@ -205,6 +206,7 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .merge(crate::federation::router())
         .merge(e2ee::router())
+        .merge(profiles::router())
 }
 
 // ------------------------------------------------------------ guild access

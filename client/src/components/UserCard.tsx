@@ -4,7 +4,9 @@ import { useTranslation } from "react-i18next";
 import type { User } from "../api/types";
 import { useChat } from "../store/chat";
 import { openDmWith, setBlocked, useIsBlocked } from "../store/privacy";
-import { Avatar, Modal } from "./common";
+import { useProfile } from "../store/profiles";
+import { Modal } from "./common";
+import { ProfileCard } from "./ProfileCard";
 import { confirmDialog } from "./dialogs";
 import { useAction } from "./useAction";
 
@@ -42,18 +44,16 @@ export function UserCard({
   const blocked = useIsBlocked(user.handle);
   const { error, busy, run } = useAction();
   const self = me?.handle === user.handle;
+  const profile = useProfile(user.handle);
 
   return (
     <Modal title={user.display_name} onClose={onClose}>
       <div className="stack">
-        <div className="user-card">
-          <Avatar name={user.display_name} user={user} size={48} />
-          <div>
-            <div className="user-name">{user.display_name}</div>
-            <div className="muted small">{user.handle}</div>
-            {blocked && <div className="badge">{t("privacy.blocked")}</div>}
-          </div>
-        </div>
+        <ProfileCard
+          user={user}
+          profile={profile}
+          badges={blocked && <div className="badge">{t("privacy.blocked")}</div>}
+        />
         {error && <p className="error">{error}</p>}
         {!self && (
           <div className="actions">

@@ -10,6 +10,23 @@ export interface User {
   avatar?: string;
 }
 
+/** Self-written part of a profile (`GET /profiles?handle=` at the home server). */
+export interface UserProfile {
+  bio: string;
+  pronouns: string;
+  /** `#rrggbb`, absent = default. */
+  accent_color?: string;
+  banner_color?: string;
+}
+
+export interface UpdateProfileRequest {
+  bio?: string;
+  pronouns?: string;
+  /** Empty string clears. */
+  accent_color?: string;
+  banner_color?: string;
+}
+
 export interface Guild {
   id: Id;
   name: string;

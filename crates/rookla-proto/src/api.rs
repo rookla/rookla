@@ -36,9 +36,47 @@ pub mod limits {
     pub const MEMBER_LIST_FULL_MAX: u64 = 1000;
     pub const MEMBER_SEARCH_MAX: i64 = 25;
     pub const MEMBER_LOOKUP_MAX: usize = 100;
+    /// Self-written profile text and pronouns.
+    pub const BIO_MAX: usize = 500;
+    pub const PRONOUNS_MAX: usize = 40;
 }
 
 // ---------------------------------------------------------------- models
+
+/// The part of a user's profile they write and design themselves, shown on
+/// their user card. Lives at the home server: `GET /profiles?handle=` there
+/// (other servers' users are fetched through the viewer's home server).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfile {
+    /// Markdown, at most [`limits::BIO_MAX`] characters; empty = none.
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub pronouns: String,
+    /// Colours as `#rrggbb`; `None` = the client's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner_color: Option<String>,
+}
+
+/// `PATCH /users/@me/profile`: absent fields stay; an empty string clears.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub bio: Option<String>,
+    pub pronouns: Option<String>,
+    pub accent_color: Option<String>,
+    pub banner_color: Option<String>,
+}
+
+/// Whether `value` is a colour as stored in [`UserProfile`] (`#rrggbb`).
+pub fn is_profile_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// Public profile of a user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

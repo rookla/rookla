@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Method, StatusCode};
-use rookla_proto::api::{GuildDetail, Invite, TokenResponse, User};
+use rookla_proto::api::{GuildDetail, Invite, TokenResponse, User, UserProfile};
 use rookla_proto::federation::FederationTokenResponse;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -191,4 +191,138 @@ async fn profile_changes_reach_other_servers(db: PgPool) {
             .await
             .unwrap();
     assert_eq!(name, "Alice from A");
+}
+
+fn profile_path(handle: &str) -> String {
+    let encoded: String = handle
+        .bytes()
+        .map(|b| match b {
+            b'@' => "%40".to_owned(),
+            b':' => "%3A".to_owned(),
+            _ => (b as char).to_string(),
+        })
+        .collect();
+    format!("/profiles?handle={encoded}")
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn self_written_profiles(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+
+    let empty: UserProfile = srv
+        .ok(
+            Method::GET,
+            "/users/@me/profile",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(empty, UserProfile::default());
+
+    let saved: UserProfile = srv
+        .ok(
+            Method::PATCH,
+            "/users/@me/profile",
+            &alice.token,
+            Some(json!({"bio":"  Hello **world**\nline two ","pronouns":"she/her","accent_color":"#AABBCC"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(saved.bio, "Hello **world**\nline two");
+    assert_eq!(saved.accent_color.as_deref(), Some("#aabbcc"));
+    assert_eq!(saved.banner_color, None);
+
+    // Absent fields stay, empty strings clear.
+    let saved: UserProfile = srv
+        .ok(
+            Method::PATCH,
+            "/users/@me/profile",
+            &alice.token,
+            Some(json!({"accent_color":"","banner_color":"#102030"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(saved.pronouns, "she/her");
+    assert_eq!(saved.accent_color, None);
+    assert_eq!(saved.banner_color.as_deref(), Some("#102030"));
+
+    for bad in [
+        json!({"accent_color":"red"}),
+        json!({"banner_color":"#12345"}),
+        json!({"pronouns":"a\nb"}),
+        json!({"bio":"x".repeat(501)}),
+    ] {
+        let (status, body) = srv
+            .call(
+                Method::PATCH,
+                "/users/@me/profile",
+                Some(&alice.token),
+                Some(bad),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    let seen: UserProfile = srv
+        .ok(
+            Method::GET,
+            &profile_path(&alice.handle),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(seen, saved);
+    let (status, _) = srv
+        .call(
+            Method::GET,
+            &profile_path(&format!("@nobody:{}", srv.server_name)),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn profiles_of_other_servers_are_fetched_from_home(db: PgPool) {
+    let db_b = second_database(&db, "b").await;
+    let a = spawn(db).await;
+    let b = spawn(db_b).await;
+    let alice = a.register("alice").await;
+    let carol = b.register("carol").await;
+
+    let _: UserProfile = b
+        .ok(
+            Method::PATCH,
+            "/users/@me/profile",
+            &carol.token,
+            Some(json!({"bio":"from B","banner_color":"#000000"})),
+            StatusCode::OK,
+        )
+        .await;
+    let seen: UserProfile = a
+        .ok(
+            Method::GET,
+            &profile_path(&carol.handle),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(seen.bio, "from B");
+    assert_eq!(seen.banner_color.as_deref(), Some("#000000"));
+
+    let (status, _) = a
+        .call(
+            Method::GET,
+            &profile_path(&format!("@ghost:{}", b.server_name)),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

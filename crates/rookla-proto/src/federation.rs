@@ -117,6 +117,13 @@ pub struct ProfileUpdate {
     pub avatar: Option<String>,
 }
 
+/// `POST /s2s/profile/query`: asks a user's home server for their
+/// self-written profile ([`crate::api::UserProfile`]); 404 if unknown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileQuery {
+    pub user: UserId,
+}
+
 /// `POST /s2s/account-deleted`: a user of the origin server deleted their
 /// account. Servers that know the user remove their memberships, sessions
 /// and personal data there, and their messages if `delete_messages`.
