@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api/client";
 import type { User } from "../api/types";
 import { useAvatarUrl } from "../store/files";
+import { Icon } from "./icons";
 
 /** Translates an API error code, falling back to a generic message. */
 export function errorText(t: TFunction, err: unknown): string {
@@ -120,7 +121,7 @@ export function Modal({
         <header>
           <h2 id={titleId}>{title}</h2>
           <button type="button" className="icon-button" onClick={onClose} aria-label={t("common.close")}>
-            ×
+            <Icon name="close" />
           </button>
         </header>
         {children}

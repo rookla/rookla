@@ -10,6 +10,7 @@ import { useSession } from "../../store/session";
 import { confirmDialog } from "../dialogs";
 import { dmTitle } from "../Sidebar";
 import { useAction } from "../useAction";
+import { Icon } from "../icons";
 
 const PAGE = 50;
 
@@ -69,7 +70,7 @@ function FileRow({ server, file, onDelete }: { server: string; file: OwnAttachme
   return (
     <li>
       <span className="attachment-icon" aria-hidden="true">
-        {a.encrypted ? "🔒" : "📄"}
+        <Icon name={a.encrypted ? "lock" : "file"} />
       </span>
       <div className="member-admin-body own-file-body">
         <div className="attachment-name">{name}</div>

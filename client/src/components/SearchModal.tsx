@@ -11,6 +11,7 @@ import { filterMembers, MemberFilter, PICKER_MAX } from "./MemberFilter";
 import { excerpt, highlightParts, matchesTerms, searchTerms, useJump } from "../store/search";
 import { useApi } from "../store/session";
 import { errorText, Modal } from "./common";
+import { Icon } from "./icons";
 
 const PAGE = 25;
 
@@ -199,7 +200,7 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
                   )}
                   {hit.files.length > 0 && (
                     <span className="search-hit-files muted small">
-                      📎 <Highlighted text={hit.files.join(", ")} terms={terms} />
+                      <Icon name="paperclip" size={14} /> <Highlighted text={hit.files.join(", ")} terms={terms} />
                     </span>
                   )}
                 </button>

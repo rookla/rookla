@@ -11,6 +11,7 @@ import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationT
 import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
 import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
+import { Icon } from "../icons";
 
 type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
 
@@ -292,7 +293,7 @@ function Roles({ guild }: { guild: GuildEntry }) {
                       aria-label={t("settings.roles.moveUp", { name: r.name })}
                       title={t("settings.roles.moveUp", { name: r.name })}
                     >
-                      ▲
+                      <Icon name="chevronUp" size={16} />
                     </button>
                     <button
                       type="button"
@@ -302,7 +303,7 @@ function Roles({ guild }: { guild: GuildEntry }) {
                       aria-label={t("settings.roles.moveDown", { name: r.name })}
                       title={t("settings.roles.moveDown", { name: r.name })}
                     >
-                      ▼
+                      <Icon name="chevronDown" size={16} />
                     </button>
                   </span>
                 )}
@@ -361,7 +362,7 @@ function Members({ guild }: { guild: GuildEntry }) {
                           aria-label={t("settings.members.removeRole", { role: roleName(id) })}
                           onClick={() => void run(() => api.unassignRole(guild.id, m.user.id, id))}
                         >
-                          ×
+                          <Icon name="close" size={14} />
                         </button>
                       )}
                     </span>

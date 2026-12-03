@@ -9,6 +9,7 @@ import {
   toggleBit,
   type OverwriteState,
 } from "../../api/permissions";
+import { Icon, type IconName } from "../icons";
 
 /** Checkbox list for the permissions of a role. */
 export function PermissionChecklist({
@@ -44,7 +45,7 @@ export function PermissionChecklist({
 }
 
 const STATES: OverwriteState[] = ["deny", "inherit", "allow"];
-const SYMBOL: Record<OverwriteState, string> = { deny: "✕", inherit: "/", allow: "✓" };
+const SYMBOL: Record<OverwriteState, IconName> = { deny: "close", inherit: "slash", allow: "check" };
 
 /** Allow / inherit / deny switches for a channel overwrite. */
 export function OverwriteGrid({
@@ -82,7 +83,7 @@ export function OverwriteGrid({
                   disabled={disabled}
                   onClick={() => onChange(setOverwriteState(allow, deny, name, state))}
                 >
-                  {SYMBOL[state]}
+                  <Icon name={SYMBOL[state]} size={14} />
                 </button>
               ))}
             </span>

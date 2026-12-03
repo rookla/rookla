@@ -54,6 +54,7 @@ import { SearchModal } from "./SearchModal";
 import { dmTitle } from "./Sidebar";
 import { CallButton, DmCall } from "./voice/Voice";
 import { toggleBlock, UserCard } from "./UserCard";
+import { Icon } from "./icons";
 
 const PAGE_SIZE = 50;
 /** Files per message (server limit). */
@@ -301,7 +302,7 @@ function MessageItem({
           </div>
         ) : problem ? (
           <div className={`content muted ${display.problem === "sender_mismatch" || display.problem === "franking_mismatch" ? "error" : ""}`}>
-            <span aria-hidden="true">🔒 </span>
+            <Icon name="lock" size={14} />{" "}
             {problem}
           </div>
         ) : (
@@ -317,17 +318,17 @@ function MessageItem({
         <div className="message-actions">
           {own && display.body !== null && (
             <button type="button" className="icon-button" onClick={startEdit} title={t("common.edit")} aria-label={t("common.edit")}>
-              ✎
+              <Icon name="edit" size={16} />
             </button>
           )}
           {(own || canModerate) && (
             <button type="button" className="icon-button" onClick={() => void remove()} title={t("common.delete")} aria-label={t("common.delete")}>
-              🗑
+              <Icon name="trash" size={16} />
             </button>
           )}
           {!own && display.body !== null && (
             <button type="button" className="icon-button" onClick={() => setReporting(true)} title={t("reports.action")} aria-label={t("reports.action")}>
-              ⚑
+              <Icon name="flag" size={16} />
             </button>
           )}
         </div>
@@ -692,7 +693,7 @@ export function ChatView() {
     >
       <header className="chat-header">
         <span className="hash" aria-hidden="true">
-          {isDm ? "@" : "#"}
+          <Icon name={isDm ? "at" : "hash"} />
         </span>
         <h2>{title}</h2>
         {channel.topic && <span className="topic">{channel.topic}</span>}
@@ -703,12 +704,12 @@ export function ChatView() {
             title={t("e2ee.encryptedHint")}
             onClick={() => setPanel("devices")}
           >
-            {changed.length ? "⚠" : "🔒"} {t("e2ee.encrypted")}
+            <Icon name={changed.length ? "warning" : "lock"} size={14} /> {t("e2ee.encrypted")}
           </button>
         )}
         {!encrypted && (isDm || canManageChannel) && channel.kind === (isDm ? "dm" : "text") && (
           <button type="button" className="e2ee-badge off" title={t("e2ee.notEncryptedHint")} onClick={() => void encrypt()}>
-            🔓 {t("e2ee.notEncrypted")}
+            <Icon name="unlock" size={14} /> {t("e2ee.notEncrypted")}
           </button>
         )}
         {isDm && <CallButton channel={channel} />}
@@ -719,7 +720,7 @@ export function ChatView() {
           aria-label={t("search.title")}
           onClick={() => setPanel("search")}
         >
-          🔍
+          <Icon name="search" />
         </button>
         <button
           type="button"
@@ -728,7 +729,7 @@ export function ChatView() {
           aria-label={t("notifications.settings")}
           onClick={() => setPanel("notifications")}
         >
-          {channelMuted ? "🔕" : "🔔"}
+          <Icon name={channelMuted ? "bellOff" : "bell"} />
         </button>
         {peer && (
           <button
@@ -810,7 +811,7 @@ export function ChatView() {
       <footer className="composer" id="composer">
         {changed.length > 0 && (
           <p className="verify-warning small">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="warning" size={14} />{" "}
             {t("verify.changedWarning", { names: changed.map(nameOf).join(", "), count: changed.length })}
             <button type="button" className="link-button" onClick={() => setPanel("devices")}>
               {t("verify.review")}
@@ -860,7 +861,7 @@ export function ChatView() {
                       disabled={sending}
                       onClick={() => fileInput.current?.click()}
                     >
-                      📎
+                      <Icon name="paperclip" />
                     </button>
                     <input
                       ref={fileInput}
@@ -881,7 +882,7 @@ export function ChatView() {
                   aria-label={t("formatting.title")}
                   onClick={() => setPanel("formatting")}
                 >
-                  Aa
+                  <Icon name="formatting" />
                 </button>
               </>
             }

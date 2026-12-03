@@ -18,6 +18,7 @@ import { MentionBadge } from "./GuildRail";
 import { MyAvatar, PresenceAvatar, StatusDot } from "./Presence";
 import { effectiveStatus, MY_STATUSES, usePresence } from "../store/presence";
 import { useMenu } from "./Menu";
+import { Icon } from "./icons";
 
 /** Unread flag and mention count of one channel. */
 /** Unread flag (unless muted), mention count and muted flag of a channel. */
@@ -32,7 +33,7 @@ function MutedIcon() {
   const { t } = useTranslation();
   return (
     <span className="muted-icon" title={t("notifications.muted")} aria-label={t("notifications.muted")}>
-      🔕
+      <Icon name="bellOff" size={14} />
     </span>
   );
 }
@@ -59,7 +60,7 @@ function TextChannelButton({
       onClick={onSelect}
     >
       <span className="hash" aria-hidden="true">
-        #
+        <Icon name="hash" size={16} />
       </span>
       <span className="channel-name">{name}</span>
       {muted && <MutedIcon />}
@@ -170,7 +171,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
             <span>{guild.name}</span>
             {guild.server !== homeServer && <span className="muted small">{guild.server}</span>}
           </span>
-          <span aria-hidden="true">▾</span>
+          <Icon name="chevronDown" size={16} />
         </button>
         {menu.open && (
           <div className="menu" {...menu.menuProps}>
@@ -209,7 +210,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
               aria-label={t("sidebar.createChannel")}
               title={t("sidebar.createChannel")}
             >
-              +
+              <Icon name="plus" size={16} />
             </button>
           )}
         </div>
@@ -239,7 +240,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 aria-label={t("sidebar.createVoiceChannel")}
                 title={t("sidebar.createVoiceChannel")}
               >
-                +
+                <Icon name="plus" size={16} />
               </button>
             )}
           </div>

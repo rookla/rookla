@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { guildPrefs, unreadView, useChat, type Key } from "../store/chat";
 import { initials } from "./common";
 import { CreateGuildModal, JoinGuildModal } from "./modals/GuildModals";
+import { Icon } from "./icons";
 
 /** Unread state summed over channels. */
 function summarize(views: { unread: boolean; mentions: number }[]): { unread: boolean; mentions: number } {
@@ -83,7 +84,7 @@ export function GuildRail() {
         aria-current={selected === "@me" ? "page" : undefined}
         onClick={() => select("@me")}
       >
-        ✉
+        <Icon name="dms" size={20} />
         <MentionBadge count={dmMentions} />
       </button>
       <hr />
@@ -97,7 +98,7 @@ export function GuildRail() {
         aria-label={t("rail.createGuild")}
         onClick={() => setModal("create")}
       >
-        +
+        <Icon name="plus" size={20} />
       </button>
       <button
         type="button"
@@ -106,7 +107,7 @@ export function GuildRail() {
         aria-label={t("rail.joinGuild")}
         onClick={() => setModal("join")}
       >
-        ⇥
+        <Icon name="join" size={20} />
       </button>
 
       {modal === "create" && <CreateGuildModal onClose={() => setModal(null)} />}

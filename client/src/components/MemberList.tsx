@@ -12,6 +12,7 @@ import { keyOf } from "../store/chat";
 import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
+import { Icon } from "./icons";
 
 export function MemberList({ guildId }: { guildId: string }) {
   const { t } = useTranslation();
@@ -85,7 +86,7 @@ export function MemberList({ guildId }: { guildId: string }) {
                       aria-label={t("moderation.title", { name: m.user.display_name })}
                       title={t("moderation.title", { name: m.user.display_name })}
                     >
-                      ⋯
+                      <Icon name="more" size={16} />
                     </button>
                   )}
                 </li>

@@ -15,7 +15,8 @@
   --error: #c62828;
   --radius: 12px;
   color-scheme: light;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Bundled (see main.tsx), designed for legibility. */
+  font-family: "Atkinson Hyperlegible Next Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 15px;
 }
 
@@ -128,11 +129,38 @@ button.full {
 }
 
 .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   color: var(--muted);
-  padding: 2px 8px;
+  padding: 4px 6px;
   font-size: 1.1rem;
   line-height: 1;
+}
+
+/* Lucide icons (components/icons.tsx); sit on the text baseline. */
+.icon {
+  flex-shrink: 0;
+  vertical-align: -0.2em;
+}
+
+.rail-item,
+.hash,
+.mention-icon,
+.attachment-icon,
+.e2ee-badge,
+.media-play,
+.guild-name,
+.tri {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.e2ee-badge,
+.media-play {
+  gap: 4px;
 }
 
 .icon-button:hover {

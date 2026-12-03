@@ -23,7 +23,7 @@ import { alertDialog } from "../dialogs";
 import { useMenu } from "../Menu";
 import { dmTitle } from "../Sidebar";
 import { useRing } from "../../ringtone";
-import { Icon } from "./icons";
+import { Icon } from "../icons";
 
 /** Voice states of one channel, in join order. */
 function useChannelVoiceStates(guild: GuildEntry, channelId: string): VoiceState[] {
@@ -249,7 +249,7 @@ function VoiceMemberMenu({
         {...menu.triggerProps}
         aria-label={t("voice.moderate", { name })}
       >
-        ⋯
+        <Icon name="more" size={16} />
       </button>
       {menu.open && (
         <div className="menu voice-menu" {...menu.menuProps}>

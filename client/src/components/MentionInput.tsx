@@ -15,6 +15,7 @@ import type { Key } from "../store/chat";
 import { useMemberSearch } from "../store/members";
 import { Avatar } from "./common";
 import { Markdown, type MentionRenderer } from "./Markdown";
+import { Icon } from "./icons";
 
 type TextareaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange">;
 
@@ -133,7 +134,7 @@ export function MentionTextarea({
                 ) : s.kind === "role" ? (
                   <>
                     <span className="mention-icon" aria-hidden="true">
-                      @
+                      <Icon name="at" size={16} />
                     </span>
                     <span>{s.role.name}</span>
                     <span className="muted small">{t("chat.roleHint")}</span>
@@ -141,7 +142,7 @@ export function MentionTextarea({
                 ) : (
                   <>
                     <span className="mention-icon" aria-hidden="true">
-                      @
+                      <Icon name="at" size={16} />
                     </span>
                     <span>@{s.kind}</span>
                     <span className="muted small">{t(s.kind === "everyone" ? "chat.everyoneHint" : "chat.hereHint")}</span>

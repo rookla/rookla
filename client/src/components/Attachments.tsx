@@ -17,6 +17,7 @@ import {
 } from "../store/files";
 import { errorText, Modal } from "./common";
 import { alertDialog } from "./dialogs";
+import { Icon, type IconName } from "./icons";
 
 /** Images without a preview are loaded automatically up to this size. */
 const AUTOLOAD_MAX = 10 * 1024 * 1024;
@@ -98,7 +99,7 @@ async function download(api: ApiClient, item: Item, t: (key: string) => string) 
   }
 }
 
-function FileCard({ api, item, icon, children }: { api: ApiClient; item: Item; icon: string; children?: ReactNode }) {
+function FileCard({ api, item, icon, children }: { api: ApiClient; item: Item; icon: IconName; children?: ReactNode }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const expiry = useExpiry(item.attachment);
@@ -106,7 +107,7 @@ function FileCard({ api, item, icon, children }: { api: ApiClient; item: Item; i
     <div className="attachment-file">
       <div className="attachment-file-row">
         <span className="attachment-icon" aria-hidden="true">
-          {icon}
+          <Icon name={icon} />
         </span>
         <div className="attachment-meta">
           <div className="attachment-name" title={item.name}>
@@ -135,7 +136,7 @@ function FileCard({ api, item, icon, children }: { api: ApiClient; item: Item; i
 }
 
 function FileAttachment({ api, item }: { api: ApiClient; item: Item }) {
-  return <FileCard api={api} item={item} icon="📄" />;
+  return <FileCard api={api} item={item} icon="file" />;
 }
 
 /** Video and audio: loaded and played only when asked to. */
@@ -148,7 +149,7 @@ function MediaAttachment({ api, item, kind }: { api: ApiClient; item: Item; kind
   if (!play) {
     body = (
       <button type="button" className="secondary small media-play" onClick={() => setPlay(true)}>
-        ▶ {t(kind === "video" ? "files.playVideo" : "files.playAudio")}
+        <Icon name="play" size={14} /> {t(kind === "video" ? "files.playVideo" : "files.playAudio")}
       </button>
     );
   } else if (url === "error" || failed) {
@@ -161,7 +162,7 @@ function MediaAttachment({ api, item, kind }: { api: ApiClient; item: Item; kind
     body = <audio className="attachment-audio" src={url} controls autoPlay onError={() => setFailed(true)} />;
   }
   return (
-    <FileCard api={api} item={item} icon={kind === "video" ? "🎬" : "🎵"}>
+    <FileCard api={api} item={item} icon={kind === "video" ? "video" : "audio"}>
       {body}
     </FileCard>
   );
@@ -195,7 +196,7 @@ export function MessageAttachments({ api, message, files }: { api: ApiClient; me
           <div key={item.attachment.id} className="attachment-file expired">
             <div className="attachment-file-row">
               <span className="attachment-icon" aria-hidden="true">
-                ⌛
+                <Icon name="expired" />
               </span>
               <div className="attachment-meta">
                 <div className="attachment-name">{item.name}</div>
@@ -233,7 +234,7 @@ export function PendingFiles({ files, onRemove, disabled }: { files: PendingFile
       {files.map((p) => (
         <li key={p.key} className="pending-file">
           <span className="attachment-icon" aria-hidden="true">
-            {p.file.type.startsWith("image/") ? "🖼" : "📄"}
+            <Icon name={p.file.type.startsWith("image/") ? "image" : "file"} />
           </span>
           <span className="attachment-name" title={p.file.name}>
             {p.file.name}
@@ -250,7 +251,7 @@ export function PendingFiles({ files, onRemove, disabled }: { files: PendingFile
             title={t("files.remove", { name: p.file.name })}
             aria-label={t("files.remove", { name: p.file.name })}
           >
-            ×
+            <Icon name="close" size={16} />
           </button>
         </li>
       ))}
