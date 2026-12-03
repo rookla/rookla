@@ -444,37 +444,39 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
   const [tab, setTab] = useState<AccountTab>(initialTab);
   const tabs: AccountTab[] = ["profile", "appearance", "password", "privacy", "notifications", "voice", "encryption", "files", "reports", "data"];
   return (
-    <Modal title={t("account.title")} onClose={onClose} wide>
-      <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
-        {tabs.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            tabIndex={tab === id ? 0 : -1}
-            className={tab === id ? "active" : ""}
-            onClick={() => setTab(id)}
-          >
-            {t(`account.tabs.${id}`)}
-          </button>
-        ))}
-      </div>
-      <div className="stack">
-        {tab === "profile" && <Profile />}
-        {tab === "appearance" && <Appearance />}
-        {tab === "password" && <Password />}
-        {tab === "privacy" && <Privacy />}
-        {tab === "notifications" && <Notifications />}
-        {tab === "voice" && (
-          <div className="stack">
-            <VoiceSettingsFields />
-          </div>
-        )}
-        {tab === "encryption" && <EncryptionSettings />}
-        {tab === "files" && <MyFiles />}
-        {tab === "reports" && <MyReports />}
-        {tab === "data" && <MyData />}
+    <Modal title={t("account.title")} onClose={onClose} wide className="settings-modal">
+      <div className="settings-layout">
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical" onKeyDown={onTabListKey}>
+          {tabs.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              tabIndex={tab === id ? 0 : -1}
+              className={tab === id ? "active" : ""}
+              onClick={() => setTab(id)}
+            >
+              {t(`account.tabs.${id}`)}
+            </button>
+          ))}
+        </nav>
+        <div className="stack settings-content">
+          {tab === "profile" && <Profile />}
+          {tab === "appearance" && <Appearance />}
+          {tab === "password" && <Password />}
+          {tab === "privacy" && <Privacy />}
+          {tab === "notifications" && <Notifications />}
+          {tab === "voice" && (
+            <div className="stack">
+              <VoiceSettingsFields />
+            </div>
+          )}
+          {tab === "encryption" && <EncryptionSettings />}
+          {tab === "files" && <MyFiles />}
+          {tab === "reports" && <MyReports />}
+          {tab === "data" && <MyData />}
+        </div>
       </div>
     </Modal>
   );

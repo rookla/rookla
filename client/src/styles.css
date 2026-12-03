@@ -745,6 +745,78 @@ button.user-info[aria-expanded="true"] {
   min-height: 0;
 }
 
+/* Settings with many sections: a fixed-size dialog with a side navigation. */
+.modal.settings-modal {
+  max-width: 980px;
+  height: min(720px, calc(100vh - 32px));
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
+.settings-nav button {
+  padding: 7px 10px;
+  text-align: left;
+  background: none;
+  color: var(--muted);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.settings-nav button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.settings-nav button.active {
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.settings-content {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  /* Room for children that bleed out, like the avatar editor's drop frame. */
+  padding: 6px;
+}
+
+.settings-content > * {
+  min-width: 0;
+}
+
+@media (max-width: 700px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow: visible;
+    padding: 0 0 8px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
 .tabs {
   display: flex;
   gap: 4px;
