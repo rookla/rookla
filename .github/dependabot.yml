@@ -8,6 +8,7 @@ updates:
     directories:
       - /
       - /client/src-tauri
+      - /server-app/src-tauri
     schedule:
       interval: weekly
       day: monday
@@ -17,7 +18,9 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: npm
-    directory: /client
+    directories:
+      - /client
+      - /server-app
     schedule:
       interval: weekly
       day: monday
@@ -25,6 +28,11 @@ updates:
     groups:
       npm-minor:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint pins its TypeScript peer range; take the next
+      # major only once it supports it.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
