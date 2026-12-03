@@ -25,47 +25,131 @@ function lastServer(): string {
   }
 }
 
-/** A registration invite from an invite link (`/?invite=<code>`). */
-function inviteFromUrl(): string {
+/** A query parameter of the page URL (invite and reset links). */
+function urlParam(name: string): string {
   try {
-    return new URLSearchParams(window.location.search).get("invite")?.trim() ?? "";
+    return new URLSearchParams(window.location.search).get(name)?.trim() ?? "";
   } catch {
     return "";
   }
 }
 
+/** Removes used invite or reset codes from the address bar and history. */
+function clearUrlParams() {
+  if (urlParam("invite") || urlParam("reset")) window.history.replaceState(null, "", window.location.pathname);
+}
+
+/**
+ * Steps after the password: a two-factor code, or replacing a temporary
+ * password an operator set. `reset` sets a new password with an operator's
+ * reset link (`/?reset=<token>`).
+ */
+type Step = "credentials" | "two_factor" | "new_password" | "reset";
+
 export function AuthScreen() {
   const { t } = useTranslation();
   const signIn = useSession((s) => s.signIn);
-  const [invite, setInvite] = useState(inviteFromUrl);
-  const [register, setRegister] = useState(() => invite !== "");
+  const resetPassword = useSession((s) => s.resetPassword);
+  const [invite, setInvite] = useState(() => urlParam("invite"));
+  const [resetToken] = useState(() => urlParam("reset"));
+  const [step, setStep] = useState<Step>(() => (resetToken ? "reset" : "credentials"));
+  const [register, setRegister] = useState(() => invite !== "" && !resetToken);
   const [serverUrl, setServerUrl] = useState(lastServer);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
+  const backToLogin = () => {
+    clearUrlParams();
+    setStep("credentials");
+    setCode("");
+    setNewPassword("");
+    setConfirm("");
     setError(null);
+  };
+
+  async function logIn(user: string, pass: string, extra: { twoFactorCode?: string; newPassword?: string }) {
     try {
-      await signIn({ serverUrl, username: username.trim(), password, displayName, register, invite: invite.trim() || undefined });
-      if (inviteFromUrl()) {
-        // Don't keep the used invite in the address bar or history.
-        window.history.replaceState(null, "", window.location.pathname);
-      }
+      await signIn({ serverUrl, username: user, password: pass, displayName, register, invite: invite.trim() || undefined, ...extra });
+      clearUrlParams();
       try {
         localStorage.setItem(LAST_SERVER_KEY, serverUrl);
       } catch {
         // Not important.
       }
     } catch (err) {
-      setError(err instanceof ApiError ? errorText(t, err) : t("auth.serverUnreachable"));
       setBusy(false);
+      if (err instanceof ApiError && err.code === "two_factor_required") {
+        setStep("two_factor");
+        return;
+      }
+      if (err instanceof ApiError && err.code === "password_change_required") {
+        setStep("new_password");
+        return;
+      }
+      if (err instanceof ApiError && err.code === "invalid_two_factor_code") setCode("");
+      setError(err instanceof ApiError ? errorText(t, err) : t("auth.serverUnreachable"));
     }
   }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if ((step === "new_password" || step === "reset") && newPassword !== confirm) {
+      setError(t("account.mismatch"));
+      return;
+    }
+    setBusy(true);
+    if (step === "reset") {
+      let name: string;
+      try {
+        name = await resetPassword(serverUrl, resetToken, newPassword);
+      } catch (err) {
+        setBusy(false);
+        setError(err instanceof ApiError ? errorText(t, err) : t("auth.serverUnreachable"));
+        return;
+      }
+      clearUrlParams();
+      setUsername(name);
+      setPassword(newPassword);
+      setNewPassword("");
+      setConfirm("");
+      setStep("credentials");
+      await logIn(name, newPassword, {});
+      return;
+    }
+    await logIn(username.trim(), password, {
+      twoFactorCode: step === "two_factor" ? code.trim() : undefined,
+      newPassword: newPassword || undefined,
+    });
+  }
+
+  const newPasswordFields = (
+    <>
+      <label>
+        {t("account.newPassword")}
+        <input
+          required
+          autoFocus
+          type="password"
+          value={newPassword}
+          minLength={8}
+          maxLength={256}
+          onChange={(e) => setNewPassword(e.target.value)}
+          autoComplete="new-password"
+        />
+      </label>
+      <label>
+        {t("account.confirmPassword")}
+        <input required type="password" value={confirm} maxLength={256} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
+      </label>
+    </>
+  );
 
   return (
     <div className="auth-page">
@@ -74,54 +158,78 @@ export function AuthScreen() {
       </div>
       <form className="card auth-card" onSubmit={onSubmit}>
         <h1>{t("app.name")}</h1>
-        <p className="muted">{t("app.tagline")}</p>
+        {step === "credentials" && <p className="muted">{t("app.tagline")}</p>}
+        {step === "two_factor" && <p className="muted">{t("auth.twoFactorHint")}</p>}
+        {step === "new_password" && <p className="muted">{t("auth.newPasswordHint")}</p>}
+        {step === "reset" && <p className="muted">{t("auth.resetHint")}</p>}
 
-        <label>
-          {t("auth.server")}
-          <input
-            required
-            value={serverUrl}
-            placeholder={t("auth.serverPlaceholder")}
-            onChange={(e) => setServerUrl(e.target.value)}
-            autoComplete="url"
-          />
-        </label>
-        <label>
-          {t("auth.username")}
-          <input
-            required
-            value={username}
-            onChange={(e) => setUsername(e.target.value.toLowerCase())}
-            autoComplete="username"
-            pattern="[a-z0-9._\-]{1,32}"
-            title={t("auth.usernameHint")}
-          />
-        </label>
-        {register && (
+        {(step === "credentials" || step === "reset") && (
           <label>
-            {t("auth.displayName")}
-            <input value={displayName} maxLength={64} onChange={(e) => setDisplayName(e.target.value)} />
+            {t("auth.server")}
+            <input
+              required
+              value={serverUrl}
+              placeholder={t("auth.serverPlaceholder")}
+              onChange={(e) => setServerUrl(e.target.value)}
+              autoComplete="url"
+            />
           </label>
         )}
-        {register && (
+        {step === "credentials" && (
+          <>
+            <label>
+              {t("auth.username")}
+              <input
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value.toLowerCase())}
+                autoComplete="username"
+                pattern="[a-z0-9._\-]{1,32}"
+                title={t("auth.usernameHint")}
+              />
+            </label>
+            {register && (
+              <label>
+                {t("auth.displayName")}
+                <input value={displayName} maxLength={64} onChange={(e) => setDisplayName(e.target.value)} />
+              </label>
+            )}
+            {register && (
+              <label>
+                {t("auth.invite")}
+                <input value={invite} maxLength={64} onChange={(e) => setInvite(e.target.value)} autoComplete="off" />
+                <span className="muted small">{t("auth.inviteHint")}</span>
+              </label>
+            )}
+            <label>
+              {t("auth.password")}
+              <input
+                required
+                type="password"
+                value={password}
+                minLength={register ? 8 : undefined}
+                maxLength={256}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={register ? "new-password" : "current-password"}
+              />
+            </label>
+          </>
+        )}
+        {step === "two_factor" && (
           <label>
-            {t("auth.invite")}
-            <input value={invite} maxLength={64} onChange={(e) => setInvite(e.target.value)} autoComplete="off" />
-            <span className="muted small">{t("auth.inviteHint")}</span>
+            {t("auth.twoFactorCode")}
+            <input
+              required
+              autoFocus
+              value={code}
+              maxLength={64}
+              onChange={(e) => setCode(e.target.value)}
+              autoComplete="one-time-code"
+              spellCheck={false}
+            />
           </label>
         )}
-        <label>
-          {t("auth.password")}
-          <input
-            required
-            type="password"
-            value={password}
-            minLength={register ? 8 : undefined}
-            maxLength={256}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete={register ? "new-password" : "current-password"}
-          />
-        </label>
+        {(step === "new_password" || step === "reset") && newPasswordFields}
 
         {error && (
           <p role="alert" className="error">
@@ -129,11 +237,25 @@ export function AuthScreen() {
           </p>
         )}
         <button type="submit" disabled={busy}>
-          {busy ? t("common.loading") : register ? t("auth.register") : t("auth.login")}
+          {busy
+            ? t("common.loading")
+            : step === "two_factor"
+              ? t("auth.verify")
+              : step === "new_password" || step === "reset"
+                ? t("auth.setPassword")
+                : register
+                  ? t("auth.register")
+                  : t("auth.login")}
         </button>
-        <button type="button" className="link-button" onClick={() => setRegister(!register)}>
-          {register ? t("auth.switchToLogin") : t("auth.switchToRegister")}
-        </button>
+        {step === "credentials" ? (
+          <button type="button" className="link-button" onClick={() => setRegister(!register)}>
+            {register ? t("auth.switchToLogin") : t("auth.switchToRegister")}
+          </button>
+        ) : (
+          <button type="button" className="link-button" onClick={backToLogin}>
+            {t("auth.backToLogin")}
+          </button>
+        )}
       </form>
     </div>
   );

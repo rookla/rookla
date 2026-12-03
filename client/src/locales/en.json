@@ -34,7 +34,14 @@
     "switchToLogin": "Already have an account? Log in",
     "serverUnreachable": "Could not reach a Rookla server at this address.",
     "invite": "Invite code",
-    "inviteHint": "Only needed if the server is invite-only."
+    "inviteHint": "Only needed if the server is invite-only.",
+    "twoFactorHint": "Enter the 6-digit code from your authenticator app, or one of your recovery codes.",
+    "twoFactorCode": "Code",
+    "verify": "Verify",
+    "newPasswordHint": "A server operator set a temporary password for your account. Choose your own password to continue.",
+    "resetHint": "Choose a new password for your account. Afterwards you will be signed out on all devices.",
+    "setPassword": "Set password",
+    "backToLogin": "Back to login"
   },
   "status": {
     "connecting": "Connecting…",
@@ -212,7 +219,15 @@
     "invalid_query": "This search is not valid (max. 200 characters and 8 words).",
     "owns_guilds": "You still own communities. Transfer ownership or delete them first.",
     "voice_channel_full": "This voice channel is full.",
-    "voice_move_denied": "That member cannot connect to the channel."
+    "voice_move_denied": "That member cannot connect to the channel.",
+    "two_factor_required": "Enter the code from your authenticator app.",
+    "invalid_two_factor_code": "The code is wrong or was already used.",
+    "password_change_required": "Choose a new password to continue.",
+    "password_unchanged": "Choose a password different from the temporary one.",
+    "invalid_reset_token": "This reset link is invalid, expired or already used. Ask a server operator for a new one.",
+    "two_factor_enabled": "Two-factor authentication is already on.",
+    "two_factor_disabled": "Two-factor authentication is off.",
+    "two_factor_setup_missing": "Start the setup again."
   },
   "settings": {
     "tabs": {
@@ -428,7 +443,7 @@
     "tabs": {
       "profile": "Profile",
       "appearance": "Appearance",
-      "password": "Password",
+      "password": "Security",
       "privacy": "Privacy",
       "encryption": "Encryption",
       "reports": "My reports",
@@ -510,7 +525,10 @@
       "guild_delete": "deleted the community",
       "report_resolve": "handled an escalated report:",
       "registration_invite_create": "created a registration invite",
-      "registration_invite_delete": "deleted a registration invite"
+      "registration_invite_delete": "deleted a registration invite",
+      "password_reset_link": "created a password reset link for",
+      "password_set_temporary": "set a temporary password for",
+      "two_factor_disable": "turned off two-factor authentication for"
     },
     "invites": {
       "hint": "Invite links let people create an account while registration on this server is invite-only (ROOKLA_REGISTRATION=invite).",
@@ -558,7 +576,10 @@
         "user_unsuspend": "Suspensions lifted (operators)",
         "quota_set": "Storage quotas set (operators)",
         "quota_reset": "Storage quotas reset (operators)",
-        "guild_delete": "Communities deleted (operators)"
+        "guild_delete": "Communities deleted (operators)",
+        "password_reset_link": "Password reset links created (operators)",
+        "password_set_temporary": "Temporary passwords set (operators)",
+        "two_factor_disable": "Two-factor authentication turned off (operators)"
       }
     },
     "remote": "Other server",
@@ -606,6 +627,19 @@
       "deleteTitle": "Delete community?",
       "deleteMessage_one": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} member loses access. This cannot be undone.",
       "deleteMessage_other": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} members lose access. This cannot be undone."
+    },
+    "twoFactor": "2FA",
+    "temporaryPassword": "Temporary password",
+    "access": {
+      "title": "Account access",
+      "hint": "For users who forgot their password or lost their authenticator. Send the link or temporary password over a channel you trust, for example in person.",
+      "createLink": "Create reset link",
+      "linkNote": "Valid once until {{date}}. Creating a new link replaces it.",
+      "temporary": "Temporary password",
+      "setTemporary": "Set temporary password",
+      "temporarySet": "Temporary password set. The user is signed out everywhere and must choose a new password at the next login.",
+      "disable2fa": "Turn off 2FA",
+      "disable2faConfirm": "Turn off two-factor authentication for {{name}}? Only do this after making sure it is really them."
     }
   },
   "voice": {
@@ -994,5 +1028,25 @@
     "defaultColor": "Default",
     "preview": "Preview",
     "visibility": "Your profile is visible to everyone who can see you, also on other servers."
+  },
+  "twoFactor": {
+    "title": "Two-factor authentication",
+    "hint": "With two-factor authentication, logging in also needs a code from an authenticator app on your phone (for example Aegis, 2FAS, Google Authenticator or a password manager).",
+    "disabled": "Two-factor authentication is off.",
+    "enabled_one": "Two-factor authentication is on. {{count}} recovery code left.",
+    "enabled_other": "Two-factor authentication is on. {{count}} recovery codes left.",
+    "setUp": "Set up",
+    "scan": "Scan this QR code with your authenticator app.",
+    "qrLabel": "QR code for the authenticator app",
+    "manual": "Or enter this key manually:",
+    "enableCodeHint": "The 6-digit code the app now shows.",
+    "codeHint": "A code from your authenticator app or a recovery code.",
+    "enableNote": "Turning it on signs you out on all other devices.",
+    "enable": "Turn on",
+    "disable": "Turn off",
+    "newCodes": "New recovery codes",
+    "codesTitle": "Recovery codes",
+    "codesIntro": "If you lose your phone, each of these codes lets you log in once instead of a code from the app. Store them somewhere safe, for example in a password manager. They are shown only now.",
+    "codesSaved": "I have stored the recovery codes"
   }
 }

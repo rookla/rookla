@@ -9,7 +9,7 @@ import { Modal } from "../common";
 import { useAction } from "../useAction";
 
 /** Renders `text` as a QR code image (library loaded on demand). */
-function QrCode({ text, label }: { text: string; label: string }) {
+export function QrCode({ text, label }: { text: string; label: string }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;

@@ -6,8 +6,11 @@ import {
   adminAuditLog,
   adminReports,
   adminResolveReport,
+  adminDisableTwoFactor,
   adminUsers,
+  createPasswordReset,
   resetUserQuota,
+  setTemporaryPassword,
   setUserQuota,
   suspendUser,
   unsuspendUser,
@@ -19,9 +22,11 @@ import {
   type ReportStats,
   type ReportStatus,
 } from "../../api/moderation";
+import { useChat } from "../../store/chat";
 import { formatSize } from "../../store/files";
 import { useApi } from "../../store/session";
 import { Avatar, Modal, onTabListKey } from "../common";
+import { confirmDialog } from "../dialogs";
 import { ReportList } from "../moderation/ReportList";
 import { Guilds, Overview } from "./Directory";
 import { RegistrationInvites } from "./RegistrationInvites";
@@ -125,6 +130,98 @@ function QuotaEditor({ user, onChange }: { user: AdminUser; onChange: (u: AdminU
   );
 }
 
+/** The link that opens the web client's password reset with the token. */
+export function passwordResetLink(serverUrl: string, token: string): string {
+  return `${serverUrl.replace(/\/+$/, "")}/?reset=${encodeURIComponent(token)}`;
+}
+
+/** Operator help for a user locked out: reset link, temporary password, 2FA off. */
+function AccountAccess({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser) => void }) {
+  const { t, i18n } = useTranslation();
+  const api = useApi();
+  const [link, setLink] = useState<{ url: string; expires: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [temporary, setTemporary] = useState("");
+  const [done, setDone] = useState<string | null>(null);
+  const { error, busy, run } = useAction();
+  const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "medium", timeStyle: "short" });
+
+  const createLink = () =>
+    void run(async () => {
+      const reset = await createPasswordReset(api, user.user.id);
+      setDone(null);
+      setCopied(false);
+      setLink({ url: passwordResetLink(api.serverUrl, reset.token), expires: date.format(new Date(reset.expires_at)) });
+    });
+
+  const setPassword = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      onChange(await setTemporaryPassword(api, user.user.id, temporary));
+      setTemporary("");
+      setLink(null);
+      setDone(t("admin.access.temporarySet"));
+    });
+  };
+
+  const turnOff2fa = async () => {
+    const ok = await confirmDialog({
+      title: t("admin.access.disable2fa"),
+      message: t("admin.access.disable2faConfirm", { name: user.user.display_name }),
+      confirmLabel: t("admin.access.disable2fa"),
+      danger: true,
+    });
+    if (ok) void run(async () => onChange(await adminDisableTwoFactor(api, user.user.id)));
+  };
+
+  return (
+    <div className="stack">
+      <h4 className="section-title">{t("admin.access.title")}</h4>
+      <p className="muted small">{t("admin.access.hint")}</p>
+      <div className="chips">
+        <button type="button" className="secondary" disabled={busy} onClick={createLink}>
+          {t("admin.access.createLink")}
+        </button>
+        {user.two_factor && (
+          <button type="button" className="danger" disabled={busy} onClick={() => void turnOff2fa()}>
+            {t("admin.access.disable2fa")}
+          </button>
+        )}
+      </div>
+      {link && (
+        <div className="stack">
+          <code className="recovery-key">{link.url}</code>
+          <div className="chips">
+            <button type="button" className="secondary" onClick={() => void navigator.clipboard?.writeText(link.url).then(() => setCopied(true))}>
+              {copied ? t("admin.invites.copied") : t("admin.invites.copy")}
+            </button>
+            <span className="muted small">{t("admin.access.linkNote", { date: link.expires })}</span>
+          </div>
+        </div>
+      )}
+      <form className="chips" onSubmit={setPassword}>
+        <input
+          type="text"
+          required
+          minLength={8}
+          maxLength={256}
+          value={temporary}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={t("admin.access.temporary")}
+          placeholder={t("admin.access.temporary")}
+          onChange={(e) => setTemporary(e.target.value)}
+        />
+        <button type="submit" className="secondary" disabled={busy}>
+          {t("admin.access.setTemporary")}
+        </button>
+      </form>
+      {done && <p className="ok small">{done}</p>}
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
+
 function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser) => void }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
@@ -133,6 +230,7 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
   const { error, busy, run } = useAction();
   const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "medium" });
   const remote = user.remote ?? false;
+  const myId = useChat((s) => s.me?.id);
 
   return (
     <li>
@@ -144,6 +242,8 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
           {remote && <span className="badge">{t("admin.remote")}</span>}
           {user.suspended && <span className="badge warn">{t("admin.suspended")}</span>}
           {user.deleted && <span className="badge warn">{t("admin.deleted")}</span>}
+          {user.two_factor && <span className="badge">{t("admin.twoFactor")}</span>}
+          {user.must_change_password && <span className="badge">{t("admin.temporaryPassword")}</span>}
         </div>
         <div className="muted small">
           {[
@@ -156,6 +256,7 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
         {open && (
           <>
             <QuotaEditor user={user} onChange={onChange} />
+            {!remote && !user.deleted && user.user.id !== myId && <AccountAccess user={user} onChange={onChange} />}
             {!user.is_admin && (
               <div className="chips">
                 {user.suspended ? (

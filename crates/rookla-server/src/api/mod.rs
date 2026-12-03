@@ -19,6 +19,7 @@ pub mod profiles;
 pub mod read_states;
 pub mod reports;
 mod roles;
+pub mod two_factor;
 pub mod users;
 
 use std::sync::Arc;
@@ -42,6 +43,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/auth/login", post(auth::login))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/password-reset", post(auth::reset_password))
         .route(
             "/users/@me",
             get(users::me)
@@ -51,6 +53,13 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/export", get(data::export))
         .route("/users/@me/account", get(account::account))
         .route("/users/@me/password", post(account::change_password))
+        .route("/users/@me/two-factor/setup", post(two_factor::setup))
+        .route("/users/@me/two-factor/enable", post(two_factor::enable))
+        .route("/users/@me/two-factor/disable", post(two_factor::disable))
+        .route(
+            "/users/@me/two-factor/recovery-codes",
+            post(two_factor::regenerate_recovery_codes),
+        )
         .route("/users/@me/reports", get(reports::mine))
         .route("/users/@me/attachments", get(attachments::own))
         .route("/users/@me/guilds", get(users::my_guilds))
@@ -138,6 +147,18 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/admin/users/{user_id}/suspension",
             put(admin::suspend).delete(admin::unsuspend),
+        )
+        .route(
+            "/admin/users/{user_id}/password",
+            put(admin::set_temporary_password),
+        )
+        .route(
+            "/admin/users/{user_id}/password-reset",
+            post(admin::create_password_reset),
+        )
+        .route(
+            "/admin/users/{user_id}/two-factor",
+            delete(admin::disable_two_factor),
         )
         .route(
             "/admin/users/{user_id}/quota",

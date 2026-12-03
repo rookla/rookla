@@ -7,7 +7,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{limits, User};
 use rookla_proto::moderation::{Account, ChangePasswordRequest, UpdateMeRequest};
-use sqlx::AssertSqlSafe;
+use rookla_proto::Snowflake;
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 
 use super::auth::validate_password;
 use super::{load_user, USER_COLUMNS};
@@ -16,10 +17,7 @@ use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
 /// Remote users' profile and password live at their home server.
-pub(crate) async fn require_local(
-    state: &AppState,
-    user: rookla_proto::Snowflake,
-) -> ApiResult<()> {
+pub(crate) async fn require_local(state: &AppState, user: Snowflake) -> ApiResult<()> {
     let home: Option<Option<String>> =
         sqlx::query_scalar("SELECT home_server FROM users WHERE id = $1")
             .bind(db_id(user))
@@ -48,9 +46,23 @@ pub async fn account(
     .await?
     .ok_or_else(|| ApiError::not_found("user"))?;
     let is_admin = state.is_admin_username(&row.username, row.home_server.as_deref());
+    let (two_factor, codes_left): (bool, i64) = sqlx::query_as(
+        "SELECT totp_secret IS NOT NULL,
+                (SELECT count(*) FROM recovery_codes WHERE user_id = $1)
+         FROM users WHERE id = $1",
+    )
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
     Ok(Json(Account {
         user: state.user_from_row(row),
         is_admin,
+        two_factor,
+        recovery_codes_left: if two_factor {
+            codes_left.clamp(0, i64::from(u32::MAX)) as u32
+        } else {
+            0
+        },
     }))
 }
 
@@ -73,6 +85,50 @@ pub async fn update_me(
     Ok(Json(load_user(&state, me).await?))
 }
 
+/// Checks the user's own password, rate limited against brute force.
+pub(crate) async fn check_password(
+    state: &AppState,
+    user: Snowflake,
+    given: String,
+) -> ApiResult<()> {
+    state.rate_limit(&format!("password:{user}"), state.config.limits.auth)?;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND home_server IS NULL")
+            .bind(db_id(user))
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    if stored.is_none() || !password::verify(given, stored).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "invalid_credentials",
+            "the current password is wrong",
+        ));
+    }
+    Ok(())
+}
+
+/// Deletes the refresh tokens of every session but `keep` and returns the
+/// revoked session ids, for [`crate::guard::Guard::revoke_sessions`] after
+/// the commit.
+pub(crate) async fn delete_other_sessions(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Snowflake,
+    keep: Option<Snowflake>,
+) -> ApiResult<Vec<i64>> {
+    let mut revoked: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM refresh_tokens WHERE user_id = $1 AND family_id IS DISTINCT FROM $2
+         RETURNING family_id",
+    )
+    .bind(db_id(user))
+    .bind(keep.map(db_id))
+    .fetch_all(&mut **tx)
+    .await?;
+    revoked.sort_unstable();
+    revoked.dedup();
+    Ok(revoked)
+}
+
 /// `POST /users/@me/password`: changes the password and signs out every
 /// other session.
 pub async fn change_password(
@@ -82,41 +138,18 @@ pub async fn change_password(
 ) -> ApiResult<StatusCode> {
     let me = session.user;
     require_local(&state, me).await?;
-    // Guards the current-password check against brute force.
-    state.rate_limit(&format!("password:{me}"), state.config.limits.auth)?;
     validate_password(&req.new_password)?;
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND home_server IS NULL")
-            .bind(db_id(me))
-            .fetch_optional(&state.db)
-            .await?
-            .flatten();
-    if stored.is_none() || !password::verify(req.current_password, stored).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "invalid_credentials",
-            "the current password is wrong",
-        ));
-    }
+    check_password(&state, me, req.current_password).await?;
     let hash = password::hash(req.new_password).await?;
 
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1")
         .bind(db_id(me))
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
-    let mut revoked: Vec<i64> = sqlx::query_scalar(
-        "DELETE FROM refresh_tokens WHERE user_id = $1 AND family_id IS DISTINCT FROM $2
-         RETURNING family_id",
-    )
-    .bind(db_id(me))
-    .bind(session.session.map(db_id))
-    .fetch_all(&mut *tx)
-    .await?;
+    let revoked = delete_other_sessions(&mut tx, me, session.session).await?;
     tx.commit().await?;
-    revoked.sort_unstable();
-    revoked.dedup();
 
     state
         .guard

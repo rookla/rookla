@@ -43,6 +43,9 @@ pub mod operator {
     pub const REPORT_RESOLVE: &str = "report_resolve";
     pub const REGISTRATION_INVITE_CREATE: &str = "registration_invite_create";
     pub const REGISTRATION_INVITE_DELETE: &str = "registration_invite_delete";
+    pub const PASSWORD_RESET_LINK: &str = "password_reset_link";
+    pub const PASSWORD_SET_TEMPORARY: &str = "password_set_temporary";
+    pub const TWO_FACTOR_DISABLE: &str = "two_factor_disable";
 }
 
 /// Appends an entry to the operator audit log.

@@ -7,6 +7,22 @@ import type { DmPolicy, Id, PrivacySettings, User } from "./types";
 export interface Account {
   user: User;
   is_admin: boolean;
+  /** Logging in needs a TOTP or recovery code. */
+  two_factor?: boolean;
+  recovery_codes_left?: number;
+}
+
+/** A new TOTP secret, active once a code from it is confirmed. */
+export interface TwoFactorSetup {
+  /** Base32, for typing into an authenticator app. */
+  secret: string;
+  /** `otpauth://` URI for the QR code. */
+  uri: string;
+}
+
+export interface PasswordResetToken {
+  token: string;
+  expires_at: string;
 }
 
 export interface Ban {
@@ -76,6 +92,9 @@ export interface AdminUser {
   deleted?: boolean;
   /** A user of another server who joined communities here. */
   remote?: boolean;
+  two_factor?: boolean;
+  /** A temporary password set by an operator has not been replaced yet. */
+  must_change_password?: boolean;
 }
 
 export type AdminUserFilter = "all" | "local" | "remote" | "suspended";
@@ -143,6 +162,14 @@ export const changePassword = (api: ApiClient, current: string, next: string) =>
     current_password: current,
     new_password: next,
   });
+export const setupTwoFactor = (api: ApiClient) => api.request<TwoFactorSetup>("POST", "/users/@me/two-factor/setup");
+/** Turns two-factor authentication on; returns the recovery codes. */
+export const enableTwoFactor = (api: ApiClient, password: string, code: string) =>
+  api.request<{ codes: string[] }>("POST", "/users/@me/two-factor/enable", { password, code });
+export const disableTwoFactor = (api: ApiClient, password: string, code: string) =>
+  api.request<void>("POST", "/users/@me/two-factor/disable", { password, code });
+export const regenerateRecoveryCodes = (api: ApiClient, password: string, code: string) =>
+  api.request<{ codes: string[] }>("POST", "/users/@me/two-factor/recovery-codes", { password, code });
 /** Everything the server stores about me, as JSON. */
 export const exportData = (api: ApiClient) => api.request<unknown>("GET", "/users/@me/export");
 export const deleteAccount = (api: ApiClient, password: string, deleteMessages: boolean) =>
@@ -247,3 +274,9 @@ export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | nu
   api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });
 export const resetUserQuota = (api: ApiClient, userId: Id) =>
   api.request<AdminUser>("DELETE", `/admin/users/${userId}/quota`);
+export const createPasswordReset = (api: ApiClient, userId: Id) =>
+  api.request<PasswordResetToken>("POST", `/admin/users/${userId}/password-reset`);
+export const setTemporaryPassword = (api: ApiClient, userId: Id, password: string) =>
+  api.request<AdminUser>("PUT", `/admin/users/${userId}/password`, { password });
+export const adminDisableTwoFactor = (api: ApiClient, userId: Id) =>
+  api.request<AdminUser>("DELETE", `/admin/users/${userId}/two-factor`);

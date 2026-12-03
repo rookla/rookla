@@ -87,9 +87,10 @@ existence is not revealed.
 |--------|------------------|------------------------------------------|--------|
 | POST   | `/auth/register` | `username`, `password`, `display_name?`, `invite?` | 201 `TokenResponse` |
 | GET    | `/auth/registration` | – | `{mode}`: `open`, `invite` or `closed` |
-| POST   | `/auth/login`    | `username`, `password`                   | `TokenResponse` |
+| POST   | `/auth/login`    | `username`, `password`, `two_factor_code?`, `new_password?` | `TokenResponse` |
 | POST   | `/auth/refresh`  | `refresh_token`                          | `TokenResponse` |
 | POST   | `/auth/logout`   | `refresh_token`                          | 204 |
+| POST   | `/auth/password-reset` | `token`, `new_password`            | `{username}` |
 
 - Passwords: 8–256 characters, stored as Argon2id hashes.
 - Access tokens: PASETO `v4.public`, signed with the server key, valid
@@ -98,6 +99,22 @@ existence is not revealed.
   valid 30 days, **single use**. Each refresh returns a new pair. Presenting
   an already used refresh token revokes the whole token family (theft
   detection), forcing a new login.
+- Login steps after a correct password: a temporary password set by an
+  operator answers 403 `password_change_required` until `new_password`
+  is sent (it must differ: 400 `password_unchanged`); then an account with
+  two-factor authentication answers 401 `two_factor_required` until
+  `two_factor_code` is sent (401 `invalid_two_factor_code` if wrong). The
+  password change is checked first so a TOTP code isn't spent on a failing
+  request. Codes are rate limited per account.
+- Two-factor authentication: TOTP (RFC 6238, HMAC-SHA1, 30 s, 6 digits,
+  ±1 step) or one of ten single-use recovery codes (`xxxxx-xxxxx`, stored
+  as SHA-256; case, spaces and dashes ignored). A TOTP time step is
+  accepted only once. It only exists at the home server: other servers
+  are reached with federation tokens, so they are covered too.
+- `/auth/password-reset` uses a token from an operator's reset link
+  (`<server>/?reset=<token>`, 24 h, single use, 400 `invalid_reset_token`),
+  clears a pending temporary password and revokes every session; 2FA
+  stays on.
 - Registration can be disabled with `ROOKLA_REGISTRATION=closed`, or made
   invite-only with `ROOKLA_REGISTRATION=invite`: then `invite` must be a
   registration invite code (403 `registration_invite_required` /
@@ -364,12 +381,16 @@ clients render it without interpreting HTML and only link http(s) URLs.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET    | `/users/@me/account` | `{user, is_admin}`; `is_admin` marks server operators |
+| GET    | `/users/@me/account` | `{user, is_admin, two_factor, recovery_codes_left}`; `is_admin` marks server operators |
 | PATCH  | `/users/@me` `{display_name}` | |
 | GET    | `/users/@me/profile` | own self-written profile `{bio, accent_color?, banner_color?}`; local users |
 | PATCH  | `/users/@me/profile` | same fields, all optional; an empty string clears. `bio` ≤ 500 characters (Markdown), colours `#rrggbb` |
 | GET    | `/profiles?handle=` | any user's profile, asked at the caller's home server (local users only); 404 for unknown, deleted or suspended users. Other servers' users are fetched from their home server with the signed `POST /s2s/profile/query {user}` and re-checked against the same limits. Profiles are not replicated or cached by servers |
 | POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
+| POST   | `/users/@me/two-factor/setup` | `{secret, uri}`: a new pending TOTP secret (base32 and `otpauth://` URI); 409 `two_factor_enabled` |
+| POST   | `/users/@me/two-factor/enable` `{password, code}` | code from the pending secret (400 `two_factor_setup_missing` without one) → `{codes}` (recovery codes, shown once); revokes every **other** session |
+| POST   | `/users/@me/two-factor/disable` `{password, code}` | TOTP or recovery code → 204 |
+| POST   | `/users/@me/two-factor/recovery-codes` `{password, code}` | replaces all recovery codes → `{codes}` |
 | GET    | `/users/@me/reports` | the caller's reports and their status |
 | GET    | `/users/@me/export` | everything the server stores about the caller (for a federated user: about their copy there) as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
 | DELETE | `/users/@me` `{password, delete_messages?}` | local accounts only; 409 `owns_guilds` while the caller owns guilds. Leaves every guild (`MEMBER_REMOVE`), deletes devices, key backups, sessions, settings, invites and blocks, expires all uploads and removes the avatar; with `delete_messages` also every message (`MESSAGE_DELETE`). The row stays as a tombstone (`deleted_at`, suspended, display name "Deleted user", no password) so the username is never reused; the new profile is forwarded to other servers like any profile change, and they are told to erase the account (`/s2s/account-deleted`). Reports stay until their retention ends |
@@ -463,12 +484,15 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |
 | GET    | `/admin/users?q=&filter=&offset=` | newest first, 50 per page; `q` = username prefix or part of the display name; `filter` = `all`/`local`/`remote`/`suspended` |
 | GET    | `/admin/guilds?q=&offset=` | guilds hosted here, newest first, 50 per page, with owner and member/channel/message/storage counts |
-| GET    | `/admin/audit-log?before=&limit=` | operator actions (suspensions, quotas, guild deletions, escalated reports), newest first |
+| GET    | `/admin/audit-log?before=&limit=` | operator actions (suspensions, quotas, guild deletions, escalated reports, password resets, 2FA resets), newest first |
 | GET    | `/admin/reports/stats?from=&to=` (RFC 3339, `to` exclusive) | transparency numbers: all reports created in the period by category and status, escalations, median hours to a decision, guild moderation and operator actions by type, retention in days |
 | PUT    | `/admin/users/{u}/suspension` `{reason?}` | operators cannot be suspended |
 | DELETE | `/admin/users/{u}/suspension` | lift suspension |
 | PUT    | `/admin/users/{u}/quota` `{quota_bytes}` | storage quota for one user; `null` = no limit |
 | DELETE | `/admin/users/{u}/quota` | back to the server default (`ROOKLA_UPLOAD_QUOTA_MB`) |
+| POST   | `/admin/users/{u}/password-reset` | `{token, expires_at}`: single-use reset token (24 h) for `/auth/password-reset`, replaces an earlier one |
+| PUT    | `/admin/users/{u}/password` `{password}` | temporary password the user must replace at the next login; revokes every session and open reset token |
+| DELETE | `/admin/users/{u}/two-factor` | turn off 2FA of a user who lost the authenticator |
 | DELETE | `/admin/guilds/{id}` | delete a guild hosted here |
 
 A suspended account cannot log in or refresh (403 `account_suspended`,

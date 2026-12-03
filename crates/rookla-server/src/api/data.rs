@@ -294,6 +294,7 @@ pub async fn erase(
         "UPDATE users u SET display_name = $2, password_hash = NULL, avatar_hash = NULL,
                 bio = '', accent_color = NULL, banner_color = NULL,
                 storage_quota = NULL, suspended_at = now(), suspension_reason = NULL,
+                totp_secret = NULL, totp_pending_secret = NULL, must_change_password = false,
                 deleted_at = now()
          FROM users o WHERE u.id = $1 AND o.id = u.id
          RETURNING o.avatar_hash",
@@ -302,6 +303,14 @@ pub async fn erase(
     .bind(DELETED_NAME)
     .fetch_one(&mut *tx)
     .await?;
+    for table in ["recovery_codes", "password_resets"] {
+        sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE user_id = $1"
+        )))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
 
     // Rejects every token and closes gateway connections.

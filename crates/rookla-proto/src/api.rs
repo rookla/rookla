@@ -467,6 +467,14 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// A TOTP code or a recovery code; required (401 `two_factor_required`)
+    /// when the account has two-factor authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_factor_code: Option<String>,
+    /// Replaces a temporary password an operator set; required (403
+    /// `password_change_required`) until the user has chosen their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

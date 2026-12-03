@@ -102,6 +102,20 @@ const ITEMS = [
     { area: "Federation (M2)", status: "open", priority: "normal", title: "Account migration between home servers",
     note: "Planned for M6; keys and handles need a move/redirect mechanism." },
 
+  // ---------------------------------------------------------------- Accounts & login security
+  { area: "Accounts", status: "done", priority: "high", title: "Two-factor authentication (TOTP + recovery codes)",
+    note: "Done: authenticator app (RFC 6238) with QR setup and 10 single-use recovery codes under Account → Security; login asks for the code as a second step; codes rate limited per account and accepted once. Federated sessions are covered because they start from the home server." },
+  { area: "Accounts", status: "done", priority: "high", title: "Operators can restore access to an account",
+    note: "Done: Server admin → Users → Manage: single-use reset link (24 h, /?reset=…), temporary password that must be changed at the next login, and turning off 2FA. All revoke sessions where needed and land in the operator audit log." },
+  { area: "Accounts", status: "open", priority: "normal", title: "Locked-out operator / single-admin servers",
+    note: "Operators can't reset their own account in the UI. A server with one admin who forgets the password or loses 2FA needs a CLI path (e.g. rookla-host / rookla-server subcommand to create a reset link)." },
+  { area: "Accounts", status: "open", priority: "low", title: "Passkeys / WebAuthn as second factor",
+    note: "TOTP only for now. Passkeys (webauthn-rs) would be phishing-resistant; check Tauri WebView support on Windows/macOS/Linux first." },
+  { area: "Accounts", status: "open", priority: "low", title: "Require 2FA for operators / ask for the code on account deletion",
+    note: "Optional server setting to force 2FA for ROOKLA_ADMINS; account deletion currently only asks for the password." },
+  { area: "Accounts", status: "open", priority: "low", title: "Browser e2e check of the 2FA and reset flows",
+    note: "Server flows are covered by integration tests (tests/two_factor.rs); the login steps, settings and admin UI were not clicked through yet." },
+
   // ---------------------------------------------------------------- M3 moderation (leftovers)
   { area: "Moderation (M3)", status: "open", priority: "high", title: "Share guard state and rate limits across nodes",
     note: "Suspensions cache, revoked sessions, gateway connection counts and rate-limit buckets live in memory per process. A cluster needs them in NATS/Redis. Revoked access tokens are valid again for up to 15 min after a restart." },

@@ -101,6 +101,11 @@ async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
   return fn();
 }
 
+export interface LoginExtra {
+  twoFactorCode?: string;
+  newPassword?: string;
+}
+
 /**
  * HTTP client for one server. Keeps the access token in memory only and the
  * single-use refresh token in localStorage, and refreshes transparently.
@@ -265,10 +270,28 @@ export class ApiClient {
     return tokens.user;
   }
 
-  async login(username: string, password: string): Promise<User> {
-    const tokens = await this.raw<TokenResponse>("POST", "/auth/login", { username, password });
+  /**
+   * `extra.twoFactorCode` answers `two_factor_required`, `extra.newPassword`
+   * answers `password_change_required` (a temporary password).
+   */
+  async login(username: string, password: string, extra: LoginExtra = {}): Promise<User> {
+    const tokens = await this.raw<TokenResponse>("POST", "/auth/login", {
+      username,
+      password,
+      ...(extra.twoFactorCode ? { two_factor_code: extra.twoFactorCode } : {}),
+      ...(extra.newPassword ? { new_password: extra.newPassword } : {}),
+    });
     this.acceptTokens(tokens);
     return tokens.user;
+  }
+
+  /** Sets a new password with an operator's reset link; returns the username. */
+  async resetPassword(token: string, newPassword: string): Promise<string> {
+    const res = await this.raw<{ username: string }>("POST", "/auth/password-reset", {
+      token,
+      new_password: newPassword,
+    });
+    return res.username;
   }
 
   async logout(): Promise<void> {

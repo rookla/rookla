@@ -27,6 +27,67 @@ pub struct Account {
     pub user: User,
     /// True for server operators (`ROOKLA_ADMINS`).
     pub is_admin: bool,
+    /// Logging in needs a TOTP or recovery code.
+    #[serde(default)]
+    pub two_factor: bool,
+    /// Recovery codes left (0 without two-factor authentication).
+    #[serde(default)]
+    pub recovery_codes_left: u32,
+}
+
+// ------------------------------------------------- two-factor and resets
+
+/// `POST /users/@me/two-factor/setup`: a new, not yet active TOTP secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorSetup {
+    /// Base32, for typing into an authenticator app.
+    pub secret: String,
+    /// `otpauth://` URI, for a QR code.
+    pub uri: String,
+}
+
+/// Confirms a two-factor change: `POST /users/@me/two-factor/enable`
+/// (code from the pending secret), `.../disable` and
+/// `.../recovery-codes` (TOTP or recovery code).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TwoFactorRequest {
+    pub password: String,
+    pub code: String,
+}
+
+/// Fresh single-use recovery codes, shown once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryCodes {
+    pub codes: Vec<String>,
+}
+
+/// `POST /admin/users/{user}/password-reset`: a single-use token for
+/// `POST /auth/password-reset`, handed to the user by the operator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordResetToken {
+    pub token: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
+/// `PUT /admin/users/{user}/password`: a temporary password the user must
+/// replace at the next login.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetTemporaryPasswordRequest {
+    pub password: String,
+}
+
+/// `POST /auth/password-reset`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
+}
+
+/// The account whose password was reset, so the client can log in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetPasswordResponse {
+    pub username: String,
 }
 
 // ------------------------------------------------------------- privacy
@@ -343,6 +404,12 @@ pub struct AdminUser {
     /// A user of another server who joined communities here.
     #[serde(default)]
     pub remote: bool,
+    /// The account has two-factor authentication.
+    #[serde(default)]
+    pub two_factor: bool,
+    /// An operator set a temporary password the user has not replaced yet.
+    #[serde(default)]
+    pub must_change_password: bool,
 }
 
 /// `PUT /admin/users/{user}/quota`; `DELETE` restores the server default.

@@ -46,7 +46,13 @@ interface SessionState {
     register: boolean;
     /** Registration invite code (invite-only servers). */
     invite?: string;
+    /** TOTP or recovery code, after `two_factor_required`. */
+    twoFactorCode?: string;
+    /** Replaces a temporary password, after `password_change_required`. */
+    newPassword?: string;
   }) => Promise<void>;
+  /** Uses an operator's reset link; returns the account's username. */
+  resetPassword: (serverUrl: string, token: string, newPassword: string) => Promise<string>;
   signOut: () => Promise<void>;
   /**
    * Returns a client for another server, opening a federated session
@@ -333,15 +339,21 @@ export const useSession = create<SessionState>((set, get) => {
       startHome(new ApiClient(stored.serverUrl, stored.apiBaseUrl, stored.refreshToken, stored.serverName));
     },
 
-    signIn: async ({ serverUrl, username, password, displayName, register, invite }) => {
+    signIn: async ({ serverUrl, username, password, displayName, register, invite, twoFactorCode, newPassword }) => {
       const url = normalizeServerUrl(serverUrl);
       const wellKnown = await fetchWellKnown(url);
       const api = new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name);
       if (register) await api.register(username, password, displayName, invite);
-      else await api.login(username, password);
+      else await api.login(username, password, { twoFactorCode, newPassword });
       // A new login must not reuse federated sessions of another account.
       clearRemoteSessions();
       startHome(api);
+    },
+
+    resetPassword: async (serverUrl, token, newPassword) => {
+      const url = normalizeServerUrl(serverUrl);
+      const wellKnown = await fetchWellKnown(url);
+      return new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name).resetPassword(token, newPassword);
     },
 
     signOut: async () => {

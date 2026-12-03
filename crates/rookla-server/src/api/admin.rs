@@ -12,8 +12,9 @@ use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{
     limits, AdminGuild, AdminGuildQuery, AdminOverview, AdminUser, AdminUserFilter, AdminUserQuery,
-    AuditLogQuery, OperatorAuditEntry, Report, ReportCategoryStats, ReportQuery, ReportStats,
-    ReportStatsQuery, ReportStatus, ResolveReportRequest, SetQuotaRequest, SuspendRequest,
+    AuditLogQuery, OperatorAuditEntry, PasswordResetToken, Report, ReportCategoryStats,
+    ReportQuery, ReportStats, ReportStatsQuery, ReportStatus, ResolveReportRequest,
+    SetQuotaRequest, SetTemporaryPasswordRequest, SuspendRequest,
 };
 use rookla_proto::moderation::{CreateRegistrationInviteRequest, RegistrationInvite};
 use rookla_proto::Snowflake;
@@ -22,7 +23,8 @@ use time::OffsetDateTime;
 
 use super::reports::{fetch_report, resolve, to_report, ReportRow, REPORT_SELECT};
 use crate::audit::{operator, record_operator};
-use crate::auth::AuthUser;
+use crate::auth::tokens::new_refresh_token;
+use crate::auth::{password, AuthUser};
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, sf, AppState, UserRow};
@@ -224,10 +226,13 @@ struct AdminUserRow {
     storage_quota: Option<i64>,
     storage_used: i64,
     guild_count: i64,
+    two_factor: bool,
+    must_change_password: bool,
 }
 
 const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, avatar_hash,
             suspended_at, suspension_reason, deleted_at, created_at, storage_quota,
+            totp_secret IS NOT NULL AS two_factor, must_change_password,
             (SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
              WHERE uploader_id = users.id AND NOT deleted) AS storage_used,
             (SELECT count(*) FROM members WHERE user_id = users.id) AS guild_count
@@ -254,6 +259,8 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
         guild_count: r.guild_count.max(0) as u64,
         deleted: r.deleted_at.is_some(),
         remote,
+        two_factor: r.two_factor,
+        must_change_password: r.must_change_password,
     }
 }
 
@@ -521,6 +528,133 @@ pub async fn unsuspend(
         &state,
         me,
         operator::USER_UNSUSPEND,
+        Some(user_id),
+        &[("user", &target.user.handle.to_string())],
+    )
+    .await;
+    Ok(Json(fetch_admin_user(&state, user_id).await?))
+}
+
+/// The account a password or two-factor action targets: a local, not
+/// deleted account other than the operator's own (that one is managed in
+/// the account settings, with the current password).
+async fn account_target(
+    state: &AppState,
+    me: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<AdminUser> {
+    let target = fetch_admin_user(state, user_id).await?;
+    if user_id == me || target.remote || target.deleted {
+        return Err(ApiError::bad_request(
+            "invalid_target",
+            "only other local accounts can be reset here",
+        ));
+    }
+    Ok(target)
+}
+
+/// How long a password reset link stays valid.
+const PASSWORD_RESET_TTL: time::Duration = time::Duration::hours(24);
+
+/// `POST /admin/users/{user}/password-reset`: a single-use link for the
+/// user to choose a new password; replaces an earlier one.
+pub async fn create_password_reset(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<PasswordResetToken>> {
+    require_admin(&state, me).await?;
+    let target = account_target(&state, me, user_id).await?;
+    let (token, hash) = new_refresh_token()?;
+    let expires_at = OffsetDateTime::now_utc() + PASSWORD_RESET_TTL;
+    sqlx::query(
+        "INSERT INTO password_resets (token_hash, user_id, created_by, expires_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash,
+             created_by = EXCLUDED.created_by, created_at = now(),
+             expires_at = EXCLUDED.expires_at",
+    )
+    .bind(&hash)
+    .bind(db_id(user_id))
+    .bind(db_id(me))
+    .bind(expires_at)
+    .execute(&state.db)
+    .await?;
+    tracing::warn!(%user_id, operator = %me, "password reset link created");
+    record_operator(
+        &state,
+        me,
+        operator::PASSWORD_RESET_LINK,
+        Some(user_id),
+        &[("user", &target.user.handle.to_string())],
+    )
+    .await;
+    Ok(Json(PasswordResetToken { token, expires_at }))
+}
+
+/// `PUT /admin/users/{user}/password`: sets a temporary password the user
+/// must replace at the next login, and signs out every session.
+pub async fn set_temporary_password(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+    Json(req): Json<SetTemporaryPasswordRequest>,
+) -> ApiResult<Json<AdminUser>> {
+    require_admin(&state, me).await?;
+    let target = account_target(&state, me, user_id).await?;
+    super::auth::validate_password(&req.password)?;
+    let hash = password::hash(req.password).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = true WHERE id = $1")
+        .bind(db_id(user_id))
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    // An open reset link would bypass the forced change.
+    sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
+        .bind(db_id(user_id))
+        .execute(&mut *tx)
+        .await?;
+    let revoked = super::account::delete_other_sessions(&mut tx, user_id, None).await?;
+    tx.commit().await?;
+    state
+        .guard
+        .revoke_sessions(user_id, revoked.into_iter().map(sf), None);
+    tracing::warn!(%user_id, operator = %me, "temporary password set");
+    record_operator(
+        &state,
+        me,
+        operator::PASSWORD_SET_TEMPORARY,
+        Some(user_id),
+        &[("user", &target.user.handle.to_string())],
+    )
+    .await;
+    Ok(Json(fetch_admin_user(&state, user_id).await?))
+}
+
+/// `DELETE /admin/users/{user}/two-factor`: for users who lost their
+/// authenticator and their recovery codes.
+pub async fn disable_two_factor(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<AdminUser>> {
+    require_admin(&state, me).await?;
+    let target = account_target(&state, me, user_id).await?;
+    if !target.two_factor {
+        return Err(ApiError::bad_request(
+            "two_factor_disabled",
+            "two-factor authentication is off",
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    super::two_factor::clear(&mut tx, user_id).await?;
+    tx.commit().await?;
+    tracing::warn!(%user_id, operator = %me, "two-factor authentication disabled by operator");
+    record_operator(
+        &state,
+        me,
+        operator::TWO_FACTOR_DISABLE,
         Some(user_id),
         &[("user", &target.user.handle.to_string())],
     )

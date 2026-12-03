@@ -34,7 +34,14 @@
     "switchToLogin": "Schon ein Konto? Anmelden",
     "serverUnreachable": "Unter dieser Adresse wurde kein Rookla-Server gefunden.",
     "invite": "Einladungscode",
-    "inviteHint": "Nur nötig, wenn man sich auf dem Server nur mit Einladung registrieren kann."
+    "inviteHint": "Nur nötig, wenn man sich auf dem Server nur mit Einladung registrieren kann.",
+    "twoFactorHint": "Gib den 6-stelligen Code aus deiner Authenticator-App oder einen deiner Wiederherstellungscodes ein.",
+    "twoFactorCode": "Code",
+    "verify": "Bestätigen",
+    "newPasswordHint": "Ein Server-Betreiber hat ein vorläufiges Passwort für dein Konto gesetzt. Wähle ein eigenes Passwort, um fortzufahren.",
+    "resetHint": "Wähle ein neues Passwort für dein Konto. Danach wirst du auf allen Geräten abgemeldet.",
+    "setPassword": "Passwort festlegen",
+    "backToLogin": "Zurück zur Anmeldung"
   },
   "status": {
     "connecting": "Verbinde…",
@@ -212,7 +219,15 @@
     "invalid_query": "Diese Suche ist ungültig (max. 200 Zeichen und 8 Wörter).",
     "owns_guilds": "Dir gehören noch Communities. Übertrage oder lösche sie zuerst.",
     "voice_channel_full": "Dieser Sprachkanal ist voll.",
-    "voice_move_denied": "Dieses Mitglied kann sich nicht mit dem Kanal verbinden."
+    "voice_move_denied": "Dieses Mitglied kann sich nicht mit dem Kanal verbinden.",
+    "two_factor_required": "Gib den Code aus deiner Authenticator-App ein.",
+    "invalid_two_factor_code": "Der Code ist falsch oder wurde schon verwendet.",
+    "password_change_required": "Wähle ein neues Passwort, um fortzufahren.",
+    "password_unchanged": "Wähle ein anderes Passwort als das vorläufige.",
+    "invalid_reset_token": "Dieser Link zum Zurücksetzen ist ungültig, abgelaufen oder schon benutzt. Bitte einen Server-Betreiber um einen neuen.",
+    "two_factor_enabled": "Die Zwei-Faktor-Authentifizierung ist schon eingeschaltet.",
+    "two_factor_disabled": "Die Zwei-Faktor-Authentifizierung ist ausgeschaltet.",
+    "two_factor_setup_missing": "Starte die Einrichtung noch einmal."
   },
   "settings": {
     "tabs": {
@@ -428,7 +443,7 @@
     "tabs": {
       "profile": "Profil",
       "appearance": "Darstellung",
-      "password": "Passwort",
+      "password": "Sicherheit",
       "privacy": "Privatsphäre",
       "encryption": "Verschlüsselung",
       "reports": "Meine Meldungen",
@@ -510,7 +525,10 @@
       "guild_delete": "löschte die Community",
       "report_resolve": "bearbeitete eine eskalierte Meldung:",
       "registration_invite_create": "erstellte eine Einladung zur Registrierung",
-      "registration_invite_delete": "löschte eine Einladung zur Registrierung"
+      "registration_invite_delete": "löschte eine Einladung zur Registrierung",
+      "password_reset_link": "erstellte einen Link zum Zurücksetzen des Passworts für",
+      "password_set_temporary": "setzte ein vorläufiges Passwort für",
+      "two_factor_disable": "schaltete die Zwei-Faktor-Authentifizierung aus für"
     },
     "invites": {
       "hint": "Mit Einladungslinks können Leute ein Konto erstellen, solange die Registrierung auf diesem Server nur mit Einladung möglich ist (ROOKLA_REGISTRATION=invite).",
@@ -558,7 +576,10 @@
         "user_unsuspend": "Sperren aufgehoben (Betreiber)",
         "quota_set": "Speicherkontingente gesetzt (Betreiber)",
         "quota_reset": "Speicherkontingente zurückgesetzt (Betreiber)",
-        "guild_delete": "Communitys gelöscht (Betreiber)"
+        "guild_delete": "Communitys gelöscht (Betreiber)",
+        "password_reset_link": "Links zum Zurücksetzen des Passworts erstellt (Betreiber)",
+        "password_set_temporary": "Vorläufige Passwörter gesetzt (Betreiber)",
+        "two_factor_disable": "Zwei-Faktor-Authentifizierung ausgeschaltet (Betreiber)"
       }
     },
     "remote": "Anderer Server",
@@ -606,6 +627,19 @@
       "deleteTitle": "Community löschen?",
       "deleteMessage_one": "„{{name}}“ wird mit allen Kanälen, Nachrichten und Dateien gelöscht. {{count}} Mitglied verliert den Zugang. Das lässt sich nicht rückgängig machen.",
       "deleteMessage_other": "„{{name}}“ wird mit allen Kanälen, Nachrichten und Dateien gelöscht. {{count}} Mitglieder verlieren den Zugang. Das lässt sich nicht rückgängig machen."
+    },
+    "twoFactor": "2FA",
+    "temporaryPassword": "Vorläufiges Passwort",
+    "access": {
+      "title": "Kontozugang",
+      "hint": "Für Nutzer, die ihr Passwort vergessen oder ihre Authenticator-App verloren haben. Gib den Link oder das vorläufige Passwort über einen vertrauenswürdigen Weg weiter, zum Beispiel persönlich.",
+      "createLink": "Link zum Zurücksetzen erstellen",
+      "linkNote": "Einmal gültig bis {{date}}. Ein neuer Link ersetzt ihn.",
+      "temporary": "Vorläufiges Passwort",
+      "setTemporary": "Vorläufiges Passwort setzen",
+      "temporarySet": "Vorläufiges Passwort gesetzt. Der Nutzer ist überall abgemeldet und muss bei der nächsten Anmeldung ein neues Passwort wählen.",
+      "disable2fa": "2FA ausschalten",
+      "disable2faConfirm": "Zwei-Faktor-Authentifizierung für {{name}} ausschalten? Tu das nur, wenn du sicher bist, dass es wirklich diese Person ist."
     }
   },
   "voice": {
@@ -994,5 +1028,25 @@
     "defaultColor": "Standard",
     "preview": "Vorschau",
     "visibility": "Dein Profil sehen alle, die dich sehen können, auch auf anderen Servern."
+  },
+  "twoFactor": {
+    "title": "Zwei-Faktor-Authentifizierung",
+    "hint": "Mit Zwei-Faktor-Authentifizierung brauchst du zum Anmelden zusätzlich einen Code aus einer Authenticator-App auf deinem Handy (zum Beispiel Aegis, 2FAS, Google Authenticator oder ein Passwortmanager).",
+    "disabled": "Die Zwei-Faktor-Authentifizierung ist ausgeschaltet.",
+    "enabled_one": "Die Zwei-Faktor-Authentifizierung ist eingeschaltet. Noch {{count}} Wiederherstellungscode übrig.",
+    "enabled_other": "Die Zwei-Faktor-Authentifizierung ist eingeschaltet. Noch {{count}} Wiederherstellungscodes übrig.",
+    "setUp": "Einrichten",
+    "scan": "Scanne diesen QR-Code mit deiner Authenticator-App.",
+    "qrLabel": "QR-Code für die Authenticator-App",
+    "manual": "Oder gib diesen Schlüssel von Hand ein:",
+    "enableCodeHint": "Der 6-stellige Code, den die App jetzt anzeigt.",
+    "codeHint": "Ein Code aus deiner Authenticator-App oder ein Wiederherstellungscode.",
+    "enableNote": "Beim Einschalten wirst du auf allen anderen Geräten abgemeldet.",
+    "enable": "Einschalten",
+    "disable": "Ausschalten",
+    "newCodes": "Neue Wiederherstellungscodes",
+    "codesTitle": "Wiederherstellungscodes",
+    "codesIntro": "Falls du dein Handy verlierst, kannst du dich mit jedem dieser Codes einmal statt mit einem Code aus der App anmelden. Bewahre sie sicher auf, zum Beispiel in einem Passwortmanager. Sie werden nur jetzt angezeigt.",
+    "codesSaved": "Ich habe die Wiederherstellungscodes gespeichert"
   }
 }

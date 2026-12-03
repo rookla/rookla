@@ -21,6 +21,7 @@ import { Appearance } from "./Appearance";
 import { ProfileCard } from "../ProfileCard";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyData } from "./MyData";
+import { TwoFactor } from "./TwoFactor";
 import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
 import { VoiceSettingsFields } from "../voice/Voice";
@@ -423,6 +424,16 @@ function Password() {
   );
 }
 
+function Security() {
+  const api = useHomeApi();
+  return (
+    <div className="stack">
+      <Password />
+      <TwoFactor api={api} />
+    </div>
+  );
+}
+
 function MyReports() {
   const { t } = useTranslation();
   const api = useHomeApi();
@@ -464,7 +475,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
         <div className="stack settings-content">
           {tab === "profile" && <Profile />}
           {tab === "appearance" && <Appearance />}
-          {tab === "password" && <Password />}
+          {tab === "password" && <Security />}
           {tab === "privacy" && <Privacy />}
           {tab === "notifications" && <Notifications />}
           {tab === "voice" && (

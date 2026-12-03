@@ -2,6 +2,7 @@
 
 pub mod password;
 pub mod tokens;
+pub mod totp;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
