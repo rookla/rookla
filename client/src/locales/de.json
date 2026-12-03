@@ -32,7 +32,9 @@
     "register": "Konto erstellen",
     "switchToRegister": "Noch kein Konto? Jetzt erstellen",
     "switchToLogin": "Schon ein Konto? Anmelden",
-    "serverUnreachable": "Unter dieser Adresse wurde kein Rookla-Server gefunden."
+    "serverUnreachable": "Unter dieser Adresse wurde kein Rookla-Server gefunden.",
+    "invite": "Einladungscode",
+    "inviteHint": "Nur nötig, wenn man sich auf dem Server nur mit Einladung registrieren kann."
   },
   "status": {
     "connecting": "Verbinde…",
@@ -149,6 +151,8 @@
     "invalid_username": "Benutzernamen dürfen nur Kleinbuchstaben, Ziffern und . _ - enthalten (max. 32).",
     "invalid_password": "Das Passwort muss zwischen 8 und 256 Zeichen lang sein.",
     "registration_closed": "Die Registrierung ist auf diesem Server deaktiviert.",
+    "registration_invite_required": "Auf diesem Server kann man sich nur mit Einladung registrieren: Gib den Einladungscode ein, den du bekommen hast.",
+    "invalid_registration_invite": "Diese Einladung ist ungültig, abgelaufen oder aufgebraucht.",
     "missing_permissions": "Dir fehlen die Berechtigungen für diese Aktion.",
     "not_found": "Nicht gefunden.",
     "invalid_field": "Bitte überprüfe deine Eingabe.",
@@ -478,7 +482,8 @@
       "guilds": "Communities",
       "reports": "Eskalierte Meldungen",
       "audit": "Protokoll",
-      "transparency": "Transparenz"
+      "transparency": "Transparenz",
+      "invites": "Einladungen"
     },
     "reportsHint": "Von Mitgliedern oder Moderatoren eskalierte Meldungen, Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten.",
     "search": "Suchen",
@@ -503,7 +508,29 @@
       "quota_set": "setzte das Speicherkontingent von",
       "quota_reset": "setzte das Speicherkontingent zurück von",
       "guild_delete": "löschte die Community",
-      "report_resolve": "bearbeitete eine eskalierte Meldung:"
+      "report_resolve": "bearbeitete eine eskalierte Meldung:",
+      "registration_invite_create": "erstellte eine Einladung zur Registrierung",
+      "registration_invite_delete": "löschte eine Einladung zur Registrierung"
+    },
+    "invites": {
+      "hint": "Mit Einladungslinks können Leute ein Konto erstellen, solange die Registrierung auf diesem Server nur mit Einladung möglich ist (ROOKLA_REGISTRATION=invite).",
+      "maxUses": "Nutzbar",
+      "uses_one": "einmal",
+      "uses_other": "{{count}}-mal",
+      "unlimited": "unbegrenzt",
+      "expires": "Läuft ab",
+      "expiresIn_day": "nach 1 Tag",
+      "expiresIn_week": "nach 7 Tagen",
+      "expiresIn_month": "nach 30 Tagen",
+      "never": "nie",
+      "create": "Einladungslink erstellen",
+      "none": "Keine nutzbaren Einladungen.",
+      "used": "{{uses}} von {{max}} genutzt",
+      "usedUnlimited": "{{uses}}-mal genutzt",
+      "expiresAt": "läuft am {{date}} ab",
+      "copy": "Link kopieren",
+      "copied": "Kopiert",
+      "delete": "Löschen"
     },
     "transparency": {
       "hint": "Zahlen für einen Transparenzbericht: alle Meldungen auf diesem Server, auch die von Community-Moderatoren bearbeiteten, und Moderationsmaßnahmen im Zeitraum.",

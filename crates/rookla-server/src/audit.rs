@@ -41,6 +41,8 @@ pub mod operator {
     pub const QUOTA_RESET: &str = "quota_reset";
     pub const GUILD_DELETE: &str = "guild_delete";
     pub const REPORT_RESOLVE: &str = "report_resolve";
+    pub const REGISTRATION_INVITE_CREATE: &str = "registration_invite_create";
+    pub const REGISTRATION_INVITE_DELETE: &str = "registration_invite_delete";
 }
 
 /// Appends an entry to the operator audit log.

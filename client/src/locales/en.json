@@ -32,7 +32,9 @@
     "register": "Create account",
     "switchToRegister": "No account yet? Create one",
     "switchToLogin": "Already have an account? Log in",
-    "serverUnreachable": "Could not reach a Rookla server at this address."
+    "serverUnreachable": "Could not reach a Rookla server at this address.",
+    "invite": "Invite code",
+    "inviteHint": "Only needed if the server is invite-only."
   },
   "status": {
     "connecting": "Connecting…",
@@ -149,6 +151,8 @@
     "invalid_username": "Usernames may only contain lowercase letters, digits, . _ - (max. 32).",
     "invalid_password": "The password must be between 8 and 256 characters.",
     "registration_closed": "Registration is disabled on this server.",
+    "registration_invite_required": "This server is invite-only: enter the invite code you were given.",
+    "invalid_registration_invite": "This invite is invalid, expired or used up.",
     "missing_permissions": "You lack the permissions for this action.",
     "not_found": "Not found.",
     "invalid_field": "Please check your input.",
@@ -478,7 +482,8 @@
       "guilds": "Communities",
       "reports": "Escalated reports",
       "audit": "Audit log",
-      "transparency": "Transparency"
+      "transparency": "Transparency",
+      "invites": "Invites"
     },
     "reportsHint": "Reports escalated by members or moderators, reports of possibly illegal content and reports from direct messages.",
     "search": "Search",
@@ -503,7 +508,29 @@
       "quota_set": "set the storage quota of",
       "quota_reset": "reset the storage quota of",
       "guild_delete": "deleted the community",
-      "report_resolve": "handled an escalated report:"
+      "report_resolve": "handled an escalated report:",
+      "registration_invite_create": "created a registration invite",
+      "registration_invite_delete": "deleted a registration invite"
+    },
+    "invites": {
+      "hint": "Invite links let people create an account while registration on this server is invite-only (ROOKLA_REGISTRATION=invite).",
+      "maxUses": "Can be used",
+      "uses_one": "once",
+      "uses_other": "{{count}} times",
+      "unlimited": "unlimited",
+      "expires": "Expires",
+      "expiresIn_day": "after 1 day",
+      "expiresIn_week": "after 7 days",
+      "expiresIn_month": "after 30 days",
+      "never": "never",
+      "create": "Create invite link",
+      "none": "No usable invites.",
+      "used": "Used {{uses}} of {{max}}",
+      "usedUnlimited": "Used {{uses}} times",
+      "expiresAt": "expires {{date}}",
+      "copy": "Copy link",
+      "copied": "Copied",
+      "delete": "Delete"
     },
     "transparency": {
       "hint": "Numbers for a transparency report: all reports on this server, including those handled by community moderators, and moderation actions in the period.",

@@ -73,7 +73,7 @@ Server configuration uses environment variables:
 | `ROOKLA_DATA_DIR`    | `./data`               | Signing key, uploads (local storage) and other data |
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
 | `ROOKLA_WORKER_ID`   | `0`                    | Id worker, unique per process    |
-| `ROOKLA_REGISTRATION`| `open`                 | `open` or `closed`               |
+| `ROOKLA_REGISTRATION`| `open`                 | `open`, `invite` (invite links from operators) or `closed` |
 | `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators |
 | `ROOKLA_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `ROOKLA_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |

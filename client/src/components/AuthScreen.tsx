@@ -25,10 +25,20 @@ function lastServer(): string {
   }
 }
 
+/** A registration invite from an invite link (`/?invite=<code>`). */
+function inviteFromUrl(): string {
+  try {
+    return new URLSearchParams(window.location.search).get("invite")?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function AuthScreen() {
   const { t } = useTranslation();
   const signIn = useSession((s) => s.signIn);
-  const [register, setRegister] = useState(false);
+  const [invite, setInvite] = useState(inviteFromUrl);
+  const [register, setRegister] = useState(() => invite !== "");
   const [serverUrl, setServerUrl] = useState(lastServer);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -41,7 +51,11 @@ export function AuthScreen() {
     setBusy(true);
     setError(null);
     try {
-      await signIn({ serverUrl, username: username.trim(), password, displayName, register });
+      await signIn({ serverUrl, username: username.trim(), password, displayName, register, invite: invite.trim() || undefined });
+      if (inviteFromUrl()) {
+        // Don't keep the used invite in the address bar or history.
+        window.history.replaceState(null, "", window.location.pathname);
+      }
       try {
         localStorage.setItem(LAST_SERVER_KEY, serverUrl);
       } catch {
@@ -87,6 +101,13 @@ export function AuthScreen() {
           <label>
             {t("auth.displayName")}
             <input value={displayName} maxLength={64} onChange={(e) => setDisplayName(e.target.value)} />
+          </label>
+        )}
+        {register && (
+          <label>
+            {t("auth.invite")}
+            <input value={invite} maxLength={64} onChange={(e) => setInvite(e.target.value)} autoComplete="off" />
+            <span className="muted small">{t("auth.inviteHint")}</span>
           </label>
         )}
         <label>

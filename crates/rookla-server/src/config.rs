@@ -23,8 +23,8 @@ pub struct Config {
     pub database_url: String,
     /// Snowflake worker id, unique per server process in a cluster.
     pub worker_id: u16,
-    /// Whether anyone may create an account.
-    pub registration_open: bool,
+    /// Who may create an account (`ROOKLA_REGISTRATION`).
+    pub registration: rookla_proto::moderation::RegistrationMode,
     /// Usernames of local server operators (`ROOKLA_ADMINS`).
     pub admins: Vec<String>,
     /// Reverse proxy whose `X-Forwarded-For` header is trusted.
@@ -156,7 +156,7 @@ impl Config {
     /// | `ROOKLA_DATA_DIR`    | `./data`                 |
     /// | `DATABASE_URL`        | local dev database       |
     /// | `ROOKLA_WORKER_ID`   | `0`                      |
-    /// | `ROOKLA_REGISTRATION`| `open` or `closed`       |
+    /// | `ROOKLA_REGISTRATION`| `open`, `invite` or `closed` |
     /// | `ROOKLA_ADMINS`      | empty (comma separated usernames) |
     /// | `ROOKLA_TRUSTED_PROXY` | none (IP of a reverse proxy) |
     /// | `ROOKLA_RATE_LIMITS` | `on` or `off`            |
@@ -203,10 +203,14 @@ impl Config {
             .filter(|id| *id <= rookla_proto::id::MAX_WORKER_ID)
             .context("ROOKLA_WORKER_ID must be 0-1023")?;
 
-        let registration_open = match env_or("ROOKLA_REGISTRATION", "open").as_str() {
-            "open" => true,
-            "closed" => false,
-            other => anyhow::bail!("ROOKLA_REGISTRATION must be open or closed, got {other:?}"),
+        use rookla_proto::moderation::RegistrationMode;
+        let registration = match env_or("ROOKLA_REGISTRATION", "open").as_str() {
+            "open" => RegistrationMode::Open,
+            "invite" => RegistrationMode::Invite,
+            "closed" => RegistrationMode::Closed,
+            other => {
+                anyhow::bail!("ROOKLA_REGISTRATION must be open, invite or closed, got {other:?}")
+            }
         };
 
         let admins = std::env::var("ROOKLA_ADMINS")
@@ -238,7 +242,7 @@ impl Config {
             data_dir,
             database_url,
             worker_id,
-            registration_open,
+            registration,
             admins,
             trusted_proxy,
             limits,

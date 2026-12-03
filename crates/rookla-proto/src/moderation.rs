@@ -352,6 +352,47 @@ pub struct SetQuotaRequest {
     pub quota_bytes: Option<u64>,
 }
 
+/// An invite code for creating an account while registration is
+/// invite-only (`GET /admin/registration-invites`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistrationInvite {
+    pub code: String,
+    /// The operator who created it (`None`: created by the server app).
+    pub created_by: Option<User>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    pub max_uses: Option<i32>,
+    pub uses: i32,
+}
+
+/// `POST /admin/registration-invites`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateRegistrationInviteRequest {
+    /// How many accounts may be created with it (`None` = unlimited).
+    #[serde(default)]
+    pub max_uses: Option<i32>,
+    /// Lifetime in seconds (`None` = never expires).
+    #[serde(default)]
+    pub max_age_secs: Option<u64>,
+}
+
+/// How accounts can be created on a server (`GET /auth/registration`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationMode {
+    Open,
+    Invite,
+    Closed,
+}
+
+/// `GET /auth/registration`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistrationInfo {
+    pub mode: RegistrationMode,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminUserQuery {
     /// Username prefix or part of the display name.

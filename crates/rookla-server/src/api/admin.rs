@@ -15,6 +15,7 @@ use rookla_proto::moderation::{
     AuditLogQuery, OperatorAuditEntry, Report, ReportCategoryStats, ReportQuery, ReportStats,
     ReportStatsQuery, ReportStatus, ResolveReportRequest, SetQuotaRequest, SuspendRequest,
 };
+use rookla_proto::moderation::{CreateRegistrationInviteRequest, RegistrationInvite};
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
 
@@ -668,4 +669,156 @@ pub async fn audit_log(
             })
             .collect(),
     ))
+}
+
+// ------------------------------------------------- registration invites
+
+/// Registration invites live at most this long (one year).
+const REGISTRATION_INVITE_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
+
+#[derive(sqlx::FromRow)]
+struct RegistrationInviteRow {
+    code: String,
+    created_at: OffsetDateTime,
+    expires_at: Option<OffsetDateTime>,
+    max_uses: Option<i32>,
+    uses: i32,
+    #[sqlx(flatten)]
+    creator: OptionalUserRow,
+}
+
+#[derive(sqlx::FromRow)]
+struct OptionalUserRow {
+    id: Option<i64>,
+    username: Option<String>,
+    home_server: Option<String>,
+    display_name: Option<String>,
+    avatar_hash: Option<String>,
+}
+
+const REGISTRATION_INVITE_SELECT: &str = "SELECT r.code, r.created_at, r.expires_at,
+            r.max_uses, r.uses, u.id, u.username, u.home_server, u.display_name,
+            u.avatar_hash
+     FROM registration_invites r LEFT JOIN users u ON u.id = r.created_by";
+
+fn to_registration_invite(state: &AppState, row: RegistrationInviteRow) -> RegistrationInvite {
+    let c = row.creator;
+    let created_by = match (c.id, c.username, c.display_name) {
+        (Some(id), Some(username), Some(display_name)) => Some(state.user_from_row(UserRow {
+            id,
+            username,
+            home_server: c.home_server,
+            display_name,
+            avatar_hash: c.avatar_hash,
+        })),
+        _ => None,
+    };
+    RegistrationInvite {
+        code: row.code,
+        created_by,
+        created_at: row.created_at,
+        expires_at: row.expires_at,
+        max_uses: row.max_uses,
+        uses: row.uses,
+    }
+}
+
+/// A new registration invite code: 128 random bits, base64url (22 chars).
+pub fn new_registration_invite_code() -> anyhow::Result<String> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// `GET /admin/registration-invites`: invites that can still be used.
+pub async fn registration_invites(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<Vec<RegistrationInvite>>> {
+    require_admin(&state, me).await?;
+    let rows: Vec<RegistrationInviteRow> = sqlx::query_as(&format!(
+        "{REGISTRATION_INVITE_SELECT}
+         WHERE (r.expires_at IS NULL OR r.expires_at > now())
+           AND (r.max_uses IS NULL OR r.uses < r.max_uses)
+         ORDER BY r.created_at DESC LIMIT 200"
+    ))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| to_registration_invite(&state, r))
+            .collect(),
+    ))
+}
+
+/// `POST /admin/registration-invites`.
+pub async fn create_registration_invite(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<CreateRegistrationInviteRequest>,
+) -> ApiResult<(StatusCode, Json<RegistrationInvite>)> {
+    require_admin(&state, me).await?;
+    state.rate_limit(&format!("invite:{me}"), state.config.limits.invites)?;
+    if req
+        .max_age_secs
+        .is_some_and(|s| s == 0 || s > REGISTRATION_INVITE_MAX_AGE_SECS)
+        || req.max_uses.is_some_and(|u| !(1..=10_000).contains(&u))
+    {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "max_uses must be 1-10000, max_age_secs 1 second to 1 year",
+        ));
+    }
+    let code = new_registration_invite_code()?;
+    let expires_at = req
+        .max_age_secs
+        .map(|s| OffsetDateTime::now_utc() + time::Duration::seconds(s as i64));
+    sqlx::query(
+        "INSERT INTO registration_invites (code, created_by, expires_at, max_uses)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&code)
+    .bind(db_id(me))
+    .bind(expires_at)
+    .bind(req.max_uses)
+    .execute(&state.db)
+    .await?;
+    let max_uses = req.max_uses.map(|u| u.to_string()).unwrap_or_default();
+    record_operator(
+        &state,
+        me,
+        operator::REGISTRATION_INVITE_CREATE,
+        None,
+        &[("max_uses", &max_uses)],
+    )
+    .await;
+    let row: RegistrationInviteRow =
+        sqlx::query_as(&format!("{REGISTRATION_INVITE_SELECT} WHERE r.code = $1"))
+            .bind(&code)
+            .fetch_one(&state.db)
+            .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(to_registration_invite(&state, row)),
+    ))
+}
+
+/// `DELETE /admin/registration-invites/{code}`.
+pub async fn delete_registration_invite(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(code): Path<String>,
+) -> ApiResult<StatusCode> {
+    require_admin(&state, me).await?;
+    let deleted = sqlx::query("DELETE FROM registration_invites WHERE code = $1")
+        .bind(&code)
+        .execute(&state.db)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(ApiError::not_found("invite"));
+    }
+    record_operator(&state, me, operator::REGISTRATION_INVITE_DELETE, None, &[]).await;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -6,6 +6,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{limits, LoginRequest, RefreshRequest, RegisterRequest, TokenResponse};
+use rookla_proto::moderation::{RegistrationInfo, RegistrationMode};
 use rookla_proto::user_id::validate_localpart;
 use rookla_proto::Snowflake;
 use sqlx::{Postgres, Transaction};
@@ -64,13 +65,26 @@ pub async fn register(
     Json(req): Json<RegisterRequest>,
 ) -> ApiResult<(StatusCode, Json<TokenResponse>)> {
     state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
-    if !state.config.registration_open {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "registration_closed",
-            "registration is disabled on this server",
-        ));
-    }
+    let invite = match state.config.registration {
+        RegistrationMode::Open => None,
+        RegistrationMode::Closed => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "registration_closed",
+                "registration is disabled on this server",
+            ))
+        }
+        RegistrationMode::Invite => match req.invite.as_deref().map(str::trim) {
+            Some(code) if !code.is_empty() && code.len() <= 64 => Some(code.to_owned()),
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "registration_invite_required",
+                    "registration on this server needs an invite",
+                ))
+            }
+        },
+    };
     let username = req.username.trim().to_owned();
     validate_localpart(&username)
         .map_err(|e| ApiError::bad_request("invalid_username", e.to_string()))?;
@@ -86,6 +100,25 @@ pub async fn register(
     let user_id = state.ids.next();
 
     let mut tx = state.db.begin().await?;
+    if let Some(code) = &invite {
+        // Counted in the same transaction: a taken username doesn't use it up.
+        let used = sqlx::query(
+            "UPDATE registration_invites SET uses = uses + 1
+             WHERE code = $1
+               AND (expires_at IS NULL OR expires_at > now())
+               AND (max_uses IS NULL OR uses < max_uses)",
+        )
+        .bind(code)
+        .execute(&mut *tx)
+        .await?;
+        if used.rows_affected() == 0 {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "invalid_registration_invite",
+                "the invite is invalid, expired or used up",
+            ));
+        }
+    }
     let inserted = sqlx::query(
         "INSERT INTO users (id, username, display_name, password_hash)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -106,6 +139,13 @@ pub async fn register(
     tx.commit().await?;
     tracing::info!(%user_id, %username, "user registered");
     Ok((StatusCode::CREATED, Json(tokens)))
+}
+
+/// `GET /auth/registration`: whether and how accounts can be created.
+pub async fn registration(State(state): State<Arc<AppState>>) -> Json<RegistrationInfo> {
+    Json(RegistrationInfo {
+        mode: state.config.registration,
+    })
 }
 
 pub async fn login(

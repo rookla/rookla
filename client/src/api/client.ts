@@ -254,11 +254,12 @@ export class ApiClient {
 
   // ------------------------------------------------------------ auth
 
-  async register(username: string, password: string, displayName?: string): Promise<User> {
+  async register(username: string, password: string, displayName?: string, invite?: string): Promise<User> {
     const tokens = await this.raw<TokenResponse>("POST", "/auth/register", {
       username,
       password,
       display_name: displayName || null,
+      ...(invite ? { invite } : {}),
     });
     this.acceptTokens(tokens);
     return tokens.user;

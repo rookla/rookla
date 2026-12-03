@@ -38,6 +38,7 @@ use crate::state::{db_id, sf, AppState, UserRow};
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/auth/register", post(auth::register))
+        .route("/auth/registration", get(auth::registration))
         .route("/auth/login", post(auth::login))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::logout))
@@ -143,6 +144,14 @@ pub fn router() -> Router<Arc<AppState>> {
             put(admin::set_quota).delete(admin::reset_quota),
         )
         .route("/admin/overview", get(admin::overview))
+        .route(
+            "/admin/registration-invites",
+            get(admin::registration_invites).post(admin::create_registration_invite),
+        )
+        .route(
+            "/admin/registration-invites/{code}",
+            delete(admin::delete_registration_invite),
+        )
         .route("/admin/guilds", get(admin::guilds))
         .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))
         .route(

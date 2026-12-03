@@ -83,7 +83,8 @@ existence is not revealed.
 
 | Method | Path             | Body                                     | Result |
 |--------|------------------|------------------------------------------|--------|
-| POST   | `/auth/register` | `username`, `password`, `display_name?` | 201 `TokenResponse` |
+| POST   | `/auth/register` | `username`, `password`, `display_name?`, `invite?` | 201 `TokenResponse` |
+| GET    | `/auth/registration` | – | `{mode}`: `open`, `invite` or `closed` |
 | POST   | `/auth/login`    | `username`, `password`                   | `TokenResponse` |
 | POST   | `/auth/refresh`  | `refresh_token`                          | `TokenResponse` |
 | POST   | `/auth/logout`   | `refresh_token`                          | 204 |
@@ -95,7 +96,11 @@ existence is not revealed.
   valid 30 days, **single use**. Each refresh returns a new pair. Presenting
   an already used refresh token revokes the whole token family (theft
   detection), forcing a new login.
-- Registration can be disabled with `ROOKLA_REGISTRATION=closed`.
+- Registration can be disabled with `ROOKLA_REGISTRATION=closed`, or made
+  invite-only with `ROOKLA_REGISTRATION=invite`: then `invite` must be a
+  registration invite code (403 `registration_invite_required` /
+  `invalid_registration_invite`). A use is only counted when the account is
+  created. Invite links have the form `https://<web client>/?invite=<code>`.
 
 ### Resources
 
@@ -450,6 +455,9 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 |--------|------|-------|
 | GET    | `/admin/reports?status=&before=` | escalated reports only |
 | POST   | `/admin/reports/{r}/resolve` | same body as guild resolve |
+| GET    | `/admin/registration-invites` | usable registration invites (`code`, `created_by?`, `created_at`, `expires_at?`, `max_uses?`, `uses`) |
+| POST   | `/admin/registration-invites` | `{max_uses?, max_age_secs?}` (1–10000 uses, up to 1 year) → 201 invite |
+| DELETE | `/admin/registration-invites/{code}` | 204 |
 | GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |
 | GET    | `/admin/users?q=&filter=&offset=` | newest first, 50 per page; `q` = username prefix or part of the display name; `filter` = `all`/`local`/`remote`/`suspended` |
 | GET    | `/admin/guilds?q=&offset=` | guilds hosted here, newest first, 50 per page, with owner and member/channel/message/storage counts |

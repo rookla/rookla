@@ -103,8 +103,8 @@ case "$ACME_EMAIL" in
 esac
 ask ROOKLA_ADMIN "Username of the first operator (register it right after setup)" "admin"
 case "$ROOKLA_ADMIN" in "" | *[!A-Za-z0-9._-]*) die "Not a username: $ROOKLA_ADMIN" ;; esac
-ask ROOKLA_REGISTRATION "Registration: open (anyone can sign up) or closed" "open"
-case "$ROOKLA_REGISTRATION" in open | closed) ;; *) die "Registration must be open or closed." ;; esac
+ask ROOKLA_REGISTRATION "Registration: open (anyone can sign up), invite (invite links from operators) or closed" "open"
+case "$ROOKLA_REGISTRATION" in open | invite | closed) ;; *) die "Registration must be open, invite or closed." ;; esac
 ask ROOKLA_VOICE "Enable voice and video (LiveKit; needs UDP ports 50000-50100 and TCP 7881)? yes/no" "yes"
 case "$ROOKLA_VOICE" in yes | no) ;; *) die "Answer yes or no for voice." ;; esac
 ask ROOKLA_VERSION "Version to run (latest or e.g. 0.2.0)" "latest"
@@ -347,7 +347,13 @@ docker compose up -d --remove-orphans
 
 say ""
 say "Rookla is starting at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"
-say "  1. Open it and register the user \"$ROOKLA_ADMIN\" (the operator)."
+if [ "$ROOKLA_REGISTRATION" = invite ]; then
+  say "  1. Create an invite for yourself:  cd $DIR && docker compose exec rookla rookla-server invite"
+  say "     open the printed link and register the user \"$ROOKLA_ADMIN\" (the operator)."
+  say "     More invite links: admin panel → Invites."
+else
+  say "  1. Open it and register the user \"$ROOKLA_ADMIN\" (the operator)."
+fi
 if [ "$ROOKLA_REGISTRATION" = open ]; then
   say "  2. To stop public sign-ups later: set ROOKLA_REGISTRATION=closed in $DIR/.env and run"
   say "     'docker compose up -d' in $DIR."

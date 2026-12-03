@@ -24,10 +24,11 @@ import { useApi } from "../../store/session";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { ReportList } from "../moderation/ReportList";
 import { Guilds, Overview } from "./Directory";
+import { RegistrationInvites } from "./RegistrationInvites";
 import { useAction } from "../useAction";
 
-type Tab = "overview" | "users" | "guilds" | "reports" | "audit" | "transparency";
-const TABS: Tab[] = ["overview", "users", "guilds", "reports", "audit", "transparency"];
+type Tab = "overview" | "users" | "invites" | "guilds" | "reports" | "audit" | "transparency";
+const TABS: Tab[] = ["overview", "users", "invites", "guilds", "reports", "audit", "transparency"];
 
 function Reports() {
   const { t } = useTranslation();
@@ -448,6 +449,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
       <div className="stack">
         {tab === "overview" && <Overview />}
         {tab === "users" && <Users />}
+        {tab === "invites" && <RegistrationInvites />}
         {tab === "guilds" && <Guilds />}
         {tab === "reports" && <Reports />}
         {tab === "audit" && <OperatorAudit />}

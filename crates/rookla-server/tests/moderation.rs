@@ -1317,3 +1317,127 @@ async fn operator_actions_are_logged(db: PgPool) {
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn invite_only_registration(db: PgPool) {
+    use rookla_proto::moderation::RegistrationMode;
+    let server = common::spawn_with(db, |c| c.registration = RegistrationMode::Invite).await;
+    let register = |username: &'static str, invite: Option<String>| {
+        let server = &server;
+        async move {
+            let mut body = json!({ "username": username, "password": "hunter2hunter2" });
+            if let Some(code) = invite {
+                body["invite"] = json!(code);
+            }
+            server
+                .call(Method::POST, "/auth/register", None, Some(body))
+                .await
+        }
+    };
+
+    let (status, info) = server
+        .call(Method::GET, "/auth/registration", None, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["mode"], "invite");
+
+    // Without or with an unknown code: refused.
+    let (status, body) = register("admin", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "registration_invite_required");
+    let (status, body) = register("admin", Some("nope".into())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "invalid_registration_invite");
+
+    // The server app creates the first invite directly in the database.
+    sqlx::query("INSERT INTO registration_invites (code, max_uses) VALUES ('first', 1)")
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    let (status, body) = register("admin", Some("first".into())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let admin = body["access_token"].as_str().unwrap().to_owned();
+    let (status, _) = register("other", Some("first".into())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "single-use invite used up");
+
+    // Operators create invites; others can't.
+    let invite: Value = server
+        .ok(
+            Method::POST,
+            "/admin/registration-invites",
+            &admin,
+            Some(json!({ "max_uses": 2, "max_age_secs": 3600 })),
+            StatusCode::CREATED,
+        )
+        .await;
+    let code = invite["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 22);
+    assert_eq!(
+        invite["created_by"]["handle"]
+            .as_str()
+            .unwrap()
+            .split(':')
+            .next(),
+        Some("@admin")
+    );
+
+    // A taken username doesn't use the invite up.
+    let (status, _) = register("admin", Some(code.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = register("alice", Some(code.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let alice = body["access_token"].as_str().unwrap().to_owned();
+    let (status, _) = server
+        .call(
+            Method::GET,
+            "/admin/registration-invites",
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let list: Vec<Value> = server
+        .ok(
+            Method::GET,
+            "/admin/registration-invites",
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list.len(), 1, "the used-up invite is not listed");
+    assert_eq!(list[0]["uses"], 1);
+
+    let (status, _) = server
+        .call(
+            Method::DELETE,
+            &format!("/admin/registration-invites/{code}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = register("bob", Some(code)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn closed_registration(db: PgPool) {
+    use rookla_proto::moderation::RegistrationMode;
+    let server = common::spawn_with(db, |c| c.registration = RegistrationMode::Closed).await;
+    sqlx::query("INSERT INTO registration_invites (code) VALUES ('x')")
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    let (status, body) = server
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(json!({ "username": "a", "password": "hunter2hunter2", "invite": "x" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "registration_closed");
+}

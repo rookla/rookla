@@ -13,6 +13,9 @@ async fn main() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("invite") {
+        return invite_command(&args[1..]).await;
+    }
     if !args.is_empty() {
         return command(&args);
     }
@@ -39,8 +42,52 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str =
-    "usage: rookla-server [keys list | keys rotate [--revoke] | keys revoke <key_id>]";
+const USAGE: &str = "usage: rookla-server [keys list | keys rotate [--revoke] | keys revoke <key_id>      | invite [--uses <n>] [--days <n>]]";
+
+/// `invite`: creates a registration invite (for invite-only registration,
+/// e.g. the first operator account) and prints its code.
+async fn invite_command(args: &[String]) -> Result<()> {
+    let mut uses: Option<i32> = Some(1);
+    let mut days: Option<i64> = Some(7);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let value = it.next().with_context(|| {
+            format!(
+                "{flag} needs a value
+{USAGE}"
+            )
+        })?;
+        let n: i64 = value
+            .parse()
+            .with_context(|| format!("{flag}: not a number"))?;
+        match flag.as_str() {
+            "--uses" => uses = (n > 0).then_some(n.clamp(1, 10_000) as i32),
+            "--days" => days = (n > 0).then_some(n.min(365)),
+            _ => anyhow::bail!("{USAGE}"),
+        }
+    }
+    let config = Config::from_env()?;
+    let db = sqlx::PgPool::connect(&config.database_url)
+        .await
+        .context("connecting to database")?;
+    rookla_server::MIGRATOR.run(&db).await?;
+    let code = rookla_server::api::admin::new_registration_invite_code()?;
+    sqlx::query(
+        "INSERT INTO registration_invites (code, expires_at, max_uses)
+         VALUES ($1, now() + make_interval(days => $2), $3)",
+    )
+    .bind(&code)
+    .bind(days.map(|d| d as i32))
+    .bind(uses)
+    .execute(&db)
+    .await?;
+    println!("{code}");
+    eprintln!(
+        "invite link: {}/?invite={code} (registration must be invite-only)",
+        config.public_url
+    );
+    Ok(())
+}
 
 /// Offline maintenance commands. They work on `ROOKLA_DATA_DIR`; stop the
 /// server first and start it again afterwards.

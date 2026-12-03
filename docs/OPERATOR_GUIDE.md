@@ -141,6 +141,10 @@ network so it can't be reached around the proxy.
 
 - `ROOKLA_REGISTRATION=closed` stops new sign-ups (existing users and
   federation keep working).
+- `ROOKLA_REGISTRATION=invite` allows sign-ups only with an invite link.
+  Operators create them in the admin panel ("Invites"): single-use or for
+  several people, with an expiry. The link opens the web client's
+  registration with the code filled in.
 - `ROOKLA_ADMINS=alice,bob` makes these local users operators: they see
   escalated reports, can suspend accounts, set storage quotas, delete
   communities and read the operator audit log.

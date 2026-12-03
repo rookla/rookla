@@ -108,6 +108,18 @@ export interface AdminGuild {
 /** Page size of the operator's user and community lists. */
 export const ADMIN_PAGE = 50;
 
+/** An invite code for creating an account on an invite-only server. */
+export interface RegistrationInvite {
+  code: string;
+  created_by: User | null;
+  created_at: string;
+  expires_at: string | null;
+  max_uses: number | null;
+  uses: number;
+}
+
+export type RegistrationMode = "open" | "invite" | "closed";
+
 export interface ResolveRequest {
   status: "resolved" | "dismissed";
   resolution?: string;
@@ -225,6 +237,12 @@ export interface ReportStats {
 export const reportStats = (api: ApiClient, from: string, to: string) =>
   api.request<ReportStats>("GET", `/admin/reports/stats${q({ from, to })}`);
 /** A storage quota for one user; null = no limit. */
+export const registrationInvites = (api: ApiClient) =>
+  api.request<RegistrationInvite[]>("GET", "/admin/registration-invites");
+export const createRegistrationInvite = (api: ApiClient, maxUses: number | null, maxAgeSecs: number | null) =>
+  api.request<RegistrationInvite>("POST", "/admin/registration-invites", { max_uses: maxUses, max_age_secs: maxAgeSecs });
+export const deleteRegistrationInvite = (api: ApiClient, code: string) =>
+  api.request<void>("DELETE", `/admin/registration-invites/${encodeURIComponent(code)}`);
 export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | null) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });
 export const resetUserQuota = (api: ApiClient, userId: Id) =>

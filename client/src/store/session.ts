@@ -44,6 +44,8 @@ interface SessionState {
     password: string;
     displayName?: string;
     register: boolean;
+    /** Registration invite code (invite-only servers). */
+    invite?: string;
   }) => Promise<void>;
   signOut: () => Promise<void>;
   /**
@@ -331,11 +333,11 @@ export const useSession = create<SessionState>((set, get) => {
       startHome(new ApiClient(stored.serverUrl, stored.apiBaseUrl, stored.refreshToken, stored.serverName));
     },
 
-    signIn: async ({ serverUrl, username, password, displayName, register }) => {
+    signIn: async ({ serverUrl, username, password, displayName, register, invite }) => {
       const url = normalizeServerUrl(serverUrl);
       const wellKnown = await fetchWellKnown(url);
       const api = new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name);
-      if (register) await api.register(username, password, displayName);
+      if (register) await api.register(username, password, displayName, invite);
       else await api.login(username, password);
       // A new login must not reuse federated sessions of another account.
       clearRemoteSessions();

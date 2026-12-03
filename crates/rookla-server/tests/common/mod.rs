@@ -64,7 +64,7 @@ pub async fn spawn_full(
         data_dir: std::env::temp_dir(),
         database_url: String::new(),
         worker_id: 1,
-        registration_open: true,
+        registration: rookla_proto::moderation::RegistrationMode::Open,
         admins: vec!["admin".to_owned()],
         trusted_proxy: None,
         limits,
