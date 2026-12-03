@@ -133,6 +133,9 @@ pub struct Settings {
     pub voice: bool,
     /// Open the ports on the router with UPnP.
     pub upnp: bool,
+    /// The router's address, when it isn't found automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_gateway: Option<IpAddr>,
     #[serde(default)]
     pub ports: Ports,
     pub secrets: Secrets,
@@ -156,6 +159,7 @@ impl Settings {
             registration: Registration::Invite,
             voice: true,
             upnp,
+            upnp_gateway: None,
             ports: Ports::default(),
             secrets: Secrets::generate()?,
             backup: BackupSettings::default(),

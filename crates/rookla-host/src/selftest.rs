@@ -31,7 +31,7 @@ pub struct Check {
     pub params: BTreeMap<&'static str, String>,
 }
 
-fn check(
+pub(crate) fn check(
     id: &'static str,
     level: Level,
     code: &'static str,
@@ -68,6 +68,12 @@ pub async fn run(settings: &Settings, upnp: &UpnpStatus, tls: &TlsStatus) -> Vec
     let mut out = Vec::new();
     let port = settings.ports.https;
     let host = settings.host().to_owned();
+
+    // Windows on a "public" network: the firewall blocks other devices and
+    // the router's answers to the UPnP search.
+    if upnp::is_public(&upnp::route_info().await) {
+        out.push(check("network", Level::Warn, "network_public", &[]));
+    }
 
     if settings.is_lan() {
         let local: Vec<IpAddr> = upnp::lan_ipv4();

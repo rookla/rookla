@@ -35,6 +35,8 @@ tower-http = { workspace = true, features = ["fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tar = "0.4"
+url = "2"
+xmltree = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

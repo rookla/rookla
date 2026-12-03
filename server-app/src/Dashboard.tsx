@@ -333,6 +333,7 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
   const [registration, setRegistration] = useState<Registration>(settings.registration);
   const [voice, setVoice] = useState(settings.voice);
   const [upnp, setUpnp] = useState(settings.upnp);
+  const [gateway, setGateway] = useState(settings.upnp_gateway ?? "");
   const [daily, setDaily] = useState(settings.backup_daily);
   const [keep, setKeep] = useState(settings.backup_keep);
   const [email, setEmail] = useState(settings.acme_email ?? "");
@@ -350,6 +351,7 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
             registration,
             voice,
             upnp,
+            upnp_gateway: gateway.trim() || null,
             backup_daily: daily,
             backup_keep: keep,
             acme_email: email.trim() || null,
@@ -380,6 +382,7 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
             <input type="checkbox" checked={upnp} onChange={(e) => setUpnp(e.target.checked)} />
             {t("settings.upnp")}
           </label>
+          <RouterCheck gateway={gateway} setGateway={setGateway} />
           <label>
             {t("settings.email")}
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -406,6 +409,39 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
       <p className="muted small">{t("settings.dataDir", { dir: info.data_dir })}</p>
       <p className="muted small">{t("settings.version", { version: info.version })}</p>
     </form>
+  );
+}
+
+function RouterCheck({ gateway, setGateway }: { gateway: string; setGateway: (g: string) => void }) {
+  const { t } = useTranslation();
+  const [checks, setChecks] = useState<Check[] | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <div className="stack">
+      <label>
+        {t("settings.gateway")}
+        <input
+          value={gateway}
+          placeholder={t("settings.gatewayAuto")}
+          inputMode="decimal"
+          spellCheck={false}
+          onChange={(e) => setGateway(e.target.value)}
+        />
+      </label>
+      <p className="muted small">{t("settings.gatewayHint")}</p>
+      <div className="row">
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={() => void run(async () => setChecks(await api.checkRouter(gateway.trim() || null)))}
+        >
+          <Icon name="refresh" /> {busy ? t("settings.routerChecking") : t("settings.routerCheck")}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {checks && <CheckList checks={checks} />}
+    </div>
   );
 }
 

@@ -6,6 +6,7 @@
 //! rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
 //! rookla-host --data <dir> --bin <dir> backup
 //! rookla-host --data <dir> --bin <dir> restore <backup.tar>
+//! rookla-host --data <dir> --bin <dir> upnp-probe [--gateway <ip>]
 //! ```
 //!
 //! Options for `setup`: `--https-port <n>`, `--no-voice`, `--no-upnp`,
@@ -21,7 +22,8 @@ use rookla_host::{Binaries, Host, Layout};
 const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed]
        rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
        rookla-host --data <dir> --bin <dir> backup
-       rookla-host --data <dir> --bin <dir> restore <backup.tar>";
+       rookla-host --data <dir> --bin <dir> restore <backup.tar>
+       rookla-host --data <dir> --bin <dir> upnp-probe [--gateway <ip>]";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -38,6 +40,7 @@ async fn main() -> Result<()> {
     let https_port = take("--https-port");
     let registration = take("--registration");
     let password = take("--admin-password");
+    let gateway = take("--gateway");
     let flag = |args: &mut Vec<String>, f: &str| -> bool {
         match args.iter().position(|a| a == f) {
             Some(i) => {
@@ -136,10 +139,16 @@ async fn main() -> Result<()> {
             let _ = tokio::signal::ctrl_c().await;
             host.stop().await;
         }
-        // Read-only: finds the router and asks for its public address.
+        // Checks the way to the router step by step (creates a short test
+        // port mapping and removes it again).
         ["upnp-probe"] => {
-            let status = rookla_host::upnp::probe().await;
-            println!("{status:?}");
+            let gateway = gateway
+                .map(|g| g.parse())
+                .transpose()
+                .context("--gateway must be an IP address")?;
+            for check in rookla_host::upnp::diagnose(gateway).await {
+                println!("{:?} {} {:?}", check.level, check.code, check.params);
+            }
         }
         ["backup"] => {
             host.start().await?;

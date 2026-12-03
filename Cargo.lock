@@ -3200,7 +3200,9 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
  "win32job",
+ "xmltree",
 ]
 
 [[package]]

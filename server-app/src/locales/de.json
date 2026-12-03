@@ -94,14 +94,30 @@
     "ports_ok": "Der Router leitet {{ports}} an diesen Computer weiter (UPnP).",
     "ports_manual": "Leite im Router {{ports}} an {{local}} weiter.",
     "ports_searching": "Suche den Router…",
-    "ports_failed": "Die automatische Portfreigabe hat nicht geklappt ({{error}}). Erlaube im Router Portfreigaben per UPnP (FRITZ!Box: „Selbstständige Portfreigaben“) oder leite {{ports}} selbst an {{local}} weiter.",
+    "ports_failed": "Die automatische Portfreigabe hat nicht geklappt ({{error}}). Prüfe den Router in den Einstellungen, erlaube dort UPnP-Portfreigaben oder leite {{ports}} selbst an {{local}} weiter.",
     "acme_port": "Der HTTPS-Port ist {{port}}: Zertifikate brauchen Port 443 aus dem Internet. Leite den externen Port 443 auf {{port}} weiter.",
     "cert_ok": "Let's Encrypt hat diesen Server aus dem Internet erreicht und ein Zertifikat ausgestellt.",
     "cert_pending": "Warte auf das Zertifikat von Let's Encrypt. Dafür müssen die Domain und Port 443 funktionieren.",
     "cert_error": "Noch kein Zertifikat: {{error}}",
     "self_ok": "{{url}} antwortet.",
     "self_failed": "{{url}} antwortet von diesem Computer aus nicht. Viele Router können ihre eigene öffentliche Adresse von innen nicht erreichen – bitte jemanden außerhalb, es zu versuchen.",
-    "self_failed_lan": "{{url}} antwortet nicht."
+    "self_failed_lan": "{{url}} antwortet nicht.",
+    "network_public": "Windows stuft dieses Netzwerk als öffentlich ein. Die Firewall blockiert dann andere Geräte und die Antworten des Routers auf die UPnP-Suche. Stelle es auf privat um: Einstellungen → Netzwerk und Internet → Ethernet bzw. WLAN → Netzwerkprofiltyp → Privates Netzwerk.",
+    "upnp_gateway_detected": "Router-Adresse: {{gateway}} (erkannt).",
+    "upnp_gateway_configured": "Router-Adresse: {{gateway}} (eingetragen).",
+    "upnp_gateway_differs": "Die eingetragene Router-Adresse {{gateway}} weicht vom Gateway dieses Computers ({{detected}}) ab.",
+    "upnp_gateway_unknown": "Die Router-Adresse dieses Computers ließ sich nicht ermitteln. Trag sie in den Einstellungen ein.",
+    "upnp_search_ok": "Der Router unter {{gateway}} antwortet auf die UPnP-Suche.",
+    "upnp_search_failed": "Kein Router hat auf die UPnP-Suche geantwortet ({{error}}). Oft blockiert das die Firewall; der Router wird stattdessen direkt gefragt.",
+    "upnp_description_ok": "Der Router beantwortet UPnP-Anfragen ({{url}}).",
+    "upnp_unreachable": "Unter {{gateway}} antwortet nichts. Prüfe die Router-Adresse.",
+    "upnp_no_description": "{{gateway}} antwortet, aber UPnP ist aus. Schalte es im Router ein (FRITZ!Box: Heimnetz → Netzwerk → Netzwerkeinstellungen → „Statusinformationen über UPnP übertragen“).",
+    "upnp_no_wan_service": "Das UPnP des Routers ({{url}}) bietet keine Portfreigaben an.",
+    "upnp_external_ok": "Der Router meldet die öffentliche Adresse {{public}}.",
+    "upnp_external_private": "Der Router meldet {{public}}, das ist keine öffentliche Adresse: Davor hängt ein weiterer Router, oder dein Anbieter teilt die Adresse (CGNAT/DS-Lite).",
+    "upnp_external_failed": "Der Router hat seine öffentliche Adresse nicht gemeldet ({{error}}).",
+    "upnp_mapping_ok": "Der Router nimmt Portfreigaben an {{local}} an (eine Test-Freigabe wurde angelegt und wieder entfernt).",
+    "upnp_mapping_denied": "Der Router lehnt Portfreigaben an {{local}} ab ({{error}}). Erlaube sie für diesen Computer (FRITZ!Box: Internet → Freigaben → Portfreigaben → dieses Gerät → „Selbstständige Portfreigaben für dieses Gerät erlauben“)."
   },
   "invite": {
     "text": "Schick jemandem einen Link: Die Person öffnet ihn, erstellt ein Konto und kann dann die Rookla-App oder den Browser nutzen.",
@@ -139,7 +155,12 @@
     "email": "E-Mail für Let's Encrypt",
     "saved": "Gespeichert.",
     "dataDir": "Datenordner: {{dir}}",
-    "version": "Version {{version}}"
+    "version": "Version {{version}}",
+    "gateway": "Router-Adresse",
+    "gatewayAuto": "automatisch",
+    "gatewayHint": "Leer lassen, um den Router automatisch zu finden. Wenn das nicht klappt, seine Adresse eintragen, z. B. 192.168.178.1 (FRITZ!Box) oder 192.168.0.1.",
+    "routerCheck": "Router prüfen",
+    "routerChecking": "Router wird geprüft …"
   },
   "logs": {
     "all": "Alle",
@@ -153,6 +174,7 @@
     "invalid_password": "Das Passwort muss zwischen 8 und 256 Zeichen lang sein.",
     "invalid_username": "Benutzernamen dürfen nur Kleinbuchstaben, Ziffern und . _ - enthalten (max. 32).",
     "username_taken": "Dieser Benutzername ist schon vergeben.",
-    "invalid_backup": "Diese Datei ist kein Rookla-Backup: {{message}}"
+    "invalid_backup": "Diese Datei ist kein Rookla-Backup: {{message}}",
+    "invalid_gateway": "„{{message}}“ ist keine IP-Adresse."
   }
 }

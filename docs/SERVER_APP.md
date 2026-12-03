@@ -22,7 +22,12 @@ one-command installer is the better choice: see the
     can't be changed later without losing the accounts.
   - a router that forwards ports to this PC. The app does it with UPnP if
     the router allows it (FRITZ!Box: "Permit independent port sharing"
-    for this device). Otherwise forward them by hand:
+    for this device). It finds the router with a UPnP search and, when
+    that gets no answer (Windows drops it on networks marked "public"),
+    asks the default gateway directly; the router's address can also be
+    entered under **Settings**, where **Check router** tests every step
+    (router reachable, UPnP on, public address, port forwarding allowed).
+    Otherwise forward them by hand:
 
     | Port | Protocol | For |
     |------|----------|-----|
@@ -67,6 +72,9 @@ the reachability self-test:
 - the domain points at this connection (compared with the public address
   the router reports),
 - the router forwards the ports (UPnP),
+- Windows doesn't treat the network as "public" (its firewall then blocks
+  other devices and the router's UPnP answers; switch the network profile
+  to private),
 - Let's Encrypt issued a certificate, which proves that the server was
   reachable from the internet on port 443,
 - the address answers from this PC (many routers can't reach their own
@@ -134,5 +142,7 @@ cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
   setup lan 192.168.1.20 --admin admin --https-port 8443
 cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
   run --admin-password '…'
-# also: backup, restore <file>, upnp-probe (read-only)
+# also: backup, restore <file>,
+#       upnp-probe [--gateway <ip>]  (step-by-step router check; creates a
+#                                     test port mapping and removes it)
 ```

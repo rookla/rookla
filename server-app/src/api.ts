@@ -15,6 +15,7 @@ export interface SettingsView {
   registration: Registration;
   voice: boolean;
   upnp: boolean;
+  upnp_gateway: string | null;
   https_port: number;
   backup_daily: boolean;
   backup_keep: number;
@@ -99,6 +100,7 @@ export interface SettingsUpdate {
   registration: Registration;
   voice: boolean;
   upnp: boolean;
+  upnp_gateway: string | null;
   backup_daily: boolean;
   backup_keep: number;
   acme_email: string | null;
@@ -132,6 +134,7 @@ export const api = {
   start: () => call<void>("start"),
   stop: () => call<void>("stop"),
   selfTest: () => call<Check[]>("self_test"),
+  checkRouter: (gateway: string | null) => call<Check[]>("check_router", { gateway }),
   createInvite: (maxUses: number | null, days: number | null) => call<string>("create_invite", { maxUses, days }),
   updateSettings: (update: SettingsUpdate) => call<void>("update_settings", { update }),
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),

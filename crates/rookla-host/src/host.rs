@@ -46,9 +46,17 @@ struct Running {
     livekit: Option<Managed>,
     _edge: Edge,
     tls: watch::Receiver<TlsStatus>,
-    upnp: Option<(JoinHandle<()>, watch::Receiver<UpnpStatus>, Vec<Port>)>,
+    upnp: Option<Upnp>,
     tasks: Vec<JoinHandle<()>>,
     started_at: i64,
+}
+
+/// Port forwarding while the server runs.
+struct Upnp {
+    task: JoinHandle<()>,
+    status: watch::Receiver<UpnpStatus>,
+    ports: Vec<Port>,
+    gateway: Option<std::net::IpAddr>,
 }
 
 #[derive(Default)]
@@ -141,7 +149,7 @@ impl Host {
                 r.tls.borrow().clone(),
                 r.upnp
                     .as_ref()
-                    .map_or_else(UpnpStatus::off, |(_, rx, _)| rx.borrow().clone()),
+                    .map_or_else(UpnpStatus::off, |u| u.status.borrow().clone()),
                 Some(r.started_at),
             ),
             None => (TlsStatus::Pending, UpnpStatus::off(), None),
@@ -303,8 +311,14 @@ impl Host {
             }
             let targets = ipv6_targets(settings.host()).await;
             let (_tx, rx) = watch::channel(targets);
-            let (task, status) = upnp::spawn(ports.clone(), rx, self.logs.clone());
-            Some((task, status, ports))
+            let gateway = settings.upnp_gateway;
+            let (task, status) = upnp::spawn(ports.clone(), gateway, rx, self.logs.clone());
+            Some(Upnp {
+                task,
+                status,
+                ports,
+                gateway,
+            })
         } else {
             None
         };
@@ -560,9 +574,9 @@ impl Host {
         for task in running.tasks.drain(..) {
             task.abort();
         }
-        if let Some((task, _, ports)) = running.upnp.take() {
-            task.abort();
-            upnp::remove(&ports).await;
+        if let Some(u) = running.upnp.take() {
+            u.task.abort();
+            upnp::remove(&u.ports, u.gateway).await;
         }
         drop(running._edge);
         if let Some(server) = running.server.take() {
@@ -583,6 +597,11 @@ impl Host {
         let settings = self.settings()?.context("not set up")?;
         let status = self.status().await;
         Ok(selftest::run(&settings, &status.upnp, &status.tls).await)
+    }
+
+    /// Checks the way to the router step by step (see [`upnp::diagnose`]).
+    pub async fn check_router(&self, gateway: Option<std::net::IpAddr>) -> Vec<Check> {
+        upnp::diagnose(gateway).await
     }
 
     async fn db(&self) -> Result<sqlx::PgPool> {

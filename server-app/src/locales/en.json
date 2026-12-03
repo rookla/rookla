@@ -94,14 +94,30 @@
     "ports_ok": "The router forwards {{ports}} to this computer (UPnP).",
     "ports_manual": "Forward {{ports}} in your router to {{local}}.",
     "ports_searching": "Looking for the router…",
-    "ports_failed": "Automatic port forwarding didn't work ({{error}}). Allow UPnP port forwarding in your router, or forward {{ports}} to {{local}} yourself.",
+    "ports_failed": "Automatic port forwarding didn't work ({{error}}). Check the router in the settings, allow UPnP port forwarding there, or forward {{ports}} to {{local}} yourself.",
     "acme_port": "The HTTPS port is {{port}}: certificates need port 443 from the internet. Forward external port 443 to {{port}}.",
     "cert_ok": "Let's Encrypt reached this server from the internet and issued a certificate.",
     "cert_pending": "Waiting for the certificate from Let's Encrypt. This needs the domain and port 443 to work.",
     "cert_error": "No certificate yet: {{error}}",
     "self_ok": "{{url}} answers.",
     "self_failed": "{{url}} doesn't answer from this computer. Many routers can't reach their own public address from inside, so ask someone outside to try it.",
-    "self_failed_lan": "{{url}} doesn't answer."
+    "self_failed_lan": "{{url}} doesn't answer.",
+    "network_public": "Windows treats this network as public. Its firewall then blocks other devices and the router's answers to the UPnP search. Switch it to private: Settings → Network & internet → Ethernet or Wi-Fi → Network profile type → Private network.",
+    "upnp_gateway_detected": "Router address: {{gateway}} (detected).",
+    "upnp_gateway_configured": "Router address: {{gateway}} (entered).",
+    "upnp_gateway_differs": "The entered router address {{gateway}} differs from this computer's gateway {{detected}}.",
+    "upnp_gateway_unknown": "This computer's router address couldn't be determined. Enter it in the settings.",
+    "upnp_search_ok": "The router at {{gateway}} answers the UPnP search.",
+    "upnp_search_failed": "No router answered the UPnP search ({{error}}). Often the firewall blocks it; the router is asked directly instead.",
+    "upnp_description_ok": "The router answers UPnP requests ({{url}}).",
+    "upnp_unreachable": "Nothing answers at {{gateway}}. Check the router address.",
+    "upnp_no_description": "{{gateway}} answers, but UPnP is off. Turn it on in the router (FRITZ!Box: Home Network → Network → Network Settings → \"Transmit status information over UPnP\").",
+    "upnp_no_wan_service": "The router's UPnP ({{url}}) offers no port forwarding.",
+    "upnp_external_ok": "The router reports the public address {{public}}.",
+    "upnp_external_private": "The router reports {{public}}, which isn't a public address: another router sits in front of it, or your provider shares the address (CGNAT/DS-Lite).",
+    "upnp_external_failed": "The router didn't report its public address ({{error}}).",
+    "upnp_mapping_ok": "The router accepts port forwardings to {{local}} (a test forwarding was created and removed).",
+    "upnp_mapping_denied": "The router refuses port forwardings to {{local}} ({{error}}). Allow them for this computer (FRITZ!Box: Internet → Permit Access → Port Sharing → this device → \"Permit independent port sharing for this device\")."
   },
   "invite": {
     "text": "Send someone a link: they open it, create an account and can then use the Rookla app or the browser.",
@@ -139,7 +155,12 @@
     "email": "E-mail for Let's Encrypt",
     "saved": "Saved.",
     "dataDir": "Data folder: {{dir}}",
-    "version": "Version {{version}}"
+    "version": "Version {{version}}",
+    "gateway": "Router address",
+    "gatewayAuto": "automatic",
+    "gatewayHint": "Leave empty to find the router automatically. If that doesn't work, enter its address, like 192.168.178.1 (FRITZ!Box) or 192.168.0.1.",
+    "routerCheck": "Check router",
+    "routerChecking": "Checking router…"
   },
   "logs": {
     "all": "All",
@@ -153,6 +174,7 @@
     "invalid_password": "The password must be between 8 and 256 characters.",
     "invalid_username": "Usernames may only contain lowercase letters, digits, . _ - (max. 32).",
     "username_taken": "This username is already taken.",
-    "invalid_backup": "This file is not a Rookla backup: {{message}}"
+    "invalid_backup": "This file is not a Rookla backup: {{message}}",
+    "invalid_gateway": "\"{{message}}\" is not an IP address."
   }
 }

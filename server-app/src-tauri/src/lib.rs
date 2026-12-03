@@ -61,6 +61,8 @@ struct SettingsView {
     registration: Registration,
     voice: bool,
     upnp: bool,
+    /// Router address entered by the operator.
+    upnp_gateway: Option<String>,
     https_port: u16,
     backup_daily: bool,
     backup_keep: u32,
@@ -86,6 +88,7 @@ impl From<&Settings> for SettingsView {
             registration: s.registration,
             voice: s.voice,
             upnp: s.upnp,
+            upnp_gateway: s.upnp_gateway.map(|ip| ip.to_string()),
             https_port: s.ports.https,
             backup_daily: s.backup.daily,
             backup_keep: s.backup.keep,
@@ -219,6 +222,24 @@ async fn self_test(host: State<'_, Host>) -> CmdResult<Vec<Check>> {
     Ok(host.self_test().await?)
 }
 
+/// Parses an optional router address (empty = automatic).
+fn parse_gateway(gateway: Option<String>) -> CmdResult<Option<std::net::IpAddr>> {
+    match gateway.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(g) => g
+            .parse()
+            .map(Some)
+            .map_err(|_| CmdError::new("invalid_gateway", g)),
+    }
+}
+
+/// Checks the way to the router step by step.
+#[tauri::command]
+async fn check_router(host: State<'_, Host>, gateway: Option<String>) -> CmdResult<Vec<Check>> {
+    let gateway = parse_gateway(gateway)?;
+    Ok(host.check_router(gateway).await)
+}
+
 #[tauri::command]
 async fn create_invite(
     host: State<'_, Host>,
@@ -235,6 +256,7 @@ struct SettingsUpdate {
     registration: Registration,
     voice: bool,
     upnp: bool,
+    upnp_gateway: Option<String>,
     backup_daily: bool,
     backup_keep: u32,
     acme_email: Option<String>,
@@ -249,6 +271,7 @@ async fn update_settings(host: State<'_, Host>, update: SettingsUpdate) -> CmdRe
     settings.registration = update.registration;
     settings.voice = update.voice;
     settings.upnp = update.upnp && !settings.is_lan();
+    settings.upnp_gateway = parse_gateway(update.upnp_gateway)?;
     settings.backup.daily = update.backup_daily;
     settings.backup.keep = update.backup_keep.clamp(1, 100);
     if let Mode::Internet { acme_email, .. } = &mut settings.mode {
@@ -500,6 +523,7 @@ pub fn run() {
             start,
             stop,
             self_test,
+            check_router,
             create_invite,
             update_settings,
             set_autostart,
