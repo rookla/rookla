@@ -16,6 +16,9 @@ async fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("invite") {
         return invite_command(&args[1..]).await;
     }
+    if args.first().map(String::as_str) == Some("reset-password") {
+        return reset_password_command(&args[1..]).await;
+    }
     if !args.is_empty() {
         return command(&args);
     }
@@ -44,7 +47,8 @@ async fn main() -> Result<()> {
 
 const USAGE: &str =
     "usage: rookla-server [keys list | keys rotate [--revoke] | keys revoke <key_id>
-       | invite [--uses <n>] [--days <n>]]";
+       | invite [--uses <n>] [--days <n>]
+       | reset-password <username> [--disable-2fa]]";
 
 /// `invite`: creates a registration invite (for invite-only registration,
 /// e.g. the first operator account) and prints its code.
@@ -88,6 +92,45 @@ async fn invite_command(args: &[String]) -> Result<()> {
         "invite link: {}/?invite={code} (registration must be invite-only)",
         config.public_url
     );
+    Ok(())
+}
+
+/// `reset-password`: account recovery for operators who can't log in
+/// (forgotten password, lost authenticator). Prints a single-use link
+/// (24 h) for setting a new password; `--disable-2fa` also turns off
+/// two-factor authentication. Works while the server runs.
+async fn reset_password_command(args: &[String]) -> Result<()> {
+    let (username, disable_2fa) = match args {
+        [name] => (name, false),
+        [name, flag] | [flag, name] if flag == "--disable-2fa" => (name, true),
+        _ => anyhow::bail!("{USAGE}"),
+    };
+    let config = Config::from_env()?;
+    let db = sqlx::PgPool::connect(&config.database_url)
+        .await
+        .context("connecting to database")?;
+    rookla_server::MIGRATOR.run(&db).await?;
+    // A worker id the running server doesn't use, so ids can't collide.
+    let ids =
+        rookla_server::ids::IdGenerator::new(config.worker_id ^ rookla_proto::id::MAX_WORKER_ID);
+    let recovery =
+        rookla_server::api::admin::recover_account(&db, &ids, username.trim(), disable_2fa)
+            .await
+            .map_err(|e| match e.code {
+                "not_found" => anyhow::anyhow!("no local account named {username:?}"),
+                code => anyhow::anyhow!("{code}: {}", e.message),
+            })?;
+    println!("{}/?reset={}", config.public_url, recovery.reset.token);
+    eprintln!(
+        "single-use password reset link for {username}, valid until {}",
+        recovery
+            .reset
+            .expires_at
+            .format(&time::format_description::well_known::Rfc3339)?
+    );
+    if recovery.two_factor_disabled {
+        eprintln!("two-factor authentication turned off");
+    }
     Ok(())
 }
 

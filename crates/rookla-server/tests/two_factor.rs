@@ -501,3 +501,57 @@ async fn operator_temporary_password_and_2fa(db: PgPool) {
         (StatusCode::BAD_REQUEST, Some("two_factor_disabled"))
     );
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn command_line_recovery(db: PgPool) {
+    use rookla_server::api::admin::recover_account;
+    let srv = spawn(db.clone()).await;
+    let admin = srv.register("admin").await;
+    enable(&srv, &db, &admin).await;
+
+    let err = recover_account(&db, &srv.state.ids, "nobody", true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "not_found");
+
+    // Without the flag 2FA stays on.
+    let recovery = recover_account(&db, &srv.state.ids, "admin", false)
+        .await
+        .unwrap();
+    assert!(!recovery.two_factor_disabled);
+    let recovery = recover_account(&db, &srv.state.ids, "admin", true)
+        .await
+        .unwrap();
+    assert!(recovery.two_factor_disabled);
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/auth/password-reset",
+            None,
+            Some(json!({ "token": recovery.reset.token, "new_password": "recovered1" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = login(
+        &srv,
+        json!({ "username": "admin", "password": "recovered1" }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let tokens: TokenResponse = serde_json::from_value(b).unwrap();
+
+    // Logged without an actor.
+    let (_, log) = srv
+        .call(
+            Method::GET,
+            "/admin/audit-log",
+            Some(&tokens.access_token),
+            None,
+        )
+        .await;
+    let entries = log.as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{log}");
+    assert!(entries
+        .iter()
+        .all(|e| e["actor"].is_null() && e["details"]["via"] == "command line"));
+}

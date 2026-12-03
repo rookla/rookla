@@ -136,6 +136,8 @@ export const api = {
   selfTest: () => call<Check[]>("self_test"),
   checkRouter: (gateway: string | null) => call<Check[]>("check_router", { gateway }),
   createInvite: (maxUses: number | null, days: number | null) => call<string>("create_invite", { maxUses, days }),
+  /** A password reset link for a local account (and optionally 2FA off). */
+  recoverAccount: (username: string, disable2fa: boolean) => call<string>("recover_account", { username, disableTwoFactor: disable2fa }),
   updateSettings: (update: SettingsUpdate) => call<void>("update_settings", { update }),
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),
   backups: () => call<BackupInfo[]>("backups"),

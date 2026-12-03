@@ -362,6 +362,8 @@ say ""
 say "Back up $DIR/.env, the database and the 'data' volume (signing key!):"
 say "see the operator guide. Update: run this script again, or"
 say "  cd $DIR && docker compose pull && docker compose up -d"
+say "Locked out (forgotten password or lost 2FA)? A reset link:"
+say "  cd $DIR && docker compose exec rookla rookla-server reset-password <name> [--disable-2fa]"
 if [ "$ROOKLA_VOICE" = yes ]; then
   say "Voice needs 7881/tcp and 50000-50100/udp reachable (router port forwarding at home)."
 fi

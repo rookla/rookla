@@ -251,6 +251,20 @@ async fn create_invite(
     Ok(host.create_invite(max_uses, days).await?)
 }
 
+#[tauri::command]
+async fn recover_account(
+    host: State<'_, Host>,
+    username: String,
+    disable_two_factor: bool,
+) -> CmdResult<String> {
+    host.recover_account(&username, disable_two_factor)
+        .await
+        .map_err(|e| match format!("{e:#}") {
+            m if m.starts_with("no local account") => CmdError::new("unknown_user", m),
+            _ => e.into(),
+        })
+}
+
 #[derive(Debug, Deserialize)]
 struct SettingsUpdate {
     registration: Registration,
@@ -525,6 +539,7 @@ pub fn run() {
             self_test,
             check_router,
             create_invite,
+            recover_account,
             update_settings,
             set_autostart,
             backups,

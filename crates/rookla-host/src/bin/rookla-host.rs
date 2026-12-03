@@ -5,6 +5,7 @@
 //! rookla-host --data <dir> --bin <dir> setup internet <domain> --admin <name> [--email <e>] [--staging] [options]
 //! rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
 //! rookla-host --data <dir> --bin <dir> backup
+//! rookla-host --data <dir> --bin <dir> reset-password <username> [--disable-2fa]
 //! rookla-host --data <dir> --bin <dir> restore <backup.tar>
 //! rookla-host --data <dir> --bin <dir> upnp-probe [--gateway <ip>]
 //! ```
@@ -22,6 +23,7 @@ use rookla_host::{Binaries, Host, Layout};
 const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed]
        rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
        rookla-host --data <dir> --bin <dir> backup
+       rookla-host --data <dir> --bin <dir> reset-password <username> [--disable-2fa]
        rookla-host --data <dir> --bin <dir> restore <backup.tar>
        rookla-host --data <dir> --bin <dir> upnp-probe [--gateway <ip>]";
 
@@ -53,6 +55,7 @@ async fn main() -> Result<()> {
     let staging = flag(&mut args, "--staging");
     let no_voice = flag(&mut args, "--no-voice");
     let no_upnp = flag(&mut args, "--no-upnp");
+    let disable_2fa = flag(&mut args, "--disable-2fa");
 
     let host = Host::new(Layout::new(&data), Binaries::in_dir(&bin));
     // Mirror the log buffer to the terminal.
@@ -149,6 +152,15 @@ async fn main() -> Result<()> {
             for check in rookla_host::upnp::diagnose(gateway).await {
                 println!("{:?} {} {:?}", check.level, check.code, check.params);
             }
+        }
+        // Account recovery: a password reset link (and optionally 2FA off),
+        // e.g. for an operator who can't log in anymore. Like `backup`, it
+        // starts the instance, so quit the server app first.
+        ["reset-password", user] => {
+            host.start().await?;
+            let link = host.recover_account(user, disable_2fa).await;
+            host.stop().await;
+            println!("{}", link?);
         }
         ["backup"] => {
             host.start().await?;

@@ -73,7 +73,7 @@
   },
   "tabs": {
     "overview": "Overview",
-    "invite": "Invite people",
+    "invite": "Accounts",
     "backups": "Backups",
     "settings": "Settings",
     "logs": "Logs"
@@ -123,6 +123,7 @@
     "upnp_pinhole_unsupported": "The router can't open IPv6 ports automatically. To allow IPv6, open the ports by hand for interface ID {{iid}} ({{address}})."
   },
   "invite": {
+    "title": "Invite people",
     "text": "Send someone a link: they open it, create an account and can then use the Rookla app or the browser.",
     "uses": "Can be used",
     "uses_one": "once",
@@ -178,6 +179,16 @@
     "invalid_username": "Usernames may only contain lowercase letters, digits, . _ - (max. 32).",
     "username_taken": "This username is already taken.",
     "invalid_backup": "This file is not a Rookla backup: {{message}}",
-    "invalid_gateway": "\"{{message}}\" is not an IP address."
+    "invalid_gateway": "\"{{message}}\" is not an IP address.",
+    "unknown_user": "There is no account with this username on this server."
+  },
+  "recovery": {
+    "title": "Can't log in?",
+    "text": "Creates a single-use link (valid for 24 hours) to choose a new password, for example for your own operator account. Only give it to the person the account belongs to.",
+    "username": "Username",
+    "disable2fa": "Also turn off two-factor authentication",
+    "create": "Create reset link",
+    "notRunning": "Start the server first.",
+    "linkNote": "Open the link in the browser; it can be used once. Creating a new link replaces it."
   }
 }

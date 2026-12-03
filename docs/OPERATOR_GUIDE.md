@@ -153,6 +153,28 @@ network so it can't be reached around the proxy.
 - Operators can export report numbers per period in the admin panel
   ("Transparency") for transparency reporting.
 
+### Account recovery
+
+Rookla stores no email addresses, so there is no "forgot password" mail.
+Users can turn on two-factor authentication (authenticator app plus ten
+recovery codes) under *Account → Security*. If someone can't log in:
+
+- **Another operator** helps in the admin panel (*Users → Manage →
+  Account access*): a single-use reset link (24 h), a temporary password
+  the user must change at the next login, or turning off 2FA. Hand the
+  link or password over in a way you trust; every action is in the
+  operator audit log.
+- **An operator locked out of their own account** (or the only operator)
+  uses the command line on the server; it works while the server runs:
+
+  ```sh
+  docker compose exec rookla rookla-server reset-password alice
+  docker compose exec rookla rookla-server reset-password alice --disable-2fa
+  ```
+
+  It prints a single-use link (24 h) to choose a new password; the
+  audit log records it "via command line".
+
 ## Backups
 
 Back up together, at the same point in time if possible:

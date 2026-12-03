@@ -556,15 +556,12 @@ async fn account_target(
 /// How long a password reset link stays valid.
 const PASSWORD_RESET_TTL: time::Duration = time::Duration::hours(24);
 
-/// `POST /admin/users/{user}/password-reset`: a single-use link for the
-/// user to choose a new password; replaces an earlier one.
-pub async fn create_password_reset(
-    State(state): State<Arc<AppState>>,
-    AuthUser(me): AuthUser,
-    Path(user_id): Path<Snowflake>,
-) -> ApiResult<Json<PasswordResetToken>> {
-    require_admin(&state, me).await?;
-    let target = account_target(&state, me, user_id).await?;
+/// Stores a new reset token for `user`, replacing an earlier one.
+async fn store_password_reset(
+    db: &sqlx::PgPool,
+    user: Snowflake,
+    created_by: Option<Snowflake>,
+) -> ApiResult<PasswordResetToken> {
     let (token, hash) = new_refresh_token()?;
     let expires_at = OffsetDateTime::now_utc() + PASSWORD_RESET_TTL;
     sqlx::query(
@@ -575,11 +572,24 @@ pub async fn create_password_reset(
              expires_at = EXCLUDED.expires_at",
     )
     .bind(&hash)
-    .bind(db_id(user_id))
-    .bind(db_id(me))
+    .bind(db_id(user))
+    .bind(created_by.map(db_id))
     .bind(expires_at)
-    .execute(&state.db)
+    .execute(db)
     .await?;
+    Ok(PasswordResetToken { token, expires_at })
+}
+
+/// `POST /admin/users/{user}/password-reset`: a single-use link for the
+/// user to choose a new password; replaces an earlier one.
+pub async fn create_password_reset(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<PasswordResetToken>> {
+    require_admin(&state, me).await?;
+    let target = account_target(&state, me, user_id).await?;
+    let reset = store_password_reset(&state.db, user_id, Some(me)).await?;
     tracing::warn!(%user_id, operator = %me, "password reset link created");
     record_operator(
         &state,
@@ -589,7 +599,66 @@ pub async fn create_password_reset(
         &[("user", &target.user.handle.to_string())],
     )
     .await;
-    Ok(Json(PasswordResetToken { token, expires_at }))
+    Ok(Json(reset))
+}
+
+/// What [`recover_account`] did.
+#[derive(Debug)]
+pub struct Recovery {
+    pub reset: PasswordResetToken,
+    /// Two-factor authentication was on and has been turned off.
+    pub two_factor_disabled: bool,
+}
+
+/// Account recovery from the command line (`rookla-server reset-password`),
+/// for operators locked out of their own account or servers whose only
+/// operator is: a reset link for a local account, and optionally 2FA off.
+/// Recorded in the operator audit log without an actor.
+pub async fn recover_account(
+    db: &sqlx::PgPool,
+    ids: &crate::ids::IdGenerator,
+    username: &str,
+    disable_two_factor: bool,
+) -> ApiResult<Recovery> {
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT id, totp_secret IS NOT NULL FROM users
+         WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL",
+    )
+    .bind(username)
+    .fetch_optional(db)
+    .await?;
+    let Some((id, two_factor)) = row else {
+        return Err(ApiError::not_found("user"));
+    };
+    let user = sf(id);
+    let reset = store_password_reset(db, user, None).await?;
+    let two_factor_disabled = disable_two_factor && two_factor;
+    if two_factor_disabled {
+        let mut tx = db.begin().await?;
+        super::two_factor::clear(&mut tx, user).await?;
+        tx.commit().await?;
+    }
+    let mut actions = vec![operator::PASSWORD_RESET_LINK];
+    if two_factor_disabled {
+        actions.push(operator::TWO_FACTOR_DISABLE);
+    }
+    for action in actions {
+        let details = serde_json::json!({ "user": username, "via": "command line" }).to_string();
+        sqlx::query(
+            "INSERT INTO operator_audit_log (id, actor_id, action, target_id, details)
+             VALUES ($1, NULL, $2, $3, $4)",
+        )
+        .bind(db_id(ids.next()))
+        .bind(action)
+        .bind(id)
+        .bind(details)
+        .execute(db)
+        .await?;
+    }
+    Ok(Recovery {
+        reset,
+        two_factor_disabled,
+    })
 }
 
 /// `PUT /admin/users/{user}/password`: sets a temporary password the user

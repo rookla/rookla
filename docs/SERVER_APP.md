@@ -91,10 +91,19 @@ the reachability self-test:
 
 ## Inviting people
 
-**Invite people** creates a link (once or several times, valid for a
+**Accounts → Invite people** creates a link (once or several times, valid for a
 number of days). Whoever opens it gets the registration form with the
 code filled in. More invite links and the list of open ones are in the
 Rookla app under *Server admin → Invites*.
+
+## Can't log in?
+
+The **Accounts** tab also has **Can't log in?**: enter a username (your
+operator account is filled in) and create a single-use link (24 hours) to
+choose a new password. Tick **Also turn off two-factor authentication** if
+the authenticator app and the recovery codes are lost too. Other users
+can also be helped in the Rookla app under *Server admin → Users →
+Manage*.
 
 ## Backups
 
@@ -151,6 +160,8 @@ cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
 cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
   run --admin-password '…'
 # also: backup, restore <file>,
+#       reset-password <username> [--disable-2fa]  (prints a reset link;
+#                                     quit the app first, like backup)
 #       upnp-probe [--gateway <ip>]  (step-by-step router check; creates a
 #                                     test port mapping and removes it)
 ```

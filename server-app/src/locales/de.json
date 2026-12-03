@@ -73,7 +73,7 @@
   },
   "tabs": {
     "overview": "Übersicht",
-    "invite": "Leute einladen",
+    "invite": "Konten",
     "backups": "Backups",
     "settings": "Einstellungen",
     "logs": "Protokoll"
@@ -123,6 +123,7 @@
     "upnp_pinhole_unsupported": "Der Router kann IPv6-Ports nicht automatisch öffnen. Um IPv6 zu erlauben, gib die Ports von Hand für die Interface-ID {{iid}} ({{address}}) frei."
   },
   "invite": {
+    "title": "Leute einladen",
     "text": "Schick jemandem einen Link: Die Person öffnet ihn, erstellt ein Konto und kann dann die Rookla-App oder den Browser nutzen.",
     "uses": "Nutzbar",
     "uses_one": "einmal",
@@ -178,6 +179,16 @@
     "invalid_username": "Benutzernamen dürfen nur Kleinbuchstaben, Ziffern und . _ - enthalten (max. 32).",
     "username_taken": "Dieser Benutzername ist schon vergeben.",
     "invalid_backup": "Diese Datei ist kein Rookla-Backup: {{message}}",
-    "invalid_gateway": "„{{message}}“ ist keine IP-Adresse."
+    "invalid_gateway": "„{{message}}“ ist keine IP-Adresse.",
+    "unknown_user": "Auf diesem Server gibt es kein Konto mit diesem Benutzernamen."
+  },
+  "recovery": {
+    "title": "Anmeldung klappt nicht?",
+    "text": "Erstellt einen einmal nutzbaren Link (24 Stunden gültig), um ein neues Passwort zu wählen, zum Beispiel für dein eigenes Betreiber-Konto. Gib ihn nur der Person, der das Konto gehört.",
+    "username": "Benutzername",
+    "disable2fa": "Auch die Zwei-Faktor-Authentifizierung ausschalten",
+    "create": "Link zum Zurücksetzen erstellen",
+    "notRunning": "Starte zuerst den Server.",
+    "linkNote": "Öffne den Link im Browser; er funktioniert einmal. Ein neuer Link ersetzt ihn."
   }
 }

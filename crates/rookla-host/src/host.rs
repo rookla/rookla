@@ -337,6 +337,16 @@ impl Host {
     }
 
     fn spawn_server(&self, settings: &Settings, pg: &Postgres) -> Result<Managed> {
+        let cmd = self.server_command(settings, pg)?;
+        Managed::spawn("server", cmd, &self.logs, &self.layout.run_dir())
+    }
+
+    /// `rookla-server` with the instance's configuration (environment).
+    fn server_command(
+        &self,
+        settings: &Settings,
+        pg: &Postgres,
+    ) -> Result<tokio::process::Command> {
         let data = self.layout.server_data();
         std::fs::create_dir_all(&data)?;
         let mut cmd = command(&self.bins.server);
@@ -378,7 +388,53 @@ impl Host {
                 &settings.secrets.livekit_secret,
             );
         }
-        Managed::spawn("server", cmd, &self.logs, &self.layout.run_dir())
+        Ok(cmd)
+    }
+
+    /// Account recovery for an operator who can't log in: returns a
+    /// single-use password reset link (24 h) for the local account
+    /// `username`; `disable_2fa` also turns off two-factor authentication.
+    /// Runs `rookla-server reset-password` while the server runs.
+    pub async fn recover_account(&self, username: &str, disable_2fa: bool) -> Result<String> {
+        let settings = self.settings()?.context("not set up")?;
+        let pg = self
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .map(|r| r.pg.clone())
+            .context("the server is not running")?;
+        let mut cmd = self.server_command(&settings, &pg)?;
+        cmd.arg("reset-password").arg(username.trim());
+        if disable_2fa {
+            cmd.arg("--disable-2fa");
+        }
+        let output = cmd.output().await.context("running rookla-server")?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            let reason = stderr
+                .lines()
+                .rev()
+                .find(|l| l.starts_with("Error:"))
+                .unwrap_or("rookla-server failed")
+                .trim_start_matches("Error:")
+                .trim();
+            anyhow::bail!("{reason}");
+        }
+        let link = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        self.logs.push(
+            "host",
+            format!(
+                "password reset link created for {}{}",
+                username.trim(),
+                if stderr.contains("two-factor authentication turned off") {
+                    ", two-factor authentication turned off"
+                } else {
+                    ""
+                }
+            ),
+        );
+        Ok(link)
     }
 
     async fn wait_for_server(&self, settings: &Settings, server: &mut Managed) -> Result<()> {

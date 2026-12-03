@@ -71,7 +71,12 @@ export function Dashboard({ info, refresh }: { info: AppInfo; refresh: () => Pro
       </nav>
       <section className="card" role="tabpanel">
         {tab === "overview" && <SelfTest running={info.status.phase === "running"} />}
-        {tab === "invite" && <Invite settings={settings} running={info.status.phase === "running"} />}
+        {tab === "invite" && (
+          <>
+            <Invite settings={settings} running={info.status.phase === "running"} />
+            <Recovery settings={settings} running={info.status.phase === "running"} />
+          </>
+        )}
         {tab === "backups" && <Backups running={info.status.phase === "running"} refresh={refresh} />}
         {tab === "settings" && <SettingsForm info={info} settings={settings} refresh={refresh} />}
         {tab === "logs" && <Logs />}
@@ -192,7 +197,7 @@ function Invite({ settings, running }: { settings: SettingsView; running: boolea
   const { busy, error, run } = useAction();
   return (
     <div className="stack">
-      <h2>{t("tabs.invite")}</h2>
+      <h2>{t("invite.title")}</h2>
       <p>{t("invite.text")}</p>
       {settings.registration === "open" && <p className="note small">{t("invite.notInviteMode")}</p>}
       {settings.registration === "closed" && <p className="note small">{t("invite.closedMode")}</p>}
@@ -233,6 +238,49 @@ function Invite({ settings, running }: { settings: SettingsView; running: boolea
         </div>
       )}
       <p className="muted small">{t("invite.more")}</p>
+    </div>
+  );
+}
+
+/** A password reset link for someone (usually the operator) who can't log in. */
+function Recovery({ settings, running }: { settings: SettingsView; running: boolean }) {
+  const { t } = useTranslation();
+  const [username, setUsername] = useState(settings.admin);
+  const [disable2fa, setDisable2fa] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <div className="stack">
+      <h2>{t("recovery.title")}</h2>
+      <p>{t("recovery.text")}</p>
+      <div className="row">
+        <label>
+          {t("recovery.username")}{" "}
+          <input value={username} maxLength={32} spellCheck={false} onChange={(e) => setUsername(e.target.value.toLowerCase())} />
+        </label>
+        <label className="inline">
+          <input type="checkbox" checked={disable2fa} onChange={(e) => setDisable2fa(e.target.checked)} />
+          {t("recovery.disable2fa")}
+        </label>
+        <button
+          type="button"
+          disabled={busy || !running || !username.trim()}
+          onClick={() => void run(async () => setLink(await api.recoverAccount(username.trim(), disable2fa)))}
+        >
+          {t("recovery.create")}
+        </button>
+      </div>
+      {!running && <p className="note small">{t("recovery.notRunning")}</p>}
+      {error && <p className="error">{error}</p>}
+      {link && (
+        <>
+          <div className="row">
+            <code className="wrap">{link}</code>
+            <CopyButton text={link} />
+          </div>
+          <p className="muted small">{t("recovery.linkNote")}</p>
+        </>
+      )}
     </div>
   );
 }
