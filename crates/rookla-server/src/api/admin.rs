@@ -11,9 +11,9 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::{
-    AdminUser, AdminUserQuery, AuditLogQuery, OperatorAuditEntry, Report, ReportCategoryStats,
-    ReportQuery, ReportStats, ReportStatsQuery, ReportStatus, ResolveReportRequest,
-    SetQuotaRequest, SuspendRequest,
+    limits, AdminGuild, AdminGuildQuery, AdminOverview, AdminUser, AdminUserFilter, AdminUserQuery,
+    AuditLogQuery, OperatorAuditEntry, Report, ReportCategoryStats, ReportQuery, ReportStats,
+    ReportStatsQuery, ReportStatus, ResolveReportRequest, SetQuotaRequest, SuspendRequest,
 };
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
@@ -214,28 +214,33 @@ struct AdminUserRow {
     username: String,
     home_server: Option<String>,
     display_name: String,
+    avatar_hash: Option<String>,
     suspended_at: Option<OffsetDateTime>,
     suspension_reason: Option<String>,
+    deleted_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     storage_quota: Option<i64>,
     storage_used: i64,
+    guild_count: i64,
 }
 
-const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, suspended_at,
-            suspension_reason, created_at, storage_quota,
+const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, avatar_hash,
+            suspended_at, suspension_reason, deleted_at, created_at, storage_quota,
             (SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
-             WHERE uploader_id = users.id AND NOT deleted) AS storage_used
+             WHERE uploader_id = users.id AND NOT deleted) AS storage_used,
+            (SELECT count(*) FROM members WHERE user_id = users.id) AS guild_count
             FROM users";
 
 fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
     let is_admin = state.is_admin_username(&r.username, r.home_server.as_deref());
+    let remote = r.home_server.is_some();
     AdminUser {
         user: state.user_from_row(UserRow {
             id: r.id,
             username: r.username,
             home_server: r.home_server,
             display_name: r.display_name,
-            avatar_hash: None,
+            avatar_hash: r.avatar_hash,
         }),
         is_admin,
         suspended: r.suspended_at.is_some(),
@@ -244,10 +249,31 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
         storage_used_bytes: r.storage_used.max(0) as u64,
         quota_bytes: super::attachments::effective_quota(state, r.storage_quota),
         quota_override: r.storage_quota.is_some(),
+        guild_count: r.guild_count.max(0) as u64,
+        deleted: r.deleted_at.is_some(),
+        remote,
     }
 }
 
-/// `GET /admin/users?q=`: search users by username prefix.
+/// A search term for `LIKE`, with its wildcards escaped.
+fn like_escape(q: &str) -> String {
+    q.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn page_offset(offset: Option<u32>) -> ApiResult<i64> {
+    match offset.unwrap_or(0) {
+        o if o <= 100_000 => Ok(i64::from(o)),
+        _ => Err(ApiError::bad_request(
+            "invalid_field",
+            "offset is too large",
+        )),
+    }
+}
+
+/// `GET /admin/users?q=&filter=&offset=`: users known to this server,
+/// newest first; `q` matches a username prefix or part of the display name.
 pub async fn users(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -261,21 +287,148 @@ pub async fn users(
             "search term is too long",
         ));
     }
-    // Escape LIKE wildcards in the user input.
-    let pattern = format!(
-        "{}%",
-        q.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let offset = page_offset(query.offset)?;
+    let filter = match query.filter.unwrap_or_default() {
+        AdminUserFilter::All => "true",
+        AdminUserFilter::Local => "home_server IS NULL",
+        AdminUserFilter::Remote => "home_server IS NOT NULL",
+        AdminUserFilter::Suspended => "suspended_at IS NOT NULL",
+    };
+    let term = like_escape(&q);
     let rows: Vec<AdminUserRow> = sqlx::query_as(&format!(
-        "{ADMIN_USER_SELECT} WHERE username LIKE $1 ORDER BY username LIMIT 50"
+        "{ADMIN_USER_SELECT}
+         WHERE {filter}
+           AND ($1 = '' OR username LIKE $1 || '%' OR lower(display_name) LIKE '%' || $1 || '%')
+         ORDER BY id DESC LIMIT $2 OFFSET $3"
     ))
-    .bind(pattern)
+    .bind(term)
+    .bind(i64::from(limits::ADMIN_PAGE))
+    .bind(offset)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
         rows.into_iter().map(|r| to_admin_user(&state, r)).collect(),
+    ))
+}
+
+/// `GET /admin/overview`: totals for the operator's dashboard.
+pub async fn overview(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<AdminOverview>> {
+    require_admin(&state, me).await?;
+    let (local, remote, suspended, guilds, channels, messages, storage): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT
+            (SELECT count(*) FROM users WHERE home_server IS NULL AND deleted_at IS NULL),
+            (SELECT count(*) FROM users WHERE home_server IS NOT NULL),
+            (SELECT count(*) FROM users WHERE suspended_at IS NOT NULL),
+            (SELECT count(*) FROM guilds),
+            (SELECT count(*) FROM channels WHERE guild_id IS NOT NULL),
+            (SELECT count(*) FROM messages),
+            (SELECT coalesce(sum(size), 0)::BIGINT FROM attachments WHERE NOT deleted)",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let n = |v: i64| v.max(0) as u64;
+    Ok(Json(AdminOverview {
+        local_users: n(local),
+        remote_users: n(remote),
+        suspended_users: n(suspended),
+        guilds: n(guilds),
+        channels: n(channels),
+        messages: n(messages),
+        storage_used_bytes: n(storage),
+    }))
+}
+
+#[derive(sqlx::FromRow)]
+struct AdminGuildRow {
+    id: i64,
+    name: String,
+    created_at: OffsetDateTime,
+    owner_id: i64,
+    owner_username: String,
+    owner_home_server: Option<String>,
+    owner_display_name: String,
+    owner_avatar_hash: Option<String>,
+    member_count: i64,
+    remote_member_count: i64,
+    channel_count: i64,
+    message_count: i64,
+    last_message_at: Option<OffsetDateTime>,
+    storage_used: i64,
+}
+
+/// `GET /admin/guilds?q=&offset=`: communities hosted here, newest first.
+pub async fn guilds(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<AdminGuildQuery>,
+) -> ApiResult<Json<Vec<AdminGuild>>> {
+    require_admin(&state, me).await?;
+    let q = query.q.unwrap_or_default().trim().to_lowercase();
+    if q.chars().count() > 100 {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "search term is too long",
+        ));
+    }
+    let offset = page_offset(query.offset)?;
+    let rows: Vec<AdminGuildRow> = sqlx::query_as(
+        "SELECT g.id, g.name, g.created_at,
+            o.id AS owner_id, o.username AS owner_username,
+            o.home_server AS owner_home_server, o.display_name AS owner_display_name,
+            o.avatar_hash AS owner_avatar_hash,
+            (SELECT count(*) FROM members m WHERE m.guild_id = g.id) AS member_count,
+            (SELECT count(*) FROM members m JOIN users u ON u.id = m.user_id
+             WHERE m.guild_id = g.id AND u.home_server IS NOT NULL) AS remote_member_count,
+            (SELECT count(*) FROM channels c WHERE c.guild_id = g.id) AS channel_count,
+            (SELECT count(*) FROM messages msg JOIN channels c ON c.id = msg.channel_id
+             WHERE c.guild_id = g.id) AS message_count,
+            (SELECT max(msg.created_at) FROM messages msg JOIN channels c ON c.id = msg.channel_id
+             WHERE c.guild_id = g.id) AS last_message_at,
+            (SELECT coalesce(sum(a.size), 0)::BIGINT FROM attachments a
+             JOIN channels c ON c.id = a.channel_id
+             WHERE c.guild_id = g.id AND NOT a.deleted) AS storage_used
+         FROM guilds g JOIN users o ON o.id = g.owner_id
+         WHERE $1 = '' OR lower(g.name) LIKE '%' || $1 || '%'
+         ORDER BY g.id DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(like_escape(&q))
+    .bind(i64::from(limits::ADMIN_PAGE))
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let n = |v: i64| v.max(0) as u64;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| AdminGuild {
+                id: sf(r.id),
+                name: r.name,
+                owner: state.user_from_row(UserRow {
+                    id: r.owner_id,
+                    username: r.owner_username,
+                    home_server: r.owner_home_server,
+                    display_name: r.owner_display_name,
+                    avatar_hash: r.owner_avatar_hash,
+                }),
+                created_at: r.created_at,
+                member_count: n(r.member_count),
+                remote_member_count: n(r.remote_member_count),
+                channel_count: n(r.channel_count),
+                message_count: n(r.message_count),
+                last_message_at: r.last_message_at,
+                storage_used_bytes: n(r.storage_used),
+            })
+            .collect(),
     ))
 }
 

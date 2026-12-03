@@ -71,7 +71,42 @@ export interface AdminUser {
   quota_bytes?: number | null;
   /** Set by an operator (else the server default applies). */
   quota_override?: boolean;
+  /** Communities on this server the user is a member of. */
+  guild_count?: number;
+  deleted?: boolean;
+  /** A user of another server who joined communities here. */
+  remote?: boolean;
 }
+
+export type AdminUserFilter = "all" | "local" | "remote" | "suspended";
+
+/** Totals for the operator's dashboard (`GET /admin/overview`). */
+export interface AdminOverview {
+  local_users: number;
+  remote_users: number;
+  suspended_users: number;
+  guilds: number;
+  channels: number;
+  messages: number;
+  storage_used_bytes: number;
+}
+
+/** A community hosted on this server (`GET /admin/guilds`). */
+export interface AdminGuild {
+  id: Id;
+  name: string;
+  owner: User;
+  created_at: string;
+  member_count: number;
+  remote_member_count: number;
+  channel_count: number;
+  message_count: number;
+  last_message_at: string | null;
+  storage_used_bytes: number;
+}
+
+/** Page size of the operator's user and community lists. */
+export const ADMIN_PAGE = 50;
 
 export interface ResolveRequest {
   status: "resolved" | "dismissed";
@@ -164,8 +199,12 @@ export const adminReports = (api: ApiClient, status: ReportStatus = "open") =>
   api.request<Report[]>("GET", `/admin/reports${q({ status })}`);
 export const adminResolveReport = (api: ApiClient, reportId: Id, req: ResolveRequest) =>
   api.request<Report>("POST", `/admin/reports/${reportId}/resolve`, req);
-export const adminUsers = (api: ApiClient, query: string) =>
-  api.request<AdminUser[]>("GET", `/admin/users${q({ q: query })}`);
+export const adminUsers = (api: ApiClient, query: string, filter: AdminUserFilter = "all", offset = 0) =>
+  api.request<AdminUser[]>("GET", `/admin/users${q({ q: query || undefined, filter, offset: offset ? String(offset) : undefined })}`);
+export const adminOverview = (api: ApiClient) => api.request<AdminOverview>("GET", "/admin/overview");
+export const adminGuilds = (api: ApiClient, query: string, offset = 0) =>
+  api.request<AdminGuild[]>("GET", `/admin/guilds${q({ q: query || undefined, offset: offset ? String(offset) : undefined })}`);
+export const adminDeleteGuild = (api: ApiClient, guildId: Id) => api.request<void>("DELETE", `/admin/guilds/${guildId}`);
 export const suspendUser = (api: ApiClient, userId: Id, reason?: string) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/suspension`, { reason: reason || null });
 export const unsuspendUser = (api: ApiClient, userId: Id) =>

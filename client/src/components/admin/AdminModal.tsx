@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
+  ADMIN_PAGE,
   adminAuditLog,
   adminReports,
   adminResolveReport,
@@ -11,6 +12,7 @@ import {
   suspendUser,
   unsuspendUser,
   type AdminUser,
+  type AdminUserFilter,
   type OperatorAuditEntry,
   type Report,
   reportStats,
@@ -21,9 +23,11 @@ import { formatSize } from "../../store/files";
 import { useApi } from "../../store/session";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { ReportList } from "../moderation/ReportList";
+import { Guilds, Overview } from "./Directory";
 import { useAction } from "../useAction";
 
-type Tab = "reports" | "users" | "audit" | "transparency";
+type Tab = "overview" | "users" | "guilds" | "reports" | "audit" | "transparency";
+const TABS: Tab[] = ["overview", "users", "guilds", "reports", "audit", "transparency"];
 
 function Reports() {
   const { t } = useTranslation();
@@ -121,10 +125,13 @@ function QuotaEditor({ user, onChange }: { user: AdminUser; onChange: (u: AdminU
 }
 
 function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser) => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
+  const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const { error, busy, run } = useAction();
+  const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "medium" });
+  const remote = user.remote ?? false;
 
   return (
     <li>
@@ -133,60 +140,103 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
         <div className="user-name">
           {user.user.display_name} <span className="muted small">{user.user.handle}</span>
           {user.is_admin && <span className="badge">{t("admin.operator")}</span>}
+          {remote && <span className="badge">{t("admin.remote")}</span>}
           {user.suspended && <span className="badge warn">{t("admin.suspended")}</span>}
+          {user.deleted && <span className="badge warn">{t("admin.deleted")}</span>}
+        </div>
+        <div className="muted small">
+          {[
+            t(remote ? "admin.firstSeen" : "admin.registered", { date: date.format(new Date(user.created_at)) }),
+            t("admin.guildCount", { count: user.guild_count ?? 0 }),
+            formatSize(user.storage_used_bytes ?? 0),
+          ].join(" · ")}
         </div>
         {user.suspension_reason && <div className="muted small">{user.suspension_reason}</div>}
-        <QuotaEditor user={user} onChange={onChange} />
-        {!user.is_admin && (
-          <div className="chips">
-            {user.suspended ? (
-              <button type="button" className="secondary" disabled={busy} onClick={() => void run(async () => onChange(await unsuspendUser(api, user.user.id)))}>
-                {t("admin.unsuspend")}
-              </button>
-            ) : (
-              <>
-                <input value={reason} maxLength={512} placeholder={t("moderation.reason")} onChange={(e) => setReason(e.target.value)} />
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={busy}
-                  onClick={() => void run(async () => onChange(await suspendUser(api, user.user.id, reason.trim())))}
-                >
-                  {t("admin.suspend")}
-                </button>
-              </>
+        {open && (
+          <>
+            <QuotaEditor user={user} onChange={onChange} />
+            {!user.is_admin && (
+              <div className="chips">
+                {user.suspended ? (
+                  <button type="button" className="secondary" disabled={busy} onClick={() => void run(async () => onChange(await unsuspendUser(api, user.user.id)))}>
+                    {t("admin.unsuspend")}
+                  </button>
+                ) : (
+                  <>
+                    <input value={reason} maxLength={512} placeholder={t("moderation.reason")} onChange={(e) => setReason(e.target.value)} />
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => void run(async () => onChange(await suspendUser(api, user.user.id, reason.trim())))}
+                    >
+                      {t("admin.suspend")}
+                    </button>
+                  </>
+                )}
+              </div>
             )}
-          </div>
+            {error && <p className="error small">{error}</p>}
+          </>
         )}
-        {error && <p className="error small">{error}</p>}
       </div>
+      <button type="button" className="secondary" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? t("admin.close") : t("admin.manage")}
+      </button>
     </li>
   );
 }
+
+const FILTERS: AdminUserFilter[] = ["all", "local", "remote", "suspended"];
 
 function Users() {
   const { t } = useTranslation();
   const api = useApi();
   const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<AdminUserFilter>("all");
   const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const { error, busy, run } = useAction();
 
-  const search = (e?: FormEvent) => {
-    e?.preventDefault();
-    void run(async () => setUsers(await adminUsers(api, query.trim())));
+  const load = (offset: number) =>
+    void run(async () => {
+      const page = await adminUsers(api, search, filter, offset);
+      setUsers((list) => [...(offset ? (list ?? []) : []), ...page]);
+      setHasMore(page.length === ADMIN_PAGE);
+    });
+
+  useEffect(() => {
+    load(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, search, filter]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const term = query.trim().toLowerCase();
+    if (term === search) load(0);
+    else setSearch(term);
   };
 
   return (
     <div className="stack">
-      <form className="invite-code" onSubmit={search}>
-        <input value={query} placeholder={t("admin.searchPlaceholder")} onChange={(e) => setQuery(e.target.value.toLowerCase())} />
+      <form className="invite-code" onSubmit={submit}>
+        <input value={query} placeholder={t("admin.searchPlaceholder")} onChange={(e) => setQuery(e.target.value)} />
+        <select value={filter} aria-label={t("admin.filter.label")} onChange={(e) => setFilter(e.target.value as AdminUserFilter)}>
+          {FILTERS.map((f) => (
+            <option key={f} value={f}>
+              {t(`admin.filter.${f}`)}
+            </option>
+          ))}
+        </select>
         <button type="submit" disabled={busy}>
           {t("admin.search")}
         </button>
       </form>
       <p className="muted small">{t("admin.suspendHint")}</p>
       {error && <p className="error">{error}</p>}
-      {users && users.length === 0 && <p className="muted">{t("admin.noUsers")}</p>}
+      {users === null && !error && <p className="muted">{t("common.loading")}</p>}
+      {users?.length === 0 && <p className="muted">{t("admin.noUsers")}</p>}
       <ul className="member-admin">
         {users?.map((u) => (
           <UserRow
@@ -196,6 +246,11 @@ function Users() {
           />
         ))}
       </ul>
+      {hasMore && (
+        <button type="button" className="secondary" disabled={busy} onClick={() => load(users?.length ?? 0)}>
+          {t("admin.more")}
+        </button>
+      )}
     </div>
   );
 }
@@ -372,11 +427,11 @@ function Transparency() {
 /** Server operator tools; only offered to users the server marks as admin. */
 export function AdminModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>("reports");
+  const [tab, setTab] = useState<Tab>("overview");
   return (
     <Modal title={t("admin.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
-        {(["reports", "users", "audit", "transparency"] as const).map((id) => (
+        {TABS.map((id) => (
           <button
             key={id}
             type="button"
@@ -391,8 +446,10 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       <div className="stack">
-        {tab === "reports" && <Reports />}
+        {tab === "overview" && <Overview />}
         {tab === "users" && <Users />}
+        {tab === "guilds" && <Guilds />}
+        {tab === "reports" && <Reports />}
         {tab === "audit" && <OperatorAudit />}
         {tab === "transparency" && <Transparency />}
       </div>

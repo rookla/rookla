@@ -5,7 +5,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Method, StatusCode};
 use rookla_proto::api::{GuildDetail, Invite, Message, Role, TokenResponse};
-use rookla_proto::moderation::{AdminUser, AuditLogEntry, Ban, Report, ReportStatus};
+use rookla_proto::moderation::{
+    AdminGuild, AdminOverview, AdminUser, AuditLogEntry, Ban, Report, ReportStatus,
+};
 use rookla_proto::Permissions;
 use rookla_server::ratelimit::Rule;
 use serde_json::{json, Value};
@@ -1118,6 +1120,114 @@ async fn member_and_ban_lists_page(db: PgPool) {
         .await;
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[1].user.id.to_string(), users[0].id);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operator_overview_lists_users_and_guilds(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &bob, &[&carol]).await;
+    send(&srv, &carol, &g.general, "hello").await;
+    send(&srv, &bob, &g.general, "hi").await;
+
+    for path in ["/admin/overview", "/admin/guilds", "/admin/users"] {
+        let (s, _) = srv.call(Method::GET, path, Some(&bob.token), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    let o: AdminOverview = srv
+        .ok(
+            Method::GET,
+            "/admin/overview",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!((o.local_users, o.remote_users, o.guilds), (3, 0, 1));
+    assert_eq!(o.messages, 2);
+
+    let guilds: Vec<AdminGuild> = srv
+        .ok(
+            Method::GET,
+            "/admin/guilds",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(guilds.len(), 1);
+    let guild = &guilds[0];
+    assert_eq!(guild.id.to_string(), g.id);
+    assert_eq!(guild.owner.id.to_string(), bob.id);
+    assert_eq!((guild.member_count, guild.message_count), (2, 2));
+    assert!(guild.channel_count >= 1 && guild.last_message_at.is_some());
+    let none: Vec<AdminGuild> = srv
+        .ok(
+            Method::GET,
+            "/admin/guilds?q=nothing",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(none.is_empty());
+
+    // Newest first, with membership counts; filters and paging.
+    let all: Vec<AdminUser> = srv
+        .ok(
+            Method::GET,
+            "/admin/users",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let names: Vec<_> = all.iter().map(|u| u.user.handle.localpart()).collect();
+    assert_eq!(names, ["carol", "bob", "admin"]);
+    assert_eq!(all[0].guild_count, 1);
+    let page2: Vec<AdminUser> = srv
+        .ok(
+            Method::GET,
+            "/admin/users?offset=2",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page2.len(), 1);
+    let _: AdminUser = srv
+        .ok(
+            Method::PUT,
+            &format!("/admin/users/{}/suspension", carol.id),
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let suspended: Vec<AdminUser> = srv
+        .ok(
+            Method::GET,
+            "/admin/users?filter=suspended",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(suspended.len(), 1);
+    assert_eq!(suspended[0].user.handle.localpart(), "carol");
+    let remote: Vec<AdminUser> = srv
+        .ok(
+            Method::GET,
+            "/admin/users?filter=remote",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(remote.is_empty());
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

@@ -15,6 +15,8 @@ pub mod limits {
     /// Messages of a banned user can be purged up to this far back.
     pub const BAN_DELETE_MESSAGES_MAX_SECS: u32 = 7 * 24 * 60 * 60;
     pub const AUDIT_LIMIT_MAX: u32 = 100;
+    /// Page size of the operator's user and community lists.
+    pub const ADMIN_PAGE: u32 = 50;
 }
 
 // ------------------------------------------------------------- account
@@ -332,6 +334,15 @@ pub struct AdminUser {
     /// An operator set the quota (else the server default applies).
     #[serde(default)]
     pub quota_override: bool,
+    /// Communities on this server the user is a member of.
+    #[serde(default)]
+    pub guild_count: u64,
+    /// The account was deleted (kept as a tombstone).
+    #[serde(default)]
+    pub deleted: bool,
+    /// A user of another server who joined communities here.
+    #[serde(default)]
+    pub remote: bool,
 }
 
 /// `PUT /admin/users/{user}/quota`; `DELETE` restores the server default.
@@ -343,8 +354,62 @@ pub struct SetQuotaRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminUserQuery {
-    /// Username prefix to search for.
+    /// Username prefix or part of the display name.
     pub q: Option<String>,
+    /// Defaults to all users.
+    pub filter: Option<AdminUserFilter>,
+    /// Paging: skip this many results (pages hold [`limits::ADMIN_PAGE`]).
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminUserFilter {
+    #[default]
+    All,
+    /// Accounts registered on this server.
+    Local,
+    /// Users of other servers who joined communities here.
+    Remote,
+    Suspended,
+}
+
+/// `GET /admin/overview`: totals for this server.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminOverview {
+    pub local_users: u64,
+    pub remote_users: u64,
+    pub suspended_users: u64,
+    pub guilds: u64,
+    pub channels: u64,
+    pub messages: u64,
+    pub storage_used_bytes: u64,
+}
+
+/// A community hosted on this server (`GET /admin/guilds`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminGuild {
+    pub id: Snowflake,
+    pub name: String,
+    pub owner: User,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub member_count: u64,
+    /// Members whose home is another server.
+    pub remote_member_count: u64,
+    pub channel_count: u64,
+    pub message_count: u64,
+    #[serde(with = "time::serde::rfc3339::option", default)]
+    pub last_message_at: Option<OffsetDateTime>,
+    pub storage_used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminGuildQuery {
+    /// Part of the community name.
+    pub q: Option<String>,
+    /// Paging: skip this many results (pages hold [`limits::ADMIN_PAGE`]).
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

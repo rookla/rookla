@@ -463,14 +463,16 @@
     "open": "Server-Admin",
     "title": "Server-Verwaltung",
     "tabs": {
-      "reports": "Eskalierte Meldungen",
+      "overview": "Übersicht",
       "users": "Benutzer",
+      "guilds": "Communities",
+      "reports": "Eskalierte Meldungen",
       "audit": "Protokoll",
       "transparency": "Transparenz"
     },
     "reportsHint": "Von Mitgliedern oder Moderatoren eskalierte Meldungen, Meldungen möglicherweise rechtswidriger Inhalte und Meldungen aus Direktnachrichten.",
     "search": "Suchen",
-    "searchPlaceholder": "Benutzername beginnt mit…",
+    "searchPlaceholder": "Benutzername oder Name…",
     "noUsers": "Keine Benutzer gefunden.",
     "operator": "Betreiber",
     "suspended": "Gesperrt",
@@ -521,6 +523,52 @@
         "quota_reset": "Speicherkontingente zurückgesetzt (Betreiber)",
         "guild_delete": "Communitys gelöscht (Betreiber)"
       }
+    },
+    "remote": "Anderer Server",
+    "deleted": "Gelöscht",
+    "registered": "registriert {{date}}",
+    "firstSeen": "zuerst gesehen {{date}}",
+    "guildCount_one": "{{count}} Community",
+    "guildCount_other": "{{count}} Communities",
+    "manage": "Verwalten",
+    "close": "Schließen",
+    "more": "Mehr laden",
+    "filter": {
+      "label": "Anzeigen",
+      "all": "Alle Benutzer",
+      "local": "Dieser Server",
+      "remote": "Andere Server",
+      "suspended": "Gesperrt"
+    },
+    "overview": {
+      "localUsers": "Konten auf diesem Server",
+      "remoteUsers": "Benutzer anderer Server",
+      "suspendedUsers": "Gesperrt",
+      "guilds": "Communities",
+      "channels": "Kanäle",
+      "messages": "Nachrichten",
+      "storage": "Belegter Speicher"
+    },
+    "guilds": {
+      "hint": "Communities auf diesem Server, neueste zuerst. Ihre Inhalte sehen nur Mitglieder.",
+      "searchPlaceholder": "Name der Community…",
+      "none": "Keine Communities gefunden.",
+      "owner": "Inhaber:",
+      "members_one": "{{formatted}} Mitglied",
+      "members_other": "{{formatted}} Mitglieder",
+      "remote_one": "{{count}} von anderen Servern",
+      "remote_other": "{{count}} von anderen Servern",
+      "channels_one": "{{count}} Kanal",
+      "channels_other": "{{count}} Kanäle",
+      "messages_one": "{{formatted}} Nachricht",
+      "messages_other": "{{formatted}} Nachrichten",
+      "created": "erstellt {{date}}",
+      "lastActive": "letzte Nachricht {{date}}",
+      "noMessages": "noch keine Nachrichten",
+      "delete": "Löschen",
+      "deleteTitle": "Community löschen?",
+      "deleteMessage_one": "„{{name}}“ wird mit allen Kanälen, Nachrichten und Dateien gelöscht. {{count}} Mitglied verliert den Zugang. Das lässt sich nicht rückgängig machen.",
+      "deleteMessage_other": "„{{name}}“ wird mit allen Kanälen, Nachrichten und Dateien gelöscht. {{count}} Mitglieder verlieren den Zugang. Das lässt sich nicht rückgängig machen."
     }
   },
   "voice": {

@@ -141,6 +141,8 @@ pub fn router() -> Router<Arc<AppState>> {
             "/admin/users/{user_id}/quota",
             put(admin::set_quota).delete(admin::reset_quota),
         )
+        .route("/admin/overview", get(admin::overview))
+        .route("/admin/guilds", get(admin::guilds))
         .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))
         .route(
             "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",

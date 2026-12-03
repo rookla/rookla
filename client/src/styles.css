@@ -2684,3 +2684,49 @@ kbd {
 .key-recorder {
   min-width: 8em;
 }
+
+/* Server administration: totals and the community list. */
+.admin-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.admin-tile {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.admin-tile-value {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.member-admin li > .member-admin-body {
+  flex: 1;
+}
+
+.member-admin li > button {
+  align-self: flex-start;
+}
+
+.admin-guild-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.admin-owner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}

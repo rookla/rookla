@@ -463,14 +463,16 @@
     "open": "Server admin",
     "title": "Server administration",
     "tabs": {
-      "reports": "Escalated reports",
+      "overview": "Overview",
       "users": "Users",
+      "guilds": "Guilds",
+      "reports": "Escalated reports",
       "audit": "Audit log",
       "transparency": "Transparency"
     },
     "reportsHint": "Reports escalated by members or moderators, reports of possibly illegal content and reports from direct messages.",
     "search": "Search",
-    "searchPlaceholder": "Username starts with…",
+    "searchPlaceholder": "Username or name…",
     "noUsers": "No users found.",
     "operator": "Operator",
     "suspended": "Suspended",
@@ -521,6 +523,52 @@
         "quota_reset": "Storage quotas reset (operators)",
         "guild_delete": "Communities deleted (operators)"
       }
+    },
+    "remote": "Other server",
+    "deleted": "Deleted",
+    "registered": "registered {{date}}",
+    "firstSeen": "first seen {{date}}",
+    "guildCount_one": "{{count}} guild",
+    "guildCount_other": "{{count}} guilds",
+    "manage": "Manage",
+    "close": "Close",
+    "more": "Load more",
+    "filter": {
+      "label": "Show",
+      "all": "All users",
+      "local": "This server",
+      "remote": "Other servers",
+      "suspended": "Suspended"
+    },
+    "overview": {
+      "localUsers": "Accounts on this server",
+      "remoteUsers": "Users from other servers",
+      "suspendedUsers": "Suspended",
+      "guilds": "Guilds",
+      "channels": "Channels",
+      "messages": "Messages",
+      "storage": "Storage used"
+    },
+    "guilds": {
+      "hint": "Guilds hosted on this server, newest first. Their content is only visible to members.",
+      "searchPlaceholder": "Guild name…",
+      "none": "No guilds found.",
+      "owner": "Owner:",
+      "members_one": "{{formatted}} member",
+      "members_other": "{{formatted}} members",
+      "remote_one": "{{count}} from other servers",
+      "remote_other": "{{count}} from other servers",
+      "channels_one": "{{count}} channel",
+      "channels_other": "{{count}} channels",
+      "messages_one": "{{formatted}} message",
+      "messages_other": "{{formatted}} messages",
+      "created": "created {{date}}",
+      "lastActive": "last message {{date}}",
+      "noMessages": "no messages yet",
+      "delete": "Delete",
+      "deleteTitle": "Delete guild?",
+      "deleteMessage_one": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} member loses access. This cannot be undone.",
+      "deleteMessage_other": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} members lose access. This cannot be undone."
     }
   },
   "voice": {

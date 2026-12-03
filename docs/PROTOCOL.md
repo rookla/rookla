@@ -447,7 +447,9 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 |--------|------|-------|
 | GET    | `/admin/reports?status=&before=` | escalated reports only |
 | POST   | `/admin/reports/{r}/resolve` | same body as guild resolve |
-| GET    | `/admin/users?q=` | username prefix search |
+| GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |
+| GET    | `/admin/users?q=&filter=&offset=` | newest first, 50 per page; `q` = username prefix or part of the display name; `filter` = `all`/`local`/`remote`/`suspended` |
+| GET    | `/admin/guilds?q=&offset=` | guilds hosted here, newest first, 50 per page, with owner and member/channel/message/storage counts |
 | GET    | `/admin/audit-log?before=&limit=` | operator actions (suspensions, quotas, guild deletions, escalated reports), newest first |
 | GET    | `/admin/reports/stats?from=&to=` (RFC 3339, `to` exclusive) | transparency numbers: all reports created in the period by category and status, escalations, median hours to a decision, guild moderation and operator actions by type, retention in days |
 | PUT    | `/admin/users/{u}/suspension` `{reason?}` | operators cannot be suspended |
