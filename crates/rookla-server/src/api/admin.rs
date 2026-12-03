@@ -17,6 +17,7 @@ use rookla_proto::moderation::{
 };
 use rookla_proto::moderation::{CreateRegistrationInviteRequest, RegistrationInvite};
 use rookla_proto::Snowflake;
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::reports::{fetch_report, resolve, to_report, ReportRow, REPORT_SELECT};
@@ -52,10 +53,10 @@ pub async fn reports(
         ReportStatus::Resolved => 1,
         ReportStatus::Dismissed => 2,
     };
-    let rows: Vec<ReportRow> = sqlx::query_as(&format!(
+    let rows: Vec<ReportRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REPORT_SELECT} WHERE r.escalated AND r.status = $1 AND r.id < $2
          ORDER BY r.id DESC LIMIT 50"
-    ))
+    )))
     .bind(status)
     .bind(query.before.map(db_id).unwrap_or(i64::MAX))
     .fetch_all(&state.db)
@@ -105,10 +106,10 @@ pub async fn report_stats(
     let count_actions = |table: &'static str| {
         let db = state.db.clone();
         async move {
-            let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
+            let rows: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT action, count(*) FROM {table}
                  WHERE created_at >= $1 AND created_at < $2 GROUP BY action"
-            ))
+            )))
             .bind(from)
             .bind(to)
             .fetch_all(&db)
@@ -296,12 +297,12 @@ pub async fn users(
         AdminUserFilter::Suspended => "suspended_at IS NOT NULL",
     };
     let term = like_escape(&q);
-    let rows: Vec<AdminUserRow> = sqlx::query_as(&format!(
+    let rows: Vec<AdminUserRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{ADMIN_USER_SELECT}
          WHERE {filter}
            AND ($1 = '' OR username LIKE $1 || '%' OR lower(display_name) LIKE '%' || $1 || '%')
          ORDER BY id DESC LIMIT $2 OFFSET $3"
-    ))
+    )))
     .bind(term)
     .bind(i64::from(limits::ADMIN_PAGE))
     .bind(offset)
@@ -434,11 +435,12 @@ pub async fn guilds(
 }
 
 async fn fetch_admin_user(state: &AppState, id: Snowflake) -> ApiResult<AdminUser> {
-    let row: AdminUserRow = sqlx::query_as(&format!("{ADMIN_USER_SELECT} WHERE id = $1"))
-        .bind(db_id(id))
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("user"))?;
+    let row: AdminUserRow =
+        sqlx::query_as(AssertSqlSafe(format!("{ADMIN_USER_SELECT} WHERE id = $1")))
+            .bind(db_id(id))
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("user"))?;
     Ok(to_admin_user(state, row))
 }
 
@@ -738,12 +740,12 @@ pub async fn registration_invites(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<Vec<RegistrationInvite>>> {
     require_admin(&state, me).await?;
-    let rows: Vec<RegistrationInviteRow> = sqlx::query_as(&format!(
+    let rows: Vec<RegistrationInviteRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REGISTRATION_INVITE_SELECT}
          WHERE (r.expires_at IS NULL OR r.expires_at > now())
            AND (r.max_uses IS NULL OR r.uses < r.max_uses)
          ORDER BY r.created_at DESC LIMIT 200"
-    ))
+    )))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
@@ -794,11 +796,12 @@ pub async fn create_registration_invite(
         &[("max_uses", &max_uses)],
     )
     .await;
-    let row: RegistrationInviteRow =
-        sqlx::query_as(&format!("{REGISTRATION_INVITE_SELECT} WHERE r.code = $1"))
-            .bind(&code)
-            .fetch_one(&state.db)
-            .await?;
+    let row: RegistrationInviteRow = sqlx::query_as(AssertSqlSafe(format!(
+        "{REGISTRATION_INVITE_SELECT} WHERE r.code = $1"
+    )))
+    .bind(&code)
+    .fetch_one(&state.db)
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(to_registration_invite(&state, row)),

@@ -14,6 +14,7 @@ use axum::Json;
 use rookla_proto::api::{limits, CreateRoleRequest, ReorderRolesRequest, Role, UpdateRoleRequest};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 
 use super::{guild_access, load_member, GuildAccess, RoleRow};
 use crate::auth::AuthUser;
@@ -54,9 +55,9 @@ async fn fetch_role(
     guild_id: Snowflake,
     role_id: Snowflake,
 ) -> ApiResult<RoleRow> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {ROLE_COLUMNS} FROM roles WHERE id = $1 AND guild_id = $2"
-    ))
+    )))
     .bind(db_id(role_id))
     .bind(db_id(guild_id))
     .fetch_optional(&state.db)
@@ -84,11 +85,11 @@ pub async fn create(
         .bind(db_id(guild_id))
         .execute(&mut *tx)
         .await?;
-    let row: RoleRow = sqlx::query_as(&format!(
+    let row: RoleRow = sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO roles (id, guild_id, name, permissions, position, mentionable, color)
          VALUES ($1, $2, $3, $4, 1, $5, $6)
          RETURNING {ROLE_COLUMNS}"
-    ))
+    )))
     .bind(db_id(state.ids.next()))
     .bind(db_id(guild_id))
     .bind(&name)
@@ -155,14 +156,14 @@ pub async fn update(
         p => p,
     };
 
-    let row: RoleRow = sqlx::query_as(&format!(
+    let row: RoleRow = sqlx::query_as(AssertSqlSafe(format!(
         "UPDATE roles SET name = COALESCE($3, name),
                           permissions = COALESCE($4, permissions),
                           position = COALESCE($5, position),
                           mentionable = COALESCE($6, mentionable),
                           color = COALESCE($7, color)
          WHERE id = $1 AND guild_id = $2 RETURNING {ROLE_COLUMNS}"
-    ))
+    )))
     .bind(db_id(role_id))
     .bind(db_id(guild_id))
     .bind(name)
@@ -205,10 +206,10 @@ pub async fn reorder(
         .require(Permissions::MANAGE_ROLES)?;
     let mut tx = state.db.begin().await?;
     // Lock the guild's roles so concurrent edits can't interleave.
-    let current: Vec<RoleRow> = sqlx::query_as(&format!(
+    let current: Vec<RoleRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {ROLE_COLUMNS} FROM roles WHERE guild_id = $1 AND id <> $1
          ORDER BY position, id FOR UPDATE"
-    ))
+    )))
     .bind(db_id(guild_id))
     .fetch_all(&mut *tx)
     .await?;
@@ -239,9 +240,9 @@ pub async fn reorder(
     }
     let mut roles = Vec::new();
     for (id, position) in changed {
-        let row: RoleRow = sqlx::query_as(&format!(
+        let row: RoleRow = sqlx::query_as(AssertSqlSafe(format!(
             "UPDATE roles SET position = $2 WHERE id = $1 RETURNING {ROLE_COLUMNS}"
-        ))
+        )))
         .bind(id)
         .bind(position)
         .fetch_one(&mut *tx)

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use rookla_proto::api::{OverwriteKind, PermissionOverwrite};
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 
 use super::GuildAccess;
 use crate::error::ApiResult;
@@ -144,10 +144,10 @@ pub async fn channel_overwrites(
     db: impl PgExecutor<'_>,
     channel_id: i64,
 ) -> ApiResult<Vec<OverwriteRow>> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {OVERWRITE_COLUMNS} FROM channel_overwrites WHERE channel_id = $1
          ORDER BY target_kind, target_id"
-    ))
+    )))
     .bind(channel_id)
     .fetch_all(db)
     .await?)
@@ -177,10 +177,10 @@ impl GuildSnapshot {
                 .bind(db_id(guild_id))
                 .fetch_all(db)
                 .await?;
-        let channels = sqlx::query_as(&format!(
+        let channels = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {} FROM channels WHERE guild_id = $1 ORDER BY position, id",
             super::CHANNEL_COLUMNS
-        ))
+        )))
         .bind(db_id(guild_id))
         .fetch_all(db)
         .await?;

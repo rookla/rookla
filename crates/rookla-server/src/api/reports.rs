@@ -19,6 +19,7 @@ use rookla_proto::moderation::{
     ResolveReportRequest,
 };
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::{channel_access, guild_access, ChannelAccess};
@@ -125,7 +126,7 @@ pub fn to_report(state: &AppState, r: ReportRow) -> Report {
 }
 
 pub async fn fetch_report(state: &AppState, id: Snowflake) -> ApiResult<ReportRow> {
-    sqlx::query_as(&format!("{REPORT_SELECT} WHERE r.id = $1"))
+    sqlx::query_as(AssertSqlSafe(format!("{REPORT_SELECT} WHERE r.id = $1")))
         .bind(db_id(id))
         .fetch_optional(&state.db)
         .await?
@@ -291,9 +292,9 @@ pub async fn mine(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<Vec<Report>>> {
-    let rows: Vec<ReportRow> = sqlx::query_as(&format!(
+    let rows: Vec<ReportRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REPORT_SELECT} WHERE r.reporter_id = $1 ORDER BY r.id DESC LIMIT {PAGE}"
-    ))
+    )))
     .bind(db_id(me))
     .fetch_all(&state.db)
     .await?;
@@ -312,10 +313,10 @@ pub async fn list_guild(
     guild_access(&state.db, guild_id, me)
         .await?
         .require(Permissions::MANAGE_MESSAGES)?;
-    let rows: Vec<ReportRow> = sqlx::query_as(&format!(
+    let rows: Vec<ReportRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REPORT_SELECT} WHERE r.guild_id = $1 AND r.status = $2 AND r.id < $3
          ORDER BY r.id DESC LIMIT {PAGE}"
-    ))
+    )))
     .bind(db_id(guild_id))
     .bind(status_code(query.status.unwrap_or(ReportStatus::Open)))
     .bind(query.before.map(db_id).unwrap_or(i64::MAX))

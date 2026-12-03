@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::logs::Logs;
 use crate::paths::Binaries;
@@ -122,7 +122,7 @@ impl Postgres {
                 .fetch_one(&mut conn)
                 .await?;
         if !exists {
-            sqlx::query(&format!("CREATE DATABASE {DATABASE}"))
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
                 .execute(&mut conn)
                 .await?;
         }
@@ -155,10 +155,12 @@ impl Postgres {
     pub async fn restore(&self, file: &Path, logs: &Logs) -> Result<()> {
         {
             let mut conn = PgConnection::connect(&self.url("postgres")).await?;
-            sqlx::query(&format!("DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)"))
-                .execute(&mut conn)
-                .await?;
-            sqlx::query(&format!("CREATE DATABASE {DATABASE}"))
+            sqlx::query(AssertSqlSafe(format!(
+                "DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)"
+            )))
+            .execute(&mut conn)
+            .await?;
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
                 .execute(&mut conn)
                 .await?;
         }

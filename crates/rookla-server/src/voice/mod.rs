@@ -38,6 +38,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::events::{Envelope, Topic};
 use crate::state::{db_id, sf, AppState, UserRow};
+use sqlx::AssertSqlSafe;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -136,9 +137,9 @@ pub async fn guild_voice_states(
     guild_id: Snowflake,
     visible: &HashSet<Snowflake>,
 ) -> ApiResult<Vec<VoiceState>> {
-    let rows: Vec<VoiceRow> = sqlx::query_as(&format!(
+    let rows: Vec<VoiceRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{VOICE_SELECT} WHERE v.guild_id = $1 ORDER BY v.joined_at"
-    ))
+    )))
     .bind(db_id(guild_id))
     .fetch_all(&state.db)
     .await?;
@@ -151,11 +152,11 @@ pub async fn guild_voice_states(
 
 /// Users in calls of the user's DMs.
 pub async fn dm_voice_states(state: &AppState, user_id: Snowflake) -> ApiResult<Vec<VoiceState>> {
-    let rows: Vec<VoiceRow> = sqlx::query_as(&format!(
+    let rows: Vec<VoiceRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{VOICE_SELECT} WHERE v.guild_id IS NULL AND v.channel_id IN (
              SELECT channel_id FROM dm_participants WHERE user_id = $1)
          ORDER BY v.joined_at"
-    ))
+    )))
     .bind(db_id(user_id))
     .fetch_all(&state.db)
     .await?;
@@ -194,9 +195,9 @@ async fn load_voice_state(
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Option<VoiceState>> {
-    let row: Option<VoiceRow> = sqlx::query_as(&format!(
+    let row: Option<VoiceRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{VOICE_SELECT} WHERE v.channel_id = $1 AND v.user_id = $2"
-    ))
+    )))
     .bind(db_id(channel_id))
     .bind(db_id(user_id))
     .fetch_optional(&state.db)

@@ -10,6 +10,7 @@ use base64::Engine;
 use rookla_proto::api::{CreateInviteRequest, GuildDetail, Invite};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::{guild_access, load_guild_detail, load_member};
@@ -113,7 +114,7 @@ pub async fn create(
 }
 
 async fn fetch(state: &AppState, code: &str) -> ApiResult<InviteRow> {
-    sqlx::query_as(&format!("{INVITE_SELECT} WHERE i.code = $1"))
+    sqlx::query_as(AssertSqlSafe(format!("{INVITE_SELECT} WHERE i.code = $1")))
         .bind(code)
         .fetch_optional(&state.db)
         .await?

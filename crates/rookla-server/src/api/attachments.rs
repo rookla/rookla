@@ -30,6 +30,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, KIND_DM, KIND_VOICE};
@@ -169,9 +170,9 @@ pub async fn load_for_messages(
     if message_ids.is_empty() {
         return Ok(out);
     }
-    let rows: Vec<AttachmentRow> = sqlx::query_as(&format!(
+    let rows: Vec<AttachmentRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM attachments WHERE message_id = ANY($1) ORDER BY id"
-    ))
+    )))
     .bind(message_ids)
     .fetch_all(&state.db)
     .await?;
@@ -411,11 +412,11 @@ pub async fn upload(
     }
     let dimension = |v: u32| i32::try_from(v).ok();
 
-    let row: AttachmentRow = sqlx::query_as(&format!(
+    let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO attachments (id, channel_id, uploader_id, filename, size, content_type,
                                   encrypted, expires_at, width, height, thumbnail)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(db_id(channel_id))
     .bind(db_id(me))
@@ -457,12 +458,13 @@ fn content_disposition(kind: &str, filename: &str) -> HeaderValue {
 /// An attachment `me` may download: whoever can read its message (or,
 /// before it is sent, its uploader). Expired files are `410 Gone`.
 async fn readable(state: &AppState, me: Snowflake, id: Snowflake) -> ApiResult<AttachmentRow> {
-    let row: AttachmentRow =
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM attachments WHERE id = $1"))
-            .bind(db_id(id))
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| ApiError::not_found("attachment"))?;
+    let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM attachments WHERE id = $1"
+    )))
+    .bind(db_id(id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("attachment"))?;
     match (row.message_id, row.linked) {
         (None, false) if sf(row.uploader_id) == me => {}
         (Some(_), _) => {
@@ -719,12 +721,12 @@ pub async fn own(
         .map(|c| format!("a.{}", c.trim()))
         .collect::<Vec<_>>()
         .join(", ");
-    let rows: Vec<OwnRow> = sqlx::query_as(&format!(
+    let rows: Vec<OwnRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {columns}, c.guild_id, a.created_at
          FROM attachments a LEFT JOIN channels c ON c.id = a.channel_id
          WHERE a.uploader_id = $1 AND NOT a.deleted AND a.id < $2
          ORDER BY a.id DESC LIMIT 50"
-    ))
+    )))
     .bind(db_id(me))
     .bind(query.before.map(db_id).unwrap_or(i64::MAX))
     .fetch_all(&state.db)
@@ -749,9 +751,9 @@ pub async fn delete(
     AuthUser(me): AuthUser,
     Path(id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
-    let row: AttachmentRow = sqlx::query_as(&format!(
+    let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM attachments WHERE id = $1 AND uploader_id = $2 AND NOT deleted"
-    ))
+    )))
     .bind(db_id(id))
     .bind(db_id(me))
     .fetch_optional(&state.db)

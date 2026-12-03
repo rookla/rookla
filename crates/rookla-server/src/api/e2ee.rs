@@ -36,6 +36,7 @@ use rookla_proto::e2ee::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Snowflake, UserId};
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::{channel_access, load_channel, ChannelAccess, ChannelRow, KIND_DM, KIND_TEXT};
@@ -138,9 +139,9 @@ const _: () = assert!(limits::KEY_PACKAGE_MAX_AGE_DAYS == 60, "update FRESH");
 /// until the device replaces them, but are no longer handed out) and old
 /// tombstones, also those of deleted channels.
 pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
-    let packages = sqlx::query(&format!(
+    let packages = sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM key_packages k WHERE NOT k.last_resort AND NOT ({FRESH})"
-    ))
+    )))
     .execute(&state.db)
     .await?;
     let tombstones = sqlx::query(
@@ -269,10 +270,10 @@ fn to_device(row: DeviceRow) -> ApiResult<Device> {
 }
 
 async fn my_device(state: &AppState, me: Snowflake, device_id: Snowflake) -> ApiResult<DeviceRow> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "{} WHERE d.id = $1 AND d.user_id = $2",
         device_select()
-    ))
+    )))
     .bind(db_id(device_id))
     .bind(db_id(me))
     .fetch_optional(&state.db)
@@ -285,10 +286,10 @@ async fn list_devices(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<Vec<Device>>> {
     local_user(&state, me).await?;
-    let rows: Vec<DeviceRow> = sqlx::query_as(&format!(
+    let rows: Vec<DeviceRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{} WHERE d.user_id = $1 ORDER BY d.id",
         device_select()
-    ))
+    )))
     .bind(db_id(me))
     .fetch_all(&state.db)
     .await?;
@@ -442,9 +443,9 @@ async fn upload_key_packages(
     }
 
     let mut tx = state.db.begin().await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM key_packages k WHERE k.device_id = $1 AND NOT k.last_resort AND NOT ({FRESH})"
-    ))
+    )))
     .bind(db_id(device_id))
     .execute(&mut *tx)
     .await?;
@@ -514,23 +515,23 @@ async fn local_claim(
         if exclude.is_some_and(|e| e.user == device.user && e.device_id == device.device_id) {
             continue;
         }
-        let one_time: Option<String> = sqlx::query_scalar(&format!(
+        let one_time: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
             "DELETE FROM key_packages WHERE id = (
                  SELECT k.id FROM key_packages k
                  WHERE k.device_id = $1 AND NOT k.last_resort AND {FRESH}
                  ORDER BY k.id LIMIT 1 FOR UPDATE SKIP LOCKED)
              RETURNING data"
-        ))
+        )))
         .bind(db_id(device.device_id))
         .fetch_optional(&state.db)
         .await?;
         let package = match one_time {
             Some(data) => Some(data),
             None => {
-                sqlx::query_scalar(&format!(
+                sqlx::query_scalar(AssertSqlSafe(format!(
                     "SELECT k.data FROM key_packages k
                      WHERE k.device_id = $1 AND k.last_resort AND {FRESH}"
-                ))
+                )))
                 .bind(db_id(device.device_id))
                 .fetch_optional(&state.db)
                 .await?

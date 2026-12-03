@@ -17,6 +17,7 @@ use axum::Json;
 use rookla_proto::api::{limits, AckRequest, ReadState};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 
 use super::{channel_access, ChannelAccess, KIND_DM};
 use crate::auth::AuthUser;
@@ -347,7 +348,7 @@ pub async fn load_read_states(
     let cap = i64::from(limits::UNREAD_COUNT_MAX);
     // Messages = plaintext or MLS application messages (no commits, no
     // encrypted edits).
-    let rows: Vec<ReadStateRow> = sqlx::query_as(&format!(
+    let rows: Vec<ReadStateRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT c.id AS channel_id, r.last_read_id,
                 (SELECT m.id FROM messages m
                  WHERE m.channel_id = c.id AND (m.mls_kind IS NULL OR (m.mls_kind = $3 AND NOT m.mls_edit))
@@ -366,7 +367,7 @@ pub async fn load_read_states(
          FROM channels c
          LEFT JOIN read_states r ON r.channel_id = c.id AND r.user_id = $1
          WHERE c.id = ANY($2)"
-    ))
+    )))
     .bind(db_id(user))
     .bind(&ids)
     .bind(super::e2ee::MLS_APPLICATION)

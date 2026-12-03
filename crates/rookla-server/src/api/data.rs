@@ -14,6 +14,7 @@ use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::DeleteAccountRequest;
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 
 use super::account::require_local;
 use crate::auth::{password, AuthUser};
@@ -28,9 +29,9 @@ pub const DELETED_NAME: &str = "Deleted user";
 /// array. Ids must be selected as text: JSON numbers lose precision above
 /// 2^53 in JavaScript.
 async fn rows(state: &AppState, user: i64, sql: &str) -> ApiResult<Value> {
-    let text: String = sqlx::query_scalar(&format!(
+    let text: String = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb)::text FROM ({sql}) x"
-    ))
+    )))
     .bind(user)
     .fetch_one(&state.db)
     .await?;
@@ -248,11 +249,11 @@ pub async fn erase(
             .await?;
     // Messages in channels: kept (shown as by a deleted user) unless asked.
     let deleted: Vec<(i64, i64)> = if delete_messages {
-        sqlx::query_as(&format!(
+        sqlx::query_as(AssertSqlSafe(format!(
             "DELETE FROM messages WHERE author_id = $1 AND mls_kind IS DISTINCT FROM {}
              RETURNING id, channel_id",
             super::e2ee::MLS_COMMIT
-        ))
+        )))
         .bind(id)
         .fetch_all(&mut *tx)
         .await?
@@ -277,10 +278,12 @@ pub async fn erase(
         } else {
             "user_id"
         };
-        sqlx::query(&format!("DELETE FROM {table} WHERE {column} = $1"))
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE {column} = $1"
+        )))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
     // Files go away with the account; the cleanup task removes the blobs.
     sqlx::query("UPDATE attachments SET expires_at = now() WHERE uploader_id = $1 AND NOT deleted")

@@ -9,7 +9,7 @@ use rookla_proto::api::{limits, LoginRequest, RefreshRequest, RegisterRequest, T
 use rookla_proto::moderation::{RegistrationInfo, RegistrationMode};
 use rookla_proto::user_id::validate_localpart;
 use rookla_proto::Snowflake;
-use sqlx::{Postgres, Transaction};
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use super::USER_COLUMNS;
@@ -282,10 +282,12 @@ pub(crate) async fn issue_tokens(
     .execute(&mut **tx)
     .await?;
 
-    let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
-        .bind(db_id(user_id))
-        .fetch_one(&mut **tx)
-        .await?;
+    let row: UserRow = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = $1"
+    )))
+    .bind(db_id(user_id))
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(TokenResponse {
         access_token: state.tokens.issue_session_access(user_id, family_id)?,
         refresh_token,

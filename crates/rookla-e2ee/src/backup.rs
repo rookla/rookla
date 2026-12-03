@@ -109,7 +109,7 @@ impl BackupKey {
         let aad = aad.encode();
         let ciphertext = cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad: aad.as_bytes(),
@@ -132,7 +132,7 @@ impl BackupKey {
         let aad = aad.encode();
         cipher
             .decrypt(
-                XNonce::from_slice(nonce),
+                &XNonce::try_from(nonce).map_err(|_| Error::Backup)?,
                 Payload {
                     msg: ciphertext,
                     aad: aad.as_bytes(),

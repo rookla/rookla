@@ -11,6 +11,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 
 use super::perms::{TARGET_MEMBER, TARGET_ROLE};
 use super::{
@@ -84,12 +85,12 @@ pub async fn create(
         None => None,
     };
 
-    let row: ChannelRow = sqlx::query_as(&format!(
+    let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit)
          VALUES ($1, $2, $3, $4, $5,
                  (SELECT COALESCE(max(position) + 1, 0) FROM channels WHERE guild_id = $3), $6)
          RETURNING {CHANNEL_COLUMNS}"
-    ))
+    )))
     .bind(db_id(state.ids.next()))
     .bind(kind)
     .bind(db_id(guild_id))
@@ -143,13 +144,13 @@ pub async fn update(
         None => (false, None),
     };
 
-    let row: ChannelRow = sqlx::query_as(&format!(
+    let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
         "UPDATE channels SET name = COALESCE($2, name),
                              topic = CASE WHEN $3 THEN $4 ELSE topic END,
                              position = COALESCE($5, position),
                              user_limit = CASE WHEN $6 THEN $7 ELSE user_limit END
          WHERE id = $1 RETURNING {CHANNEL_COLUMNS}"
-    ))
+    )))
     .bind(db_id(channel_id))
     .bind(name)
     .bind(set_topic)

@@ -13,7 +13,7 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// Franking keys and tags are 32 bytes (43 base64url characters).
@@ -24,7 +24,8 @@ pub const ENCODED_LEN: usize = 43;
 const CONTEXT: &[u8] = b"rookla-franking-v1\0";
 
 fn mac(key: &[u8; LEN], body: &str) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes any key length");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes any key length");
     mac.update(CONTEXT);
     mac.update(body.as_bytes());
     mac

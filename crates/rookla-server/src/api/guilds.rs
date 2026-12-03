@@ -11,6 +11,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 
 use super::{
     guild_access, load_guild_detail, GuildRow, MemberRow, KIND_TEXT, MEMBER_GROUP, MEMBER_SELECT,
@@ -230,10 +231,10 @@ pub async fn members(
                 format!("at most {} ids", limits::MEMBER_LOOKUP_MAX),
             ));
         }
-        let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+        let rows: Vec<MemberRow> = sqlx::query_as(AssertSqlSafe(format!(
             "{MEMBER_SELECT} WHERE m.guild_id = $1 AND m.user_id = ANY($2)
              {MEMBER_GROUP} ORDER BY m.joined_at, u.id"
-        ))
+        )))
         .bind(db_id(guild_id))
         .bind(&ids)
         .fetch_all(&state.db)
@@ -255,11 +256,11 @@ pub async fn members(
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+        let rows: Vec<MemberRow> = sqlx::query_as(AssertSqlSafe(format!(
             "{MEMBER_SELECT} WHERE m.guild_id = $1
                AND (lower(u.username) LIKE $2 OR lower(u.display_name) LIKE $2)
              {MEMBER_GROUP} ORDER BY lower(u.display_name), u.id LIMIT $3"
-        ))
+        )))
         .bind(db_id(guild_id))
         .bind(&pattern)
         .bind(limits::MEMBER_SEARCH_MAX)
@@ -274,12 +275,12 @@ pub async fn members(
         limit: page.limit,
     };
     // Oldest members first; `after` continues behind that member.
-    let rows: Vec<MemberRow> = sqlx::query_as(&format!(
+    let rows: Vec<MemberRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{MEMBER_SELECT} WHERE m.guild_id = $1
            AND ($2::BIGINT IS NULL OR (m.joined_at, m.user_id) >
                 (SELECT joined_at, user_id FROM members WHERE guild_id = $1 AND user_id = $2))
          {MEMBER_GROUP} ORDER BY m.joined_at, u.id LIMIT $3"
-    ))
+    )))
     .bind(db_id(guild_id))
     .bind(page.after.map(db_id))
     .bind(page.limit())

@@ -29,7 +29,7 @@ use rookla_proto::api::{
     Channel, ChannelKind, Guild, GuildDetail, Member, PermissionOverwrite, Role,
 };
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 
 use self::perms::{channel_overwrites, guild_overwrites, MemberContext, OverwriteRow};
 use crate::error::{ApiError, ApiResult};
@@ -332,9 +332,9 @@ pub async fn channel_access(
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<(ChannelRow, ChannelAccess)> {
-    let channel: ChannelRow = sqlx::query_as(&format!(
+    let channel: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
-    ))
+    )))
     .bind(db_id(channel_id))
     .fetch_optional(&state.db)
     .await?
@@ -375,11 +375,13 @@ pub async fn channel_access(
 pub const USER_COLUMNS: &str = "id, username, home_server, display_name, avatar_hash";
 
 pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla_proto::api::User> {
-    let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
-        .bind(db_id(user_id))
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("user"))?;
+    let row: UserRow = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = $1"
+    )))
+    .bind(db_id(user_id))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("user"))?;
     Ok(state.user_from_row(row))
 }
 
@@ -441,9 +443,9 @@ pub async fn visible_channels(
 ) -> ApiResult<Vec<Channel>> {
     let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
     let mut overwrites = guild_overwrites(&state.db, guild_id).await?;
-    let rows: Vec<ChannelRow> = sqlx::query_as(&format!(
+    let rows: Vec<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels WHERE guild_id = $1 ORDER BY position, id"
-    ))
+    )))
     .bind(db_id(guild_id))
     .fetch_all(&state.db)
     .await?;
@@ -591,9 +593,9 @@ pub async fn load_member(
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Member> {
-    let row: MemberRow = sqlx::query_as(&format!(
+    let row: MemberRow = sqlx::query_as(AssertSqlSafe(format!(
         "{MEMBER_SELECT} WHERE m.guild_id = $1 AND m.user_id = $2 {MEMBER_GROUP}"
-    ))
+    )))
     .bind(db_id(guild_id))
     .bind(db_id(user_id))
     .fetch_optional(&state.db)

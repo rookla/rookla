@@ -17,7 +17,7 @@ use rookla_server::keys::ServerKey;
 use rookla_server::ratelimit::{RateLimits, Rule};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
 pub struct TestServer {
     pub addr: SocketAddr,
@@ -113,11 +113,13 @@ pub async fn second_database(db: &PgPool, suffix: &str) -> PgPool {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut hasher);
     let other = format!("ocfed_{:016x}_{suffix}", hasher.finish());
-    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{other}\" WITH (FORCE)"))
-        .execute(db)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE \"{other}\""))
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{other}\" WITH (FORCE)"
+    )))
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{other}\"")))
         .execute(db)
         .await
         .unwrap();

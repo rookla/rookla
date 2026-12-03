@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{limits, User};
 use rookla_proto::moderation::{Account, ChangePasswordRequest, UpdateMeRequest};
+use sqlx::AssertSqlSafe;
 
 use super::auth::validate_password;
 use super::{load_user, USER_COLUMNS};
@@ -39,11 +40,13 @@ pub async fn account(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<Account>> {
-    let row: UserRow = sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
-        .bind(db_id(me))
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("user"))?;
+    let row: UserRow = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = $1"
+    )))
+    .bind(db_id(me))
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("user"))?;
     let is_admin = state.is_admin_username(&row.username, row.home_server.as_deref());
     Ok(Json(Account {
         user: state.user_from_row(row),

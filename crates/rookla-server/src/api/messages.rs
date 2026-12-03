@@ -10,6 +10,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
+use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, ChannelRow, KIND_VOICE};
@@ -138,9 +139,9 @@ async fn fetch_message(
     channel_id: Snowflake,
     message_id: Snowflake,
 ) -> ApiResult<MessageRow> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "{MESSAGE_SELECT} WHERE m.id = $1 AND m.channel_id = $2"
-    ))
+    )))
     .bind(db_id(message_id))
     .bind(db_id(channel_id))
     .fetch_optional(&state.db)
@@ -175,10 +176,10 @@ pub async fn history(
     let rows: Vec<MessageRow> = match (query.after, query.before) {
         // Catching up: oldest first.
         (Some(after), before) => {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id > $2 AND m.id < $3
                  ORDER BY m.id ASC LIMIT $4"
-            ))
+            )))
             .bind(db_id(channel_id))
             .bind(db_id(after))
             .bind(before.map(db_id).unwrap_or(i64::MAX))
@@ -187,9 +188,9 @@ pub async fn history(
             .await?
         }
         (None, before) => {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id < $2 ORDER BY m.id DESC LIMIT $3"
-            ))
+            )))
             .bind(db_id(channel_id))
             .bind(before.map(db_id).unwrap_or(i64::MAX))
             .bind(i64::from(limit))
@@ -308,7 +309,7 @@ pub async fn search(
         ));
     }
     sql.push_str(" ORDER BY m.id DESC LIMIT $4");
-    let mut q = sqlx::query_as::<_, MessageRow>(&sql)
+    let mut q = sqlx::query_as::<_, MessageRow>(AssertSqlSafe(sql))
         .bind(&channels)
         .bind(query.before.map(db_id).unwrap_or(i64::MAX))
         .bind(query.author_id.map(db_id))

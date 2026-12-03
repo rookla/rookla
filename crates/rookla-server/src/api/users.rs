@@ -7,6 +7,7 @@ use axum::Json;
 use rookla_proto::api::{Channel, CreateDmRequest, Guild, User};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::Snowflake;
+use sqlx::AssertSqlSafe;
 
 use super::{load_channel, load_user, ChannelRow, GuildRow, CHANNEL_COLUMNS, KIND_DM};
 use crate::auth::AuthUser;
@@ -37,11 +38,11 @@ pub async fn my_guilds(
 
 /// Lists the DM channels of a user.
 pub async fn list_dms(state: &AppState, user: rookla_proto::Snowflake) -> ApiResult<Vec<Channel>> {
-    let rows: Vec<ChannelRow> = sqlx::query_as(&format!(
+    let rows: Vec<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels
          WHERE kind = {KIND_DM} AND id IN (SELECT channel_id FROM dm_participants WHERE user_id = $1)
          ORDER BY id DESC"
-    ))
+    )))
     .bind(db_id(user))
     .fetch_all(&state.db)
     .await?;
@@ -267,9 +268,9 @@ pub async fn profile_changed(state: &Arc<AppState>, user_id: Snowflake) -> ApiRe
 }
 
 pub(crate) async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_one(&state.db)
     .await?)
