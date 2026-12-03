@@ -7,16 +7,16 @@ import { NotificationSettingsModal } from "./NotificationSettings";
 import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
-import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CreateChannelModal, InviteModal, NewDmModal } from "./modals/GuildModals";
 import { ChannelSettings } from "./settings/ChannelSettings";
 import { GuildSettings } from "./settings/GuildSettings";
-import { AccountModal } from "./account/AccountModal";
+import { AccountModal, type AccountTab } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
 import { VoiceChannelList, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
-import { MyAvatar, PresenceAvatar, StatusPicker } from "./Presence";
+import { MyAvatar, PresenceAvatar, StatusDot } from "./Presence";
+import { effectiveStatus, MY_STATUSES, usePresence } from "../store/presence";
 import { useMenu } from "./Menu";
 
 /** Unread flag and mention count of one channel. */
@@ -352,54 +352,120 @@ function RemoteFailures() {
   );
 }
 
-export function Sidebar() {
+/** Avatar, name and address; opens status, profile and account actions. */
+function UserPanel() {
   const { t } = useTranslation();
-  const guildId = useChat((s) => s.selection.guildId);
-  const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
   const me = useChat((s) => s.me);
   const status = useSession((s) => s.status);
   const signOut = useSession((s) => s.signOut);
   const account = useAccount();
-  const [panel, setPanel] = useState<"account" | "admin" | null>(null);
+  const pref = usePresence((s) => s.pref);
+  const away = usePresence((s) => s.away);
+  const setPref = usePresence((s) => s.setPref);
+  const [panel, setPanel] = useState<{ kind: "account"; tab: AccountTab } | { kind: "admin" } | null>(null);
+  const menu = useMenu();
+  const shown = effectiveStatus(pref, away);
+
+  const open = (next: NonNullable<typeof panel>) => {
+    menu.close(false);
+    setPanel(next);
+  };
+
+  return (
+    <footer className="user-panel">
+      <RemoteFailures />
+      {status !== "connected" && <div className={`connection status-${status}`}>{t(`status.${status}`)}</div>}
+      {me && (
+        <div className="user-bar">
+          <button
+            type="button"
+            className="user-info"
+            {...menu.triggerProps}
+            aria-label={t("userMenu.open", { name: me.display_name, status: t(`presence.${shown === "invisible" ? "offline" : shown}`) })}
+          >
+            <MyAvatar user={me} size={32} />
+            <span className="user-text">
+              <span className="user-name">{me.display_name}</span>
+              <span className="user-handle" title={me.handle}>
+                {me.handle}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => open({ kind: "account", tab: "profile" })}
+            aria-label={t("userMenu.settings")}
+            title={t("userMenu.settings")}
+          >
+            ⚙
+          </button>
+        </div>
+      )}
+      {menu.open && (
+        <div className="menu user-menu" {...menu.menuProps}>
+          <div className="menu-heading muted small">{t("presence.label")}</div>
+          {MY_STATUSES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="menuitemradio"
+              data-menu-item
+              aria-checked={pref === s}
+              className={pref === s ? "status-choice selected" : "status-choice"}
+              onClick={() => {
+                setPref(s);
+                menu.close();
+              }}
+            >
+              <StatusDot status={s === "invisible" ? "offline" : s} />
+              <span>{t(`presence.choice.${s}`)}</span>
+            </button>
+          ))}
+          <div className="menu-separator" role="separator" />
+          <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "profile" })}>
+            {t("userMenu.profile")}
+          </button>
+          <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "appearance" })}>
+            {t("userMenu.appearance")}
+          </button>
+          <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "privacy" })}>
+            {t("userMenu.settings")}
+          </button>
+          {account?.is_admin && (
+            <button type="button" role="menuitem" onClick={() => open({ kind: "admin" })}>
+              {t("admin.open")}
+            </button>
+          )}
+          <div className="menu-separator" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            onClick={() => {
+              menu.close(false);
+              void signOut();
+            }}
+          >
+            {t("sidebar.logout")}
+          </button>
+        </div>
+      )}
+      {panel?.kind === "account" && <AccountModal initialTab={panel.tab} onClose={() => setPanel(null)} />}
+      {panel?.kind === "admin" && <AdminModal onClose={() => setPanel(null)} />}
+    </footer>
+  );
+}
+
+export function Sidebar() {
+  const guildId = useChat((s) => s.selection.guildId);
+  const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
 
   return (
     <aside className="sidebar">
       {guild ? <GuildChannels guild={guild} /> : <DirectMessages />}
       <VoicePanel />
-      <footer className="user-panel">
-        {me && (
-          <div className="user-info">
-            <MyAvatar user={me} size={32} />
-            <div>
-              <div className="user-name">{me.display_name}</div>
-              <div className="user-handle" title={me.handle}>
-                {me.handle}
-              </div>
-            </div>
-          </div>
-        )}
-        <div className={`connection status-${status}`}>{t(`status.${status}`)}</div>
-        <StatusPicker />
-        <RemoteFailures />
-        <div className="user-actions">
-          <LanguageSwitcher />
-          <button type="button" className="secondary" onClick={() => void signOut()}>
-            {t("sidebar.logout")}
-          </button>
-        </div>
-        <div className="user-actions">
-          <button type="button" className="secondary" onClick={() => setPanel("account")}>
-            {t("account.open")}
-          </button>
-          {account?.is_admin && (
-            <button type="button" className="secondary" onClick={() => setPanel("admin")}>
-              {t("admin.open")}
-            </button>
-          )}
-        </div>
-        {panel === "account" && <AccountModal onClose={() => setPanel(null)} />}
-        {panel === "admin" && <AdminModal onClose={() => setPanel(null)} />}
-      </footer>
+      <UserPanel />
     </aside>
   );
 }

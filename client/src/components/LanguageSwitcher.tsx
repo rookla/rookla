@@ -2,12 +2,13 @@ import { useTranslation } from "react-i18next";
 
 import { SUPPORTED_LANGUAGES } from "../i18n";
 
-export function LanguageSwitcher() {
+/** `hideLabel`: the label is only for screen readers (a heading is nearby). */
+export function LanguageSwitcher({ hideLabel }: { hideLabel?: boolean }) {
   const { t, i18n } = useTranslation();
 
   return (
-    <label className="language-switcher">
-      <span>{t("language.label")}</span>
+    <label className={hideLabel ? "language-switcher inline" : "language-switcher"}>
+      <span className={hideLabel ? "visually-hidden" : undefined}>{t("language.label")}</span>
       <select
         value={i18n.resolvedLanguage}
         onChange={(e) => void i18n.changeLanguage(e.target.value)}

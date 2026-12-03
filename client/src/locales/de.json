@@ -423,6 +423,7 @@
     "title": "Konto",
     "tabs": {
       "profile": "Profil",
+      "appearance": "Darstellung",
       "password": "Passwort",
       "privacy": "Privatsphäre",
       "encryption": "Verschlüsselung",
@@ -906,5 +907,67 @@
     "deleteButton": "Mein Konto löschen",
     "deleteConfirm": "Dein Konto endgültig löschen? Deine Nachrichten bleiben, angezeigt als von einem gelöschten Konto.",
     "deleteConfirmMessages": "Dein Konto und alle deine Nachrichten endgültig löschen?"
+  },
+  "userMenu": {
+    "open": "{{name}}, {{status}}: Status- und Kontomenü",
+    "settings": "Kontoeinstellungen",
+    "profile": "Profil bearbeiten",
+    "appearance": "Darstellung & Sprache"
+  },
+  "appearance": {
+    "theme": "Design",
+    "system": "System (hell/dunkel)",
+    "themes": {
+      "light": "Hell",
+      "dark": "Dunkel",
+      "midnight": "Mitternacht",
+      "forest": "Wald",
+      "paper": "Papier",
+      "rose": "Rosé",
+      "contrast": "Hoher Kontrast"
+    },
+    "create": "Design erstellen",
+    "import": "Design importieren…",
+    "export": "Design exportieren",
+    "edit": "Design bearbeiten",
+    "delete": "Design löschen",
+    "deleteTitle": "Design löschen",
+    "deleteConfirm": "Das Design „{{name}}“ von diesem Gerät löschen?",
+    "hint": "Designs werden auf diesem Gerät gespeichert. „Design erstellen“ startet mit dem gewählten; mit „Exportieren“ und „Importieren“ kannst du Designs als Datei teilen.",
+    "invalidFile": "Diese Datei ist kein Rookla-Design.",
+    "tooMany": "Du hast zu viele Designs. Lösche zuerst eines.",
+    "editorTitle": "Design-Editor",
+    "name": "Name",
+    "base": "Basiert auf",
+    "copyName": "{{name}} (eigenes)",
+    "editorHint": "Änderungen werden sofort angezeigt. Farben als #rgb, #rrggbb oder #rrggbbaa.",
+    "vars": {
+      "bg": "Hintergrund",
+      "surface": "Seitenleiste",
+      "surface-2": "Flächen & Felder",
+      "rail": "Community-Leiste",
+      "text": "Text",
+      "muted": "Nebentext",
+      "accent": "Akzent",
+      "accent-text": "Text auf Akzent",
+      "border": "Rahmen",
+      "ok": "Erfolg",
+      "warn": "Warnung",
+      "error": "Fehler"
+    }
+  },
+  "profile": {
+    "about": "Über mich",
+    "pronouns": "Pronomen",
+    "pronounsPlaceholder": "z. B. sie/ihr",
+    "bioPlaceholder": "Erzähl anderen etwas über dich. Formatierung wie **fett** und Links funktionieren.",
+    "bioHint_one": "Noch {{count}} Zeichen",
+    "bioHint_other": "Noch {{count}} Zeichen",
+    "bannerColor": "Bannerfarbe",
+    "accentColor": "Akzentfarbe",
+    "resetColor": "Zurücksetzen",
+    "defaultColor": "Standard",
+    "preview": "Vorschau",
+    "visibility": "Dein Profil sehen alle, die dich sehen können, auch auf anderen Servern."
   }
 }

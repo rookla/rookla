@@ -200,6 +200,17 @@ const ITEMS = [
   { area: "Client features", status: "open", priority: "low", title: "Accessibility follow-ups",
     note: "Test with real screen readers (NVDA, VoiceOver), audit colour contrast in both themes, honour prefers-reduced-motion, keyboard access to message actions (edit/delete/report appear on hover only, though they are focusable)." },
 
+  { area: "Client features", status: "done", priority: "normal", title: "Themes: light, dark, presets and own themes",
+    note: "Done: theme choice in Account → Appearance (per device): System (follows the OS), Light, Dark and presets Midnight, Forest, Paper, Rose, High contrast. Own themes are created in an editor with live preview (based on the selected theme), exported and imported as .rookla-theme.json files. Themes only carry hex colours for a fixed set of CSS variables (no CSS), checked on import." },
+  { area: "Client features", status: "open", priority: "low", title: "Theme follow-ups",
+    note: "Ideas: sync the theme choice across devices via the home server; font size / compact mode; a theme gallery; custom CSS only if it can be sandboxed (no url(), no layout tricks)." },
+  { area: "Client features", status: "done", priority: "normal", title: "Self-written user profiles",
+    note: "Done: bio (Markdown, 500 chars), pronouns, banner and accent colour, edited with live preview in Account → Profile and shown on user cards. Stored at the home server only; other servers' profiles are fetched on demand via the viewer's home server (signed /s2s/profile/query). Cleared on account deletion, included in the data export." },
+  { area: "Client features", status: "open", priority: "low", title: "Profile follow-ups",
+    note: "Ideas: banner image upload, profile popout on click in the chat instead of a modal, profile visibility setting, short cache on the home server for remote profiles." },
+  { area: "Client features", status: "done", priority: "normal", title: "User panel menu",
+    note: "Done: the panel at the bottom left is one button (avatar, name, address) that opens a menu with the status choice, profile, appearance & language, settings, server admin and log out; the gear opens the account settings. The language moved to Account → Appearance; the connection line only shows while not connected." },
+
   // ---------------------------------------------------------------- Desktop & distribution
   { area: "Desktop & distribution", status: "done", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",
     note: "Done: the release workflow builds NSIS and MSI (Windows), a universal DMG (macOS) and deb/rpm/AppImage (Linux). Unsigned; code signing is its own point." },

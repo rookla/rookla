@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { PresenceStatus, User } from "../api/types";
-import { effectiveStatus, MY_STATUSES, usePresence, usePresenceOf, type MyStatus } from "../store/presence";
+import { effectiveStatus, usePresence, usePresenceOf } from "../store/presence";
 import { Avatar } from "./common";
 
 /** A small coloured dot; the label is for screen readers. */
@@ -40,23 +40,5 @@ export function MyAvatar({ user, size = 32 }: { user: Pick<User, "handle" | "ava
       <Avatar name={user.display_name} user={user} size={size} />
       <StatusDot status={status === "invisible" ? "offline" : status} />
     </span>
-  );
-}
-
-export function StatusPicker() {
-  const { t } = useTranslation();
-  const pref = usePresence((s) => s.pref);
-  const setPref = usePresence((s) => s.setPref);
-  return (
-    <label className="status-picker">
-      <span className="muted small">{t("presence.label")}</span>
-      <select value={pref} onChange={(e) => setPref(e.target.value as MyStatus)}>
-        {MY_STATUSES.map((s) => (
-          <option key={s} value={s}>
-            {t(`presence.choice.${s}`)}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }

@@ -423,6 +423,7 @@
     "title": "Account",
     "tabs": {
       "profile": "Profile",
+      "appearance": "Appearance",
       "password": "Password",
       "privacy": "Privacy",
       "encryption": "Encryption",
@@ -906,5 +907,67 @@
     "deleteButton": "Delete my account",
     "deleteConfirm": "Delete your account for good? Your messages stay, shown as written by a deleted user.",
     "deleteConfirmMessages": "Delete your account and all your messages for good?"
+  },
+  "userMenu": {
+    "open": "{{name}}, {{status}}: status and account menu",
+    "settings": "Account settings",
+    "profile": "Edit profile",
+    "appearance": "Appearance & language"
+  },
+  "appearance": {
+    "theme": "Theme",
+    "system": "System (light/dark)",
+    "themes": {
+      "light": "Light",
+      "dark": "Dark",
+      "midnight": "Midnight",
+      "forest": "Forest",
+      "paper": "Paper",
+      "rose": "Rose",
+      "contrast": "High contrast"
+    },
+    "create": "Create theme",
+    "import": "Import theme…",
+    "export": "Export theme",
+    "edit": "Edit theme",
+    "delete": "Delete theme",
+    "deleteTitle": "Delete theme",
+    "deleteConfirm": "Delete the theme \"{{name}}\" from this device?",
+    "hint": "Themes are stored on this device. \"Create theme\" starts from the selected one; share themes as files with \"Export\" and \"Import\".",
+    "invalidFile": "This file is not a Rookla theme.",
+    "tooMany": "You have too many themes. Delete one first.",
+    "editorTitle": "Theme editor",
+    "name": "Name",
+    "base": "Based on",
+    "copyName": "{{name}} (custom)",
+    "editorHint": "Changes are shown right away. Colours as #rgb, #rrggbb or #rrggbbaa.",
+    "vars": {
+      "bg": "Background",
+      "surface": "Sidebar",
+      "surface-2": "Panels & fields",
+      "rail": "Community bar",
+      "text": "Text",
+      "muted": "Secondary text",
+      "accent": "Accent",
+      "accent-text": "Text on accent",
+      "border": "Borders",
+      "ok": "Success",
+      "warn": "Warning",
+      "error": "Error"
+    }
+  },
+  "profile": {
+    "about": "About me",
+    "pronouns": "Pronouns",
+    "pronounsPlaceholder": "e.g. she/her",
+    "bioPlaceholder": "Tell others about yourself. Formatting like **bold** and links work.",
+    "bioHint_one": "{{count}} character left",
+    "bioHint_other": "{{count}} characters left",
+    "bannerColor": "Banner colour",
+    "accentColor": "Accent colour",
+    "resetColor": "Reset",
+    "defaultColor": "Default",
+    "preview": "Preview",
+    "visibility": "Your profile is visible to everyone who can see you, also on other servers."
   }
 }

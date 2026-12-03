@@ -6,7 +6,7 @@ import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
 import { removeAvatar, setAvatar } from "../../api/files";
-import type { DmPolicy, User } from "../../api/types";
+import type { DmPolicy, UpdateProfileRequest, User, UserProfile } from "../../api/types";
 import {
   refreshNotificationPermission,
   setNotificationsEnabled,
@@ -14,8 +14,11 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
+import { BIO_MAX, myProfile, PRONOUNS_MAX, updateMyProfile } from "../../store/profiles";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { AvatarCropper } from "./AvatarCropper";
+import { Appearance } from "./Appearance";
+import { ProfileCard } from "../ProfileCard";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyData } from "./MyData";
 import { MyFiles, StorageUsage } from "./MyFiles";
@@ -23,8 +26,9 @@ import { ReportList } from "../moderation/ReportList";
 import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
 
-type Tab =
+export type AccountTab =
   | "profile"
+  | "appearance"
   | "password"
   | "privacy"
   | "notifications"
@@ -248,40 +252,130 @@ function AvatarEditor() {
   );
 }
 
+/** A colour that can be left at the default (empty = default). */
+function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="profile-color">
+      <span>{label}</span>
+      <input type="color" value={value || "#7c86f0"} aria-label={label} onChange={(e) => onChange(e.target.value)} />
+      {value ? (
+        <button type="button" className="link-button small" onClick={() => onChange("")}>
+          {t("profile.resetColor")}
+        </button>
+      ) : (
+        <span className="muted small">{t("profile.defaultColor")}</span>
+      )}
+    </div>
+  );
+}
+
 function Profile() {
   const { t } = useTranslation();
   const api = useHomeApi();
   const me = useChat((s) => s.me);
   const [name, setName] = useState(me?.display_name ?? "");
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<UserProfile | null>(null);
+  const [draft, setDraft] = useState<UserProfile>({ bio: "", pronouns: "" });
+  const [done, setDone] = useState(false);
   const { error, busy, run } = useAction();
+
+  useEffect(() => {
+    void run(async () => {
+      const profile = await myProfile();
+      setSaved(profile);
+      setDraft(profile);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const trimmed = name.trim();
+  const nameChanged = trimmed !== me?.display_name;
+  const patch: UpdateProfileRequest = {};
+  if (saved) {
+    if (draft.bio.trim() !== saved.bio) patch.bio = draft.bio;
+    if (draft.pronouns.trim() !== saved.pronouns) patch.pronouns = draft.pronouns;
+    if ((draft.accent_color ?? "") !== (saved.accent_color ?? "")) patch.accent_color = draft.accent_color ?? "";
+    if ((draft.banner_color ?? "") !== (saved.banner_color ?? "")) patch.banner_color = draft.banner_color ?? "";
+  }
+  const profileChanged = Object.keys(patch).length > 0;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    setSaved(false);
+    setDone(false);
     void run(async () => {
-      const user = await updateMe(api, name.trim());
-      useChat.setState((s) => ({
-        me: user,
-        meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
-      }));
-      setSaved(true);
+      if (nameChanged) {
+        const user = await updateMe(api, trimmed);
+        useChat.setState((s) => ({
+          me: user,
+          meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
+        }));
+      }
+      if (profileChanged && me) {
+        const profile = await updateMyProfile(me.handle, patch);
+        setSaved(profile);
+        setDraft(profile);
+      }
+      setDone(true);
     });
   };
 
+  if (!me) return null;
   return (
     <form className="stack" onSubmit={onSubmit}>
       <AvatarEditor />
       <StorageUsage api={api} />
-      <p className="muted small">{me?.handle}</p>
-      <label>
-        {t("account.displayName")}
-        <input value={name} required maxLength={64} onChange={(e) => setName(e.target.value)} />
-      </label>
+      <div className="profile-editor">
+        <div className="stack">
+          <label>
+            {t("account.displayName")}
+            <input value={name} required maxLength={64} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label>
+            {t("profile.pronouns")}
+            <input
+              value={draft.pronouns}
+              maxLength={PRONOUNS_MAX}
+              placeholder={t("profile.pronounsPlaceholder")}
+              disabled={!saved}
+              onChange={(e) => setDraft({ ...draft, pronouns: e.target.value })}
+            />
+          </label>
+          <label>
+            {t("profile.about")}
+            <textarea
+              rows={5}
+              value={draft.bio}
+              maxLength={BIO_MAX}
+              placeholder={t("profile.bioPlaceholder")}
+              disabled={!saved}
+              onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
+            />
+            <span className="muted small">
+              {t("profile.bioHint", { count: BIO_MAX - [...draft.bio].length })}
+            </span>
+          </label>
+          <ColorField
+            label={t("profile.bannerColor")}
+            value={draft.banner_color ?? ""}
+            onChange={(v) => setDraft({ ...draft, banner_color: v || undefined })}
+          />
+          <ColorField
+            label={t("profile.accentColor")}
+            value={draft.accent_color ?? ""}
+            onChange={(v) => setDraft({ ...draft, accent_color: v || undefined })}
+          />
+        </div>
+        <div className="stack">
+          <span className="muted small">{t("profile.preview")}</span>
+          <ProfileCard user={{ ...me, display_name: trimmed || me.display_name }} profile={saved ? draft : undefined} />
+        </div>
+      </div>
+      <p className="muted small">{t("profile.visibility")}</p>
       {error && <p className="error">{error}</p>}
-      {saved && <p className="ok small">{t("account.saved")}</p>}
+      {done && <p className="ok small">{t("account.saved")}</p>}
       <div className="actions">
-        <button type="submit" disabled={busy || !name.trim() || name.trim() === me?.display_name}>
+        <button type="submit" disabled={busy || !trimmed || (!nameChanged && !profileChanged)}>
           {t("common.save")}
         </button>
       </div>
@@ -356,10 +450,10 @@ function MyReports() {
   return <ReportList reports={reports} />;
 }
 
-export function AccountModal({ onClose }: { onClose: () => void }) {
+export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () => void; initialTab?: AccountTab }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>("profile");
-  const tabs: Tab[] = ["profile", "password", "privacy", "notifications", "voice", "encryption", "files", "reports", "data"];
+  const [tab, setTab] = useState<AccountTab>(initialTab);
+  const tabs: AccountTab[] = ["profile", "appearance", "password", "privacy", "notifications", "voice", "encryption", "files", "reports", "data"];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
@@ -379,6 +473,7 @@ export function AccountModal({ onClose }: { onClose: () => void }) {
       </div>
       <div className="stack">
         {tab === "profile" && <Profile />}
+        {tab === "appearance" && <Appearance />}
         {tab === "password" && <Password />}
         {tab === "privacy" && <Privacy />}
         {tab === "notifications" && <Notifications />}
