@@ -42,7 +42,7 @@ this.
 | Server           | Rust, tokio, axum (REST + WebSocket gateway), sqlx      |
 | Database         | PostgreSQL (bundled with the one-click server app)       |
 | Event bus        | In-process for one node, NATS for clusters              |
-| Client           | TypeScript, React, Vite; Tauri for desktop (planned)    |
+| Client           | TypeScript, React, Vite; Tauri for desktop              |
 | Voice/video      | LiveKit SFU, one per server (or shared, rooms namespaced) |
 | E2E encryption   | MLS, RFC 9420, via OpenMLS (Rust, WebAssembly in the client) |
 
@@ -53,6 +53,24 @@ this.
 - `crates/rookla-server` – the server binary.
 - `crates/rookla-e2ee` – MLS for clients (OpenMLS), built natively for
   tests and as WebAssembly (`npm run wasm`) for the web and desktop app.
+- `crates/rookla-host` – the engine of the server app (M7): supervises a
+  bundled PostgreSQL, `rookla-server` and LiveKit as child processes and
+  serves HTTPS in front of them (Let's Encrypt via TLS-ALPN-01, or a
+  self-signed certificate in LAN mode), forwards router ports with UPnP,
+  runs the reachability self-test and makes one-file backups. The Tauri
+  app in `server-app/` is its UI. See [SERVER_APP.md](SERVER_APP.md).
+
+### Self-hosting on a PC (M7)
+
+The server app keeps one code path: the same `rookla-server` binary and
+PostgreSQL as every other install, only bundled. Reachability is direct
+(UPnP port forwarding, IPv6 pinholes where the router offers them, or
+manual forwarding) or LAN-only; the project runs no relay, tunnel or
+subdomain service. Users bring their own domain or DynDNS name; whether
+the server is reachable is checked without project infrastructure: DNS
+against the router's public address, the forwarding, and Let's Encrypt
+itself, which only issues a certificate after reaching the server on
+port 443.
 
 ## Identity and keys
 

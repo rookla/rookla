@@ -24,9 +24,16 @@ npm run lint && npm run typecheck && npm test && npm run build
 npx vitest run src/store/chat.test.ts        # one client test file
 npm run dev                                  # Vite on 5173 (if taken: npx vite --port 5180 --strictPort)
 npm run tauri dev | npm run tauri build      # desktop app (client/src-tauri, own Cargo project)
+
+cd server-app                                # server app (one-click self-hosting, M7)
+npm run sidecars -- --debug                  # fetch PostgreSQL + LiveKit, build rookla-server + web client into src-tauri/sidecars
+npm run lint && npm run typecheck && npm test
+npm run tauri dev                            # Vite on 5174
+cargo run -p rookla-host -- --data <dir> --bin server-app/src-tauri/sidecars setup lan <ip> --admin admin --https-port 8443
+cargo run -p rookla-host -- --data <dir> --bin server-app/src-tauri/sidecars run --admin-password <pw>   # headless
 ```
 
-The desktop crate is excluded from the root workspace; check it with `cargo fmt --check` / `cargo clippy` inside `client/src-tauri`. CI (`.github/workflows/ci.yml`) runs server (with Postgres service), client, desktop and `cargo-deny` (advisories + license allowlist in `deny.toml`).
+The desktop and server-app crates are excluded from the root workspace; check them with `cargo fmt --check` / `cargo clippy` inside `client/src-tauri` and `server-app/src-tauri`. CI (`.github/workflows/ci.yml`) runs server (with Postgres service), client, desktop and `cargo-deny` (advisories + license allowlist in `deny.toml`).
 
 Server config is env-only (`crates/rookla-server/src/config.rs`; table in README): `ROOKLA_SERVER_NAME`, `ROOKLA_PUBLIC_URL`, `DATABASE_URL`, `ROOKLA_REGISTRATION`, `ROOKLA_FEDERATION*`, `ROOKLA_ADMINS`, `ROOKLA_RATE_LIMIT_*`, `ROOKLA_TRUSTED_PROXY`, …
 
@@ -47,6 +54,8 @@ Server config is env-only (`crates/rookla-server/src/config.rs`; table in README
 **E2EE (M5).** DMs are MLS-encrypted. `rookla-e2ee` wraps OpenMLS (device state, certificates, membership validation, backup sealing) and compiles to WASM into `client/src/e2ee/pkg` (gitignored). Server side is `api/e2ee.rs`: home server certifies devices and stores key packages, hosting server orders commits by epoch (409 `stale_epoch`), stores ciphertext as `messages.mls_*`, delivers welcomes, fetches remote keys via `/s2s/keys/*`. Client side is `store/e2ee.ts`: one device per browser profile; the tab holding the Web Lock runs it and other tabs follow over a BroadcastChannel (`store/e2eeTabs.ts`: mirrored state, calls forwarded to the leader, a follower takes over when it closes), per-channel queue, state persisted to encrypted IndexedDB *before* ciphertext leaves.
 
 **Client.** `store/session.ts` manages one `ApiClient` + `Gateway` per server (home + federated sessions; refresh tokens in localStorage with a cross-tab Web Lock because they're single-use). `store/chat.ts` (zustand) keys everything as `server|id` (`keyOf`/`serverOf`); API calls use the raw `.id`, store lookups the `.key`. `useApi()` returns the client for the selected guild/DM's server; "is this me" must use `useMyIdAt(key)` because user ids differ per server. All UI text goes through i18next with `en.json` and `de.json` (a test enforces identical keys); the German UI calls guilds "Community". Modals use `components/common.tsx` `Modal`; confirmations use `components/dialogs.tsx` (never `window.confirm/alert`). Icons go through `components/icons.tsx` (`<Icon name=…>`, Lucide), never emoji or Unicode symbols; the UI font is the bundled Atkinson Hyperlegible Next.
+
+**Server app (M7).** `crates/rookla-host` runs a whole instance on one PC: bundled PostgreSQL (`initdb`/`pg_ctl`, loopback, generated password), `rookla-server` and LiveKit as child processes (Windows job object kills them with the host; pid files clean up leftovers), and an HTTPS edge (`edge.rs`: rustls-acme TLS-ALPN-01 or self-signed, serves `web/`, proxies `/api`, `/.well-known/rookla`, `/health` to the server and `/rtc`, `/twirp` to LiveKit, like install.sh's Caddyfile). Also UPnP (`upnp.rs`), the self-test (`selftest.rs`, codes translated by the app as `selftest.<code>`), one-file tar backups (`backup.rs`) and `settings.json` with generated secrets. `server-app/` is the Tauri UI (wizard, dashboard, tray, autostart, updater); the web view only calls the app's own commands. Registration there defaults to `ROOKLA_REGISTRATION=invite`; invites are rows in `registration_invites`.
 
 **Tests.** Server integration tests use `#[sqlx::test(migrator = "rookla_server::MIGRATOR")]` (fresh DB per test) and `tests/common/mod.rs`, which spawns real servers on random ports (`127.0.0.1:<port>` server names; federation tests spawn two). Gateway tests drive real WebSockets via tokio-tungstenite.
 

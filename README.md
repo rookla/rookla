@@ -27,6 +27,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 | `crates/rookla-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
 | `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
+| `crates/rookla-host`    | Runs a whole instance on one PC (bundled PostgreSQL, LiveKit, HTTPS with Let's Encrypt, UPnP, backups) |
+| `server-app/`           | Server app (Tauri): one-click self-hosting, see [docs/SERVER_APP.md](docs/SERVER_APP.md) |
 | `website/`              | Project website (static, English + German) |
 | `docs/`                 | Architecture and protocol specification    |
 
@@ -176,7 +178,7 @@ cd client && npm run lint && npm run typecheck && npm test && npm run build
 
 | Part | License |
 |------|---------|
-| Server (`crates/rookla-server`, `migrations`, `deploy`, `docker`) and everything not listed below | [AGPL-3.0-or-later](LICENSE) |
+| Server (`crates/rookla-server`, `crates/rookla-host`, `server-app`, `migrations`, `deploy`, `docker`) and everything not listed below | [AGPL-3.0-or-later](LICENSE) |
 | Protocol types (`crates/rookla-proto`) | [MIT](crates/rookla-proto/LICENSE-MIT) or [Apache-2.0](crates/rookla-proto/LICENSE-APACHE), at your option |
 | E2EE library (`crates/rookla-e2ee`) | [MIT](crates/rookla-e2ee/LICENSE-MIT) or [Apache-2.0](crates/rookla-e2ee/LICENSE-APACHE), at your option |
 | Web client and desktop app (`client`) | [MIT](client/LICENSE-MIT) or [Apache-2.0](client/LICENSE-APACHE), at your option |

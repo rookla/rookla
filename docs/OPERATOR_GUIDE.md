@@ -1,7 +1,9 @@
 # Operator guide
 
 How to run a Rookla server for other people. For development setups see
-the README; all configuration variables are listed there.
+the README; all configuration variables are listed there. To run a server
+on a Windows PC without any command line, use the server app instead:
+[SERVER_APP.md](SERVER_APP.md).
 
 ## Quick install (Docker Compose)
 

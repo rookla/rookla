@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One version for everything that ships: the Rust workspace (server,
-// protocol, E2EE), the web client and the desktop app (tauri.conf.json
-// reads it from client/package.json).
+// protocol, E2EE, host), the web client, the desktop app and the server
+// app (their tauri.conf.json read it from package.json).
 //
 //   node scripts/version.mjs            prints the version
 //   node scripts/version.mjs 0.2.0      sets it everywhere (and the lockfiles)
@@ -22,6 +22,9 @@ const files = {
   desktop: join(root, "client/src-tauri/Cargo.toml"),
   pkg: join(root, "client/package.json"),
   lock: join(root, "client/package-lock.json"),
+  serverApp: join(root, "server-app/src-tauri/Cargo.toml"),
+  serverAppPkg: join(root, "server-app/package.json"),
+  serverAppLock: join(root, "server-app/package-lock.json"),
 };
 
 const read = (path) => readFileSync(path, "utf8");
@@ -59,6 +62,9 @@ function versions() {
     "client/package.json": JSON.parse(read(files.pkg)).version,
     "client/package-lock.json": lock.version,
     'client/package-lock.json packages[""]': lock.packages?.[""]?.version,
+    "server-app/src-tauri/Cargo.toml": cargoVersion(read(files.serverApp), "package"),
+    "server-app/package.json": JSON.parse(read(files.serverAppPkg)).version,
+    "server-app/package-lock.json": JSON.parse(read(files.serverAppLock)).version,
   };
 }
 
@@ -99,11 +105,13 @@ if (!arg) {
   write(files.desktop, setCargoVersion(read(files.desktop), "package", version));
   setJsonVersion(files.pkg, version);
   setJsonVersion(files.lock, version, true);
-  // Update the workspace crates' entries in both Cargo.lock files.
+  write(files.serverApp, setCargoVersion(read(files.serverApp), "package", version));
+  setJsonVersion(files.serverAppPkg, version);
+  setJsonVersion(files.serverAppLock, version, true);
+  // Update the workspace crates' entries in the Cargo.lock files.
   execFileSync("cargo", ["update", "--workspace", "--offline"], { cwd: root, stdio: "inherit" });
-  execFileSync("cargo", ["update", "--workspace", "--offline"], {
-    cwd: join(root, "client/src-tauri"),
-    stdio: "inherit",
-  });
+  for (const dir of ["client/src-tauri", "server-app/src-tauri"]) {
+    execFileSync("cargo", ["update", "--workspace", "--offline"], { cwd: join(root, dir), stdio: "inherit" });
+  }
   console.log(`Version set to ${version}. Commit, then tag: git tag v${version} && git push --tags`);
 }

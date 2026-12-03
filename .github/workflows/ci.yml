@@ -91,3 +91,29 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings
 
+  server-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server-app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server-app/src-tauri
+      - run: npm ci
+        working-directory: server-app
+      - run: npm run lint && npm run typecheck && npm test && npm run build
+        working-directory: server-app
+      - run: cargo fmt --check
+        working-directory: server-app/src-tauri
+      - run: cargo clippy --locked -- -D warnings
+        working-directory: server-app/src-tauri

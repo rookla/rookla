@@ -1,0 +1,138 @@
+# Rookla Server app
+
+The server app runs a complete Rookla server on an ordinary computer: a
+small group installs it on one PC, clicks through a short wizard and has
+its own server. It bundles everything: PostgreSQL, the Rookla server,
+LiveKit for voice and video, and the web app. No Docker, no command line.
+
+It is meant for Windows (an installer for Linux exists too). For a server
+that is always on, a small rented server or a Raspberry Pi with the
+one-command installer is the better choice: see the
+[operator guide](OPERATOR_GUIDE.md).
+
+## Before you start
+
+- **The server is only online while the PC runs.** The app starts with
+  Windows and keeps running in the tray when its window is closed. If the
+  PC sleeps or is switched off, nobody can chat.
+- **Reachable from the internet** needs:
+  - a domain or a free DynDNS name that points at your internet
+    connection (for example from your router's DynDNS feature or a DynDNS
+    provider). User names look like `@alice:chat.example.org`; the domain
+    can't be changed later without losing the accounts.
+  - a router that forwards ports to this PC. The app does it with UPnP if
+    the router allows it (FRITZ!Box: "Permit independent port sharing"
+    for this device). Otherwise forward them by hand:
+
+    | Port | Protocol | For |
+    |------|----------|-----|
+    | 443  | TCP      | the web app, the API and voice signalling (HTTPS) |
+    | 7881 | TCP      | voice and video (fallback) |
+    | 7882 | UDP      | voice and video |
+
+  - a public IPv4 address or IPv6. Some connections (often cable or mobile
+    internet, "DS-Lite" or "CGNAT") can't be reached from outside over
+    IPv4 at all; the app's self-test detects that. Then ask your provider
+    for a public IPv4 address, or use a rented server instead. The project
+    deliberately runs no relay service.
+- **Only in the local network** needs nothing of that: others in the same
+  network open `https://<this PC's address>` and accept a certificate
+  warning once (the app shows the certificate's fingerprint to compare).
+  This mode has no federation, and the desktop app can't connect to a
+  self-signed certificate yet, so use a browser.
+
+## Installing
+
+Download `Rookla Server_<version>_x64-setup.exe` from the releases and run
+it. The installer is not code-signed yet, so Windows SmartScreen warns
+("Windows protected your PC"): click **More info → Run anyway**. The
+installer asks for administrator rights because it adds two Windows
+Firewall rules (for the app and for LiveKit); uninstalling removes them.
+
+## Setting up
+
+1. **Who should be able to connect?** Anyone on the internet (enter your
+   domain and optionally an e-mail address for Let's Encrypt) or only
+   devices in the local network (pick this PC's address; give the PC a
+   fixed address in the router).
+2. **Your operator account.** Username and password of the account you
+   manage the server with in the Rookla app (reports, invites,
+   statistics).
+3. **Options.** Who may create accounts (recommended: only people with an
+   invite link) and whether voice and video channels are on.
+
+The first start takes a minute. Then the dashboard shows the address and
+the reachability self-test:
+
+- the domain points at this connection (compared with the public address
+  the router reports),
+- the router forwards the ports (UPnP),
+- Let's Encrypt issued a certificate, which proves that the server was
+  reachable from the internet on port 443,
+- the address answers from this PC (many routers can't reach their own
+  public address from inside, so a warning here can be harmless: ask
+  someone outside to open the address).
+
+## Inviting people
+
+**Invite people** creates a link (once or several times, valid for a
+number of days). Whoever opens it gets the registration form with the
+code filled in. More invite links and the list of open ones are in the
+Rookla app under *Server admin → Invites*.
+
+## Backups
+
+The app makes a backup every day while it runs and keeps the last seven
+(configurable). **Back up now** makes one by hand. A backup is a single
+`.tar` file with the database, the uploaded files, the server's signing
+keys and the settings; copy it to another device from time to time
+(**Open backup folder**).
+
+To move the server to another PC, or after a disk failure: install the
+app there and choose **Restore from a backup instead** in the wizard, or
+**Backups → Restore a backup…** in the dashboard. Restoring replaces
+everything on that server with the backup.
+
+## Updates
+
+Release builds check for a new version on start and ask before
+installing it. The server stops cleanly first; database changes are
+applied automatically when it starts again.
+
+## Where things are
+
+| What | Where |
+|------|-------|
+| Data (database, files, keys, settings, backups, logs) | `%LOCALAPPDATA%\org.rookla.server` |
+| Program and bundled tools | the installation folder (`sidecars\`) |
+
+`logs\host.log` has the log of all parts; the dashboard shows it live
+(**Logs**).
+
+## For developers
+
+The app is `server-app/` (React + Tauri). The engine is the
+`rookla-host` crate: it supervises PostgreSQL (`initdb`/`pg_ctl`, loopback
+only, generated password), `rookla-server` and LiveKit as child processes
+and serves HTTPS itself (Let's Encrypt via TLS-ALPN-01 with `rustls-acme`,
+or a self-signed certificate) in front of them, like Caddy does in the
+Docker setup.
+
+```sh
+cd server-app
+npm ci
+npm run sidecars -- --debug   # downloads PostgreSQL + LiveKit, builds rookla-server and the web client
+npm run tauri dev             # the app (Vite on port 5174)
+npx tauri build               # the installer
+```
+
+`rookla-host` also has a command-line front end for headless use and
+testing:
+
+```sh
+cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
+  setup lan 192.168.1.20 --admin admin --https-port 8443
+cargo run -p rookla-host -- --data /tmp/rh --bin server-app/src-tauri/sidecars \
+  run --admin-password '…'
+# also: backup, restore <file>, upnp-probe (read-only)
+```
