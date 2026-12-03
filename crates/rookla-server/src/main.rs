@@ -42,7 +42,9 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "usage: rookla-server [keys list | keys rotate [--revoke] | keys revoke <key_id>      | invite [--uses <n>] [--days <n>]]";
+const USAGE: &str =
+    "usage: rookla-server [keys list | keys rotate [--revoke] | keys revoke <key_id>
+       | invite [--uses <n>] [--days <n>]]";
 
 /// `invite`: creates a registration invite (for invite-only registration,
 /// e.g. the first operator account) and prints its code.

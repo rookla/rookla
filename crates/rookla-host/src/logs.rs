@@ -1,0 +1,160 @@
+//! Log lines of the host and its child processes, kept in memory for the
+//! app's log view and appended to `logs/host.log`.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+
+/// Lines kept in memory.
+const KEEP: usize = 2000;
+/// The log file is started anew when it is larger than this at startup.
+const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogLine {
+    /// Increasing number, for incremental fetching.
+    pub seq: u64,
+    /// Unix time in milliseconds.
+    pub at_ms: i64,
+    /// `host`, `postgres`, `server` or `livekit`.
+    pub source: &'static str,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Inner {
+    lines: VecDeque<LogLine>,
+    next: u64,
+    file: Option<std::fs::File>,
+}
+
+/// Shared log buffer.
+#[derive(Clone, Default)]
+pub struct Logs {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl Logs {
+    /// A buffer that also appends to `<dir>/host.log`.
+    pub fn with_file(dir: &Path) -> Self {
+        let logs = Self::default();
+        let path: PathBuf = dir.join("host.log");
+        let _ = std::fs::create_dir_all(dir);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+            let _ = std::fs::rename(&path, dir.join("host.old.log"));
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        logs.inner.lock().expect("logs lock").file = file;
+        logs
+    }
+
+    pub fn push(&self, source: &'static str, text: impl Into<String>) {
+        let text = text.into();
+        let text = text.trim_end().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let at_ms = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        let mut inner = self.inner.lock().expect("logs lock");
+        if let Some(file) = inner.file.as_mut() {
+            let stamp = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            let _ = writeln!(file, "{stamp} [{source}] {text}");
+        }
+        let seq = inner.next;
+        inner.next += 1;
+        inner.lines.push_back(LogLine {
+            seq,
+            at_ms,
+            source,
+            text,
+        });
+        while inner.lines.len() > KEEP {
+            inner.lines.pop_front();
+        }
+    }
+
+    /// Lines with `seq >= from`.
+    pub fn since(&self, from: u64) -> Vec<LogLine> {
+        let inner = self.inner.lock().expect("logs lock");
+        inner
+            .lines
+            .iter()
+            .filter(|l| l.seq >= from)
+            .cloned()
+            .collect()
+    }
+
+    /// The last `n` lines of one source (for error messages).
+    pub fn tail(&self, source: &str, n: usize) -> Vec<String> {
+        let inner = self.inner.lock().expect("logs lock");
+        let mut lines: Vec<String> = inner
+            .lines
+            .iter()
+            .rev()
+            .filter(|l| l.source == source)
+            .take(n)
+            .map(|l| l.text.clone())
+            .collect();
+        lines.reverse();
+        lines
+    }
+}
+
+/// Strips ANSI color codes (the server logs with colors when it thinks it
+/// writes to a terminal).
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_and_filters() {
+        let logs = Logs::default();
+        logs.push("host", "one");
+        logs.push("server", "two\n");
+        logs.push("host", "  ");
+        assert_eq!(logs.since(0).len(), 2);
+        assert_eq!(logs.since(1)[0].text, "two");
+        assert_eq!(logs.tail("host", 5), vec!["one".to_owned()]);
+        for i in 0..KEEP + 10 {
+            logs.push("host", format!("{i}"));
+        }
+        assert_eq!(logs.since(0).len(), KEEP);
+    }
+
+    #[test]
+    fn strips_colors() {
+        assert_eq!(
+            strip_ansi("\u{1b}[2mtime\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m x"),
+            "time  INFO x"
+        );
+    }
+}

@@ -1,0 +1,758 @@
+//! Starts, watches and stops the whole instance.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::backup::{self, BackupInfo};
+use crate::edge::{self, Edge, EdgeConfig, TlsSource, TlsStatus};
+use crate::logs::Logs;
+use crate::paths::{Binaries, Layout};
+use crate::postgres::{self, Postgres};
+use crate::process::{self, command, Managed};
+use crate::selftest::{self, Check};
+use crate::settings::{Mode, Settings};
+use crate::upnp::{self, Port, Protocol, UpnpStatus};
+
+/// What the app shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    /// `not_configured`, `stopped`, `starting`, `running`, `stopping` or `error`.
+    pub phase: &'static str,
+    pub error: Option<String>,
+    pub public_url: Option<String>,
+    pub server_name: Option<String>,
+    pub lan: bool,
+    pub voice: bool,
+    pub tls: TlsStatus,
+    pub upnp: UpnpStatus,
+    /// SHA-256 fingerprint of the self-signed certificate (LAN mode).
+    pub fingerprint: Option<String>,
+    /// Unix seconds.
+    pub started_at: Option<i64>,
+    /// Whether LiveKit is bundled.
+    pub voice_available: bool,
+}
+
+struct Running {
+    pg: Postgres,
+    server: Option<Managed>,
+    livekit: Option<Managed>,
+    _edge: Edge,
+    tls: watch::Receiver<TlsStatus>,
+    upnp: Option<(JoinHandle<()>, watch::Receiver<UpnpStatus>, Vec<Port>)>,
+    tasks: Vec<JoinHandle<()>>,
+    started_at: i64,
+}
+
+#[derive(Default)]
+struct Phase {
+    name: &'static str,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Host {
+    layout: Layout,
+    bins: Binaries,
+    logs: Logs,
+    phase: Arc<Mutex<Phase>>,
+    running: Arc<tokio::sync::Mutex<Option<Running>>>,
+    /// Serializes start/stop/restore.
+    ops: Arc<tokio::sync::Mutex<()>>,
+}
+
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl Host {
+    pub fn new(layout: Layout, bins: Binaries) -> Self {
+        process::tie_children_to_this_process();
+        let logs = Logs::with_file(&layout.logs());
+        Self {
+            layout,
+            bins,
+            logs,
+            phase: Arc::new(Mutex::new(Phase {
+                name: "stopped",
+                error: None,
+            })),
+            running: Arc::default(),
+            ops: Arc::default(),
+        }
+    }
+
+    pub fn logs(&self) -> &Logs {
+        &self.logs
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn voice_available(&self) -> bool {
+        self.bins.livekit.is_some()
+    }
+
+    pub fn settings(&self) -> Result<Option<Settings>> {
+        Settings::load(&self.layout.settings())
+    }
+
+    fn set_phase(&self, name: &'static str, error: Option<String>) {
+        let mut p = self.phase.lock().expect("phase lock");
+        p.name = name;
+        p.error = error;
+    }
+
+    /// Saves new settings; a running instance is restarted.
+    pub async fn configure(&self, settings: Settings) -> Result<()> {
+        settings.validate()?;
+        let was_running = self.running.lock().await.is_some();
+        if was_running {
+            self.stop().await;
+        }
+        settings.save(&self.layout.settings())?;
+        self.logs.push("host", "settings saved");
+        if was_running {
+            self.start().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn status(&self) -> Status {
+        let settings = self.settings().ok().flatten();
+        let (phase, error) = {
+            let p = self.phase.lock().expect("phase lock");
+            (p.name, p.error.clone())
+        };
+        let phase = if settings.is_none() && phase == "stopped" {
+            "not_configured"
+        } else {
+            phase
+        };
+        let running = self.running.lock().await;
+        let (tls, upnp, started_at) = match running.as_ref() {
+            Some(r) => (
+                r.tls.borrow().clone(),
+                r.upnp
+                    .as_ref()
+                    .map_or_else(UpnpStatus::off, |(_, rx, _)| rx.borrow().clone()),
+                Some(r.started_at),
+            ),
+            None => (TlsStatus::Pending, UpnpStatus::off(), None),
+        };
+        let lan = settings.as_ref().is_some_and(Settings::is_lan);
+        Status {
+            phase,
+            error,
+            public_url: settings.as_ref().map(Settings::public_url),
+            server_name: settings.as_ref().map(Settings::server_name),
+            lan,
+            voice: settings
+                .as_ref()
+                .is_some_and(|s| s.voice_enabled(self.voice_available())),
+            tls,
+            upnp,
+            fingerprint: if lan {
+                edge::fingerprint(&self.layout.tls_dir())
+            } else {
+                None
+            },
+            started_at,
+            voice_available: self.voice_available(),
+        }
+    }
+
+    fn postgres(&self, settings: &Settings) -> Postgres {
+        Postgres {
+            bins: self.bins.clone(),
+            data: self.layout.pg_data(),
+            log_file: self.layout.logs().join("postgres.log"),
+            port: settings.ports.postgres,
+            password: settings.secrets.db_password.clone(),
+        }
+    }
+
+    /// Starts everything. Errors are also kept in the status.
+    pub async fn start(&self) -> Result<()> {
+        let _op = self.ops.lock().await;
+        if self.running.lock().await.is_some() {
+            return Ok(());
+        }
+        self.set_phase("starting", None);
+        match self.start_inner().await {
+            Ok(running) => {
+                *self.running.lock().await = Some(running);
+                self.set_phase("running", None);
+                self.logs.push("host", "Rookla is running");
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.logs.push("host", format!("start failed: {msg}"));
+                self.set_phase("error", Some(msg));
+                Err(e)
+            }
+        }
+    }
+
+    async fn start_inner(&self) -> Result<Running> {
+        let settings = self.settings()?.context("the server is not set up yet")?;
+        settings.validate()?;
+        self.bins.check()?;
+        let run_dir = self.layout.run_dir();
+        process::kill_stale(&run_dir, "server", "rookla-server", &self.logs).await;
+        process::kill_stale(&run_dir, "livekit", "livekit-server", &self.logs).await;
+
+        let pg = self.postgres(&settings);
+        pg.init_if_needed(&self.logs).await?;
+        pg.start(&self.logs).await?;
+
+        let result = self.start_services(&settings, pg.clone()).await;
+        if result.is_err() {
+            let _ = pg.stop(&self.logs).await;
+        }
+        result
+    }
+
+    async fn start_services(&self, settings: &Settings, pg: Postgres) -> Result<Running> {
+        let voice = settings.voice_enabled(self.voice_available());
+        let livekit = if voice {
+            Some(self.spawn_livekit(settings)?)
+        } else {
+            None
+        };
+        let mut server = match self.spawn_server(settings, &pg) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(lk) = livekit {
+                    lk.stop().await;
+                }
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.wait_for_server(settings, &mut server).await {
+            server.stop().await;
+            if let Some(lk) = livekit {
+                lk.stop().await;
+            }
+            return Err(e);
+        }
+
+        let tls = match &settings.mode {
+            Mode::Internet {
+                domain,
+                acme_email,
+                acme_staging,
+            } => TlsSource::Acme {
+                domain: domain.clone(),
+                email: acme_email.clone().filter(|e| !e.trim().is_empty()),
+                staging: *acme_staging,
+                cache_dir: self.layout.acme_cache(),
+            },
+            Mode::Lan { host } => TlsSource::SelfSigned {
+                host: host.clone(),
+                dir: self.layout.tls_dir(),
+            },
+        };
+        let edge_config = EdgeConfig {
+            https_port: settings.ports.https,
+            server: SocketAddr::from(([127, 0, 0, 1], settings.ports.server)),
+            livekit: voice.then(|| SocketAddr::from(([127, 0, 0, 1], settings.ports.livekit))),
+            web_dir: self.bins.web.clone(),
+            hsts: !settings.is_lan(),
+        };
+        let edge = match edge::start(edge_config, tls, self.logs.clone()).await {
+            Ok(e) => e,
+            Err(e) => {
+                server.stop().await;
+                if let Some(lk) = livekit {
+                    lk.stop().await;
+                }
+                return Err(e);
+            }
+        };
+        self.logs.push(
+            "host",
+            format!(
+                "serving {} on port {}",
+                settings.public_url(),
+                settings.ports.https
+            ),
+        );
+
+        let upnp = if settings.upnp && !settings.is_lan() {
+            let mut ports = vec![Port {
+                protocol: Protocol::Tcp,
+                port: settings.ports.https,
+            }];
+            if voice {
+                ports.push(Port {
+                    protocol: Protocol::Tcp,
+                    port: settings.ports.voice_tcp,
+                });
+                ports.push(Port {
+                    protocol: Protocol::Udp,
+                    port: settings.ports.voice_udp,
+                });
+            }
+            let targets = ipv6_targets(settings.host()).await;
+            let (_tx, rx) = watch::channel(targets);
+            let (task, status) = upnp::spawn(ports.clone(), rx, self.logs.clone());
+            Some((task, status, ports))
+        } else {
+            None
+        };
+
+        let tasks = vec![self.spawn_watchdog(), self.spawn_backups()];
+        Ok(Running {
+            pg,
+            server: Some(server),
+            livekit,
+            tls: edge.tls.clone(),
+            _edge: edge,
+            upnp,
+            tasks,
+            started_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+        })
+    }
+
+    fn spawn_server(&self, settings: &Settings, pg: &Postgres) -> Result<Managed> {
+        let data = self.layout.server_data();
+        std::fs::create_dir_all(&data)?;
+        let mut cmd = command(&self.bins.server);
+        cmd.env_clear();
+        // Keep what Windows needs to run programs at all.
+        for key in ["SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "PATH"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        cmd.env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .env("ROOKLA_SERVER_NAME", settings.server_name())
+            .env("ROOKLA_PUBLIC_URL", settings.public_url())
+            .env(
+                "ROOKLA_BIND",
+                format!("127.0.0.1:{}", settings.ports.server),
+            )
+            .env("ROOKLA_DATA_DIR", &data)
+            .env("DATABASE_URL", pg.url(postgres::DATABASE))
+            .env("ROOKLA_REGISTRATION", settings.registration.as_env())
+            .env("ROOKLA_ADMINS", &settings.admin)
+            .env("ROOKLA_TRUSTED_PROXY", "127.0.0.1");
+        if settings.is_lan() {
+            cmd.env("ROOKLA_FEDERATION", "closed");
+        }
+        if settings.voice_enabled(self.voice_available()) {
+            cmd.env(
+                "ROOKLA_LIVEKIT_URL",
+                format!("wss://{}", settings.authority()),
+            )
+            .env(
+                "ROOKLA_LIVEKIT_API_URL",
+                format!("http://127.0.0.1:{}", settings.ports.livekit),
+            )
+            .env("ROOKLA_LIVEKIT_API_KEY", &settings.secrets.livekit_key)
+            .env(
+                "ROOKLA_LIVEKIT_API_SECRET",
+                &settings.secrets.livekit_secret,
+            );
+        }
+        Managed::spawn("server", cmd, &self.logs, &self.layout.run_dir())
+    }
+
+    async fn wait_for_server(&self, settings: &Settings, server: &mut Managed) -> Result<()> {
+        let url = format!("http://127.0.0.1:{}/health", settings.ports.server);
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let deadline = tokio::time::Instant::now() + SERVER_START_TIMEOUT;
+        loop {
+            if let Some(status) = server.exited() {
+                let tail = self.logs.tail("server", 6).join(" / ");
+                anyhow::bail!("the Rookla server stopped ({status}): {tail}");
+            }
+            if client
+                .get(&url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "the Rookla server did not start in time"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    fn spawn_livekit(&self, settings: &Settings) -> Result<Managed> {
+        let exe = self
+            .bins
+            .livekit
+            .as_ref()
+            .context("LiveKit is not bundled")?;
+        let config = livekit_config(settings);
+        std::fs::write(self.layout.livekit_config(), config)?;
+        let mut cmd = command(exe);
+        cmd.arg("--config").arg(self.layout.livekit_config());
+        Managed::spawn("livekit", cmd, &self.logs, &self.layout.run_dir())
+    }
+
+    /// Restarts crashed children.
+    fn spawn_watchdog(&self) -> JoinHandle<()> {
+        let host = self.clone();
+        tokio::spawn(async move {
+            let mut restarts: u32 = 0;
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let Ok(Some(settings)) = host.settings() else {
+                    continue;
+                };
+                let mut guard = host.running.lock().await;
+                let Some(running) = guard.as_mut() else {
+                    return;
+                };
+                if let Some(lk) = running.livekit.as_mut() {
+                    if let Some(status) = lk.exited() {
+                        host.logs
+                            .push("host", format!("LiveKit stopped ({status}), restarting"));
+                        match host.spawn_livekit(&settings) {
+                            Ok(new) => running.livekit = Some(new),
+                            Err(e) => host
+                                .logs
+                                .push("host", format!("LiveKit restart failed: {e:#}")),
+                        }
+                    }
+                }
+                let crashed = running.server.as_mut().and_then(Managed::exited);
+                if let Some(status) = crashed {
+                    restarts += 1;
+                    host.logs.push(
+                        "host",
+                        format!("the Rookla server stopped ({status}), restarting ({restarts})"),
+                    );
+                    running.server = None;
+                    let pg = running.pg.clone();
+                    drop(guard);
+                    tokio::time::sleep(Duration::from_secs(u64::from(restarts.min(10)) * 3)).await;
+                    match host.spawn_server(&settings, &pg) {
+                        Ok(mut s) => {
+                            if host.wait_for_server(&settings, &mut s).await.is_ok() {
+                                restarts = 0;
+                            }
+                            if let Some(r) = host.running.lock().await.as_mut() {
+                                r.server = Some(s);
+                            } else {
+                                s.stop().await;
+                                return;
+                            }
+                        }
+                        Err(e) => host.logs.push("host", format!("restart failed: {e:#}")),
+                    }
+                }
+            }
+        })
+    }
+
+    /// Daily automatic backups.
+    fn spawn_backups(&self) -> JoinHandle<()> {
+        let host = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            loop {
+                if let Ok(Some(settings)) = host.settings() {
+                    let newest_auto = backup::list(&host.layout)
+                        .into_iter()
+                        .find(|b| b.automatic)
+                        .map(|b| b.created);
+                    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                    let due = newest_auto.is_none_or(|t| now - t >= 24 * 3600);
+                    if settings.backup.daily && due {
+                        if let Err(e) = host.backup_inner(&settings, true).await {
+                            host.logs
+                                .push("host", format!("automatic backup failed: {e:#}"));
+                        }
+                        backup::prune(&host.layout, settings.backup.keep);
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+        })
+    }
+
+    async fn backup_inner(&self, settings: &Settings, automatic: bool) -> Result<PathBuf> {
+        let pg = {
+            let running = self.running.lock().await;
+            running
+                .as_ref()
+                .map(|r| r.pg.clone())
+                .context("the server is not running")?
+        };
+        backup::create(&self.layout, &pg, settings, automatic, &self.logs).await
+    }
+
+    pub async fn backup_now(&self) -> Result<PathBuf> {
+        let settings = self.settings()?.context("not set up")?;
+        self.backup_inner(&settings, false).await
+    }
+
+    pub fn backups(&self) -> Vec<BackupInfo> {
+        backup::list(&self.layout)
+    }
+
+    /// Restores a backup: stops the server, replaces database and data,
+    /// starts again.
+    pub async fn restore(&self, archive: &Path) -> Result<()> {
+        backup::manifest(archive)?;
+        let current = self.settings()?;
+        self.stop().await;
+        let _op = self.ops.lock().await;
+        self.set_phase("starting", None);
+        let result = async {
+            // A fresh installation restores into a new cluster.
+            let current = match current {
+                Some(c) => c,
+                None => {
+                    let mut s = Settings::new(
+                        Mode::Lan {
+                            host: "localhost".into(),
+                        },
+                        "admin",
+                    )?;
+                    s.voice = false;
+                    s
+                }
+            };
+            let pg = self.postgres(&current);
+            pg.init_if_needed(&self.logs).await?;
+            pg.start(&self.logs).await?;
+            let restored = backup::restore(&self.layout, &pg, &current, archive, &self.logs).await;
+            let _ = pg.stop(&self.logs).await;
+            restored
+        }
+        .await;
+        self.set_phase("stopped", None);
+        drop(_op);
+        match result {
+            Ok(_) => self.start().await,
+            Err(e) => {
+                self.set_phase("error", Some(format!("{e:#}")));
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn stop(&self) {
+        let _op = self.ops.lock().await;
+        let Some(mut running) = self.running.lock().await.take() else {
+            return;
+        };
+        self.set_phase("stopping", None);
+        for task in running.tasks.drain(..) {
+            task.abort();
+        }
+        if let Some((task, _, ports)) = running.upnp.take() {
+            task.abort();
+            upnp::remove(&ports).await;
+        }
+        drop(running._edge);
+        if let Some(server) = running.server.take() {
+            server.stop().await;
+        }
+        if let Some(lk) = running.livekit.take() {
+            lk.stop().await;
+        }
+        if let Err(e) = running.pg.stop(&self.logs).await {
+            self.logs
+                .push("host", format!("stopping the database: {e:#}"));
+        }
+        self.set_phase("stopped", None);
+        self.logs.push("host", "Rookla stopped");
+    }
+
+    pub async fn self_test(&self) -> Result<Vec<Check>> {
+        let settings = self.settings()?.context("not set up")?;
+        let status = self.status().await;
+        Ok(selftest::run(&settings, &status.upnp, &status.tls).await)
+    }
+
+    async fn db(&self) -> Result<sqlx::PgPool> {
+        let running = self.running.lock().await;
+        let pg = running
+            .as_ref()
+            .map(|r| r.pg.clone())
+            .context("the server is not running")?;
+        drop(running);
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&pg.url(postgres::DATABASE))
+            .await
+            .context("connecting to the database")
+    }
+
+    /// Creates a registration invite and returns its link.
+    pub async fn create_invite(&self, max_uses: Option<i32>, days: Option<i32>) -> Result<String> {
+        let settings = self.settings()?.context("not set up")?;
+        let code = crate::random_token(16)?;
+        let db = self.db().await?;
+        sqlx::query(
+            "INSERT INTO registration_invites (code, expires_at, max_uses)
+             VALUES ($1, now() + make_interval(days => $2), $3)",
+        )
+        .bind(&code)
+        .bind(days)
+        .bind(max_uses)
+        .execute(&db)
+        .await?;
+        db.close().await;
+        Ok(format!("{}/?invite={code}", settings.public_url()))
+    }
+
+    /// Creates the operator account (setup wizard).
+    pub async fn create_admin(&self, password: &str) -> Result<(), AdminError> {
+        let settings = self
+            .settings()
+            .ok()
+            .flatten()
+            .ok_or_else(|| AdminError::Other("not set up".into()))?;
+        let link = self
+            .create_invite(Some(1), Some(1))
+            .await
+            .map_err(|e| AdminError::Other(format!("{e:#}")))?;
+        let code = link.rsplit('=').next().unwrap_or_default().to_owned();
+        let url = format!(
+            "http://127.0.0.1:{}/api/v0/auth/register",
+            settings.ports.server
+        );
+        let res = reqwest::Client::new()
+            .post(url)
+            .json(&serde_json::json!({
+                "username": settings.admin,
+                "password": password,
+                "invite": code,
+            }))
+            .send()
+            .await
+            .map_err(|e| AdminError::Other(e.to_string()))?;
+        if res.status().is_success() {
+            self.logs.push(
+                "host",
+                format!("operator account {} created", settings.admin),
+            );
+            return Ok(());
+        }
+        let body: serde_json::Value = res.json().await.unwrap_or_default();
+        Err(AdminError::Api(
+            body["code"].as_str().unwrap_or("internal_error").to_owned(),
+            body["message"].as_str().unwrap_or_default().to_owned(),
+        ))
+    }
+
+    /// Whether the operator account exists.
+    pub async fn admin_exists(&self) -> Result<bool> {
+        let settings = self.settings()?.context("not set up")?;
+        let db = self.db().await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE username = $1 AND home_server IS NULL)",
+        )
+        .bind(&settings.admin)
+        .fetch_one(&db)
+        .await?;
+        db.close().await;
+        Ok(exists)
+    }
+}
+
+#[derive(Debug)]
+pub enum AdminError {
+    /// An API error code (`username_taken`, `invalid_password`, ...).
+    Api(String, String),
+    Other(String),
+}
+
+impl std::fmt::Display for AdminError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Api(code, msg) => write!(f, "{code}: {msg}"),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for AdminError {}
+
+/// This computer's IPv6 addresses the domain points to (pinholes are
+/// only opened for those).
+async fn ipv6_targets(domain: &str) -> Vec<std::net::Ipv6Addr> {
+    let local = upnp::global_ipv6();
+    let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((domain, 443)),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<std::net::Ipv6Addr> = addrs
+        .filter_map(|a| match a.ip() {
+            std::net::IpAddr::V6(v6) if local.contains(&v6) => Some(v6),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// LiveKit's configuration file.
+pub fn livekit_config(settings: &Settings) -> String {
+    let p = &settings.ports;
+    let s = &settings.secrets;
+    let node = match &settings.mode {
+        // In the LAN the address others use; no STUN.
+        Mode::Lan { host } => format!(
+            "  use_external_ip: false\n  node_ip: {}\n",
+            host.parse::<std::net::IpAddr>()
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|_| upnp::lan_ipv4()
+                    .first()
+                    .map(ToString::to_string)
+                    .unwrap_or_default())
+        ),
+        // Find the public address via STUN.
+        Mode::Internet { .. } => "  use_external_ip: true\n".to_owned(),
+    };
+    format!(
+        "# Written by the Rookla server app; changes are overwritten.
+port: {lk}
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: {tcp}
+  udp_port: {udp}
+{node}keys:
+  {key}: {secret}
+logging:
+  level: info
+webhook:
+  api_key: {key}
+  urls:
+    - http://127.0.0.1:{server}/api/v0/voice/webhook
+",
+        lk = p.livekit,
+        tcp = p.voice_tcp,
+        udp = p.voice_udp,
+        key = s.livekit_key,
+        secret = s.livekit_secret,
+        server = p.server,
+    )
+}

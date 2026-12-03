@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee"]
+members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee", "crates/rookla-host"]
 # The desktop app has its own build (driven by the Tauri CLI).
 exclude = ["client/src-tauri"]
 

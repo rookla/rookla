@@ -1,0 +1,152 @@
+//! Headless use of the server app's engine (and a way to test it):
+//!
+//! ```text
+//! rookla-host --data <dir> --bin <dir> setup lan <host> --admin <name> [options]
+//! rookla-host --data <dir> --bin <dir> setup internet <domain> --admin <name> [--email <e>] [--staging] [options]
+//! rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
+//! rookla-host --data <dir> --bin <dir> backup
+//! rookla-host --data <dir> --bin <dir> restore <backup.tar>
+//! ```
+//!
+//! Options for `setup`: `--https-port <n>`, `--no-voice`, `--no-upnp`,
+//! `--registration open|invite|closed`. `--bin` is the sidecar directory
+//! (`postgres/`, `livekit/`, `rookla-server`, `web/`).
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+use rookla_host::settings::{Mode, Registration, Settings};
+use rookla_host::{Binaries, Host, Layout};
+
+const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed]
+       rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
+       rookla-host --data <dir> --bin <dir> backup
+       rookla-host --data <dir> --bin <dir> restore <backup.tar>";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut take = |flag: &str| -> Option<String> {
+        let i = args.iter().position(|a| a == flag)?;
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i))
+    };
+    let data = take("--data").map(PathBuf::from).context(USAGE)?;
+    let bin = take("--bin").map(PathBuf::from).context(USAGE)?;
+    let admin = take("--admin");
+    let email = take("--email");
+    let https_port = take("--https-port");
+    let registration = take("--registration");
+    let password = take("--admin-password");
+    let flag = |args: &mut Vec<String>, f: &str| -> bool {
+        match args.iter().position(|a| a == f) {
+            Some(i) => {
+                args.remove(i);
+                true
+            }
+            None => false,
+        }
+    };
+    let staging = flag(&mut args, "--staging");
+    let no_voice = flag(&mut args, "--no-voice");
+    let no_upnp = flag(&mut args, "--no-upnp");
+
+    let host = Host::new(Layout::new(&data), Binaries::in_dir(&bin));
+    // Mirror the log buffer to the terminal.
+    {
+        let logs = host.logs().clone();
+        tokio::spawn(async move {
+            let mut next = 0;
+            loop {
+                for line in logs.since(next) {
+                    println!("[{}] {}", line.source, line.text);
+                    next = line.seq + 1;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        });
+    }
+
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["setup", kind, name] => {
+            let mode = match *kind {
+                "lan" => Mode::Lan {
+                    host: (*name).to_owned(),
+                },
+                "internet" => Mode::Internet {
+                    domain: (*name).to_owned(),
+                    acme_email: email,
+                    acme_staging: staging,
+                },
+                _ => bail!("{USAGE}"),
+            };
+            let admin = admin.context("--admin is required")?;
+            let mut settings = match host.settings()? {
+                // Keep generated secrets when set up again.
+                Some(mut old) => {
+                    old.mode = mode;
+                    old.admin = admin;
+                    old
+                }
+                None => Settings::new(mode, &admin)?,
+            };
+            if let Some(p) = https_port {
+                settings.ports.https = p.parse().context("--https-port")?;
+            }
+            if let Some(r) = registration {
+                settings.registration = match r.as_str() {
+                    "open" => Registration::Open,
+                    "invite" => Registration::Invite,
+                    "closed" => Registration::Closed,
+                    _ => bail!("--registration must be open, invite or closed"),
+                };
+            }
+            settings.voice = !no_voice;
+            if no_upnp {
+                settings.upnp = false;
+            }
+            host.configure(settings).await?;
+            println!("saved {}", host.layout().settings().display());
+        }
+        ["run"] => {
+            host.start().await?;
+            if let Some(pw) = password {
+                if !host.admin_exists().await? {
+                    host.create_admin(&pw).await?;
+                }
+            }
+            let status = host.status().await;
+            println!("running at {}", status.public_url.unwrap_or_default());
+            if let Some(fp) = status.fingerprint {
+                println!("certificate fingerprint (SHA-256): {fp}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            for check in host.self_test().await? {
+                println!(
+                    "self-test {:?} {} {:?}",
+                    check.level, check.code, check.params
+                );
+            }
+            let _ = tokio::signal::ctrl_c().await;
+            host.stop().await;
+        }
+        ["backup"] => {
+            host.start().await?;
+            let file = host.backup_now().await;
+            host.stop().await;
+            println!("backup: {}", file?.display());
+        }
+        ["restore", file] => {
+            host.restore(std::path::Path::new(file)).await?;
+            host.stop().await;
+        }
+        _ => bail!("{USAGE}"),
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    Ok(())
+}
