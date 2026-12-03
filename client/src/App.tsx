@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AuthScreen } from "./components/AuthScreen";
@@ -13,24 +13,55 @@ import { useChat } from "./store/chat";
 import { useReadTracking } from "./store/notifications";
 import { useSession } from "./store/session";
 
+/** Shown until the home server's first READY; never a dead end. */
+function Splash() {
+  const { t } = useTranslation();
+  const status = useSession((s) => s.status);
+  const server = useSession((s) => s.api?.serverName ?? "");
+  const retryHome = useSession((s) => s.retryHome);
+  const signOut = useSession((s) => s.signOut);
+  const [signingOut, setSigningOut] = useState(false);
+  const unreachable = status === "reconnecting" || status === "closed";
+
+  return (
+    <div className="splash">
+      <div className="splash-box">
+        <p className="muted">{unreachable ? t("splash.unreachable", { server }) : t(`status.${status}`)}</p>
+        {unreachable && <p className="small muted">{t("splash.hint")}</p>}
+        <div className="splash-actions">
+          {status === "reconnecting" && (
+            <button type="button" onClick={retryHome}>
+              {t("status.retryNow")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            disabled={signingOut}
+            onClick={() => {
+              setSigningOut(true);
+              void signOut().finally(() => setSigningOut(false));
+            }}
+          >
+            {t("sidebar.logout")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Shell() {
   const { t } = useTranslation();
   const ready = useChat((s) => s.me !== null);
   const guildId = useChat((s) => s.selection.guildId);
   const channelId = useChat((s) => s.selection.channelId);
-  const status = useSession((s) => s.status);
   const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
   const voiceChannel = guild?.channels.find((c) => c.key === channelId && c.kind === "voice");
   useVoiceLifecycle();
   useReadTracking();
 
-  if (!ready) {
-    return (
-      <div className="splash">
-        <p className="muted">{t(`status.${status}`)}</p>
-      </div>
-    );
-  }
+  if (!ready) return <Splash />;
   return (
     <div className="shell">
       <a

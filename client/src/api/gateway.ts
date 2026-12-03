@@ -1,4 +1,4 @@
-import type { ApiClient } from "./client";
+import { ApiError, type ApiClient } from "./client";
 import type { ServerEvent } from "./types";
 
 export type GatewayStatus = "connecting" | "connected" | "reconnecting" | "closed";
@@ -42,6 +42,14 @@ export class Gateway {
     void this.connect();
   }
 
+  /** Reconnects now instead of waiting for the next scheduled attempt. */
+  retryNow() {
+    // Only while waiting for a scheduled attempt, not during one.
+    if (this.stopped || !this.retry) return;
+    clearTimeout(this.retry);
+    void this.connect();
+  }
+
   stop() {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
@@ -58,13 +66,20 @@ export class Gateway {
   }
 
   private async connect() {
+    this.retry = null;
     this.onStatus(this.attempts === 0 ? "connecting" : "reconnecting");
     let token: string;
     try {
       token = await this.api.getAccessToken();
-    } catch {
-      // Session lost; ApiClient notifies the app.
-      this.stop();
+    } catch (err) {
+      if (this.stopped) return;
+      if (err instanceof ApiError && err.status === 401) {
+        // Session lost; ApiClient notifies the app.
+        this.stop();
+        return;
+      }
+      // Server unreachable (offline, down, DNS): keep trying.
+      this.scheduleReconnect();
       return;
     }
     if (this.stopped) return;

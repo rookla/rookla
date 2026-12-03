@@ -249,6 +249,19 @@ button.full {
   justify-content: center;
 }
 
+.splash-box {
+  max-width: 420px;
+  padding: 24px;
+  text-align: center;
+}
+
+.splash-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 16px;
+}
+
 /* ------------------------------------------------------------- shell */
 
 .shell {

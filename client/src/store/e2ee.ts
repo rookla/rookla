@@ -714,7 +714,13 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   useE2ee.setState(initial);
   if (!c) return;
   if (removeDevice) {
-    await rest.deleteDevice(c.home, c.me.device_id).catch(() => {});
+    // Don't hang while the server is unreachable: the local wipe matters
+    // more. The device can still be removed later in the encryption
+    // settings of another device.
+    await Promise.race([
+      rest.deleteDevice(c.home, c.me.device_id).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 5000)),
+    ]);
     await writing;
     await c.store.wipe().catch(() => {});
   }

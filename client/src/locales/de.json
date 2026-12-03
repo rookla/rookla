@@ -43,6 +43,10 @@
     "remoteGaveUp": "{{server}} ist nicht erreichbar.",
     "retryNow": "Jetzt erneut versuchen"
   },
+  "splash": {
+    "unreachable": "{{server}} ist nicht erreichbar.",
+    "hint": "Rookla versucht es im Hintergrund weiter. Gibt es diesen Server nicht mehr, melde dich ab, um dich woanders anzumelden."
+  },
   "rail": {
     "directMessages": "Direktnachrichten",
     "createGuild": "Community erstellen",

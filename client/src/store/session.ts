@@ -33,6 +33,8 @@ interface SessionState {
   remoteFailures: Record<string, RemoteFailure>;
   /** Retries a failed server right away. */
   retryRemote: (server: string) => void;
+  /** Reconnects to the home server right away (while it is unreachable). */
+  retryHome: () => void;
   /** Restores stored sessions on startup. */
   restore: () => void;
   /** Discovers the server and logs in or registers. */
@@ -49,6 +51,26 @@ interface SessionState {
    * there (via a token from the home server) if needed.
    */
   connectRemote: (server: string) => Promise<ApiClient>;
+}
+
+/** How long signing out waits for servers before finishing locally. */
+const SIGN_OUT_WAIT_MS = 5000;
+
+/** Waits for `promise` (ignoring its outcome), but at most `ms`. */
+export function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+    );
+  });
 }
 
 export interface RemoteFailure {
@@ -292,6 +314,11 @@ export const useSession = create<SessionState>((set, get) => {
     statuses: {},
     remoteFailures: {},
 
+    retryHome: () => {
+      const api = get().api;
+      if (api) get().gateways[api.serverName]?.retryNow();
+    },
+
     retryRemote: (server) => {
       set((s) => ({ remoteFailures: { ...s.remoteFailures, [server]: { ...s.remoteFailures[server]!, retryAt: Date.now() } } }));
       ensureRemote(server);
@@ -320,12 +347,17 @@ export const useSession = create<SessionState>((set, get) => {
       await stopE2ee(true);
       const { api, clients, gateways } = get();
       for (const gateway of Object.values(gateways)) gateway.stop();
-      await Promise.all(
-        Object.values(clients)
-          .filter((c) => c !== api)
-          .map((c) => c.logout()),
+      // Logging out locally must work while servers are unreachable, so
+      // don't wait long for them.
+      await settleWithin(
+        Promise.all([
+          ...Object.values(clients)
+            .filter((c) => c !== api)
+            .map((c) => c.logout()),
+          api?.logout(),
+        ]),
+        SIGN_OUT_WAIT_MS,
       );
-      await api?.logout();
       clearRemoteSessions();
       for (const timer of retryTimers.values()) clearTimeout(timer);
       retryTimers.clear();

@@ -43,6 +43,10 @@
     "remoteGaveUp": "Can't reach {{server}}.",
     "retryNow": "Retry now"
   },
+  "splash": {
+    "unreachable": "Can't reach {{server}}.",
+    "hint": "Rookla keeps trying in the background. If this server no longer exists, log out to sign in somewhere else."
+  },
   "rail": {
     "directMessages": "Direct messages",
     "createGuild": "Create a guild",
