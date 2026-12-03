@@ -49,24 +49,24 @@
   },
   "rail": {
     "directMessages": "Direct messages",
-    "createGuild": "Create a guild",
-    "joinGuild": "Join a guild",
+    "createGuild": "Create a community",
+    "joinGuild": "Join a community",
     "remoteGuild": "{{name}} (on {{server}})",
-    "label": "Guilds and direct messages"
+    "label": "Communities and direct messages"
   },
   "sidebar": {
     "textChannels": "Text channels",
     "createChannel": "Create channel",
     "invite": "Invite people",
-    "leaveGuild": "Leave guild",
-    "deleteGuild": "Delete guild",
+    "leaveGuild": "Leave community",
+    "deleteGuild": "Delete community",
     "confirmLeave": "Really leave {{name}}?",
     "confirmDelete": "Really delete {{name}} with all channels and messages? This cannot be undone.",
     "directMessages": "Direct messages",
     "newDm": "New message",
     "noDms": "No conversations yet.",
     "logout": "Log out",
-    "settings": "Guild settings",
+    "settings": "Community settings",
     "remoteDm": "Hosted on {{server}}",
     "voiceChannels": "Voice channels",
     "createVoiceChannel": "Create voice channel"
@@ -107,12 +107,12 @@
   },
   "modal": {
     "createGuild": {
-      "title": "Create a guild",
-      "name": "Guild name",
+      "title": "Create a community",
+      "name": "Community name",
       "placeholder": "My community"
     },
     "joinGuild": {
-      "title": "Join a guild",
+      "title": "Join a community",
       "code": "Invite",
       "placeholder": "code@chat.example.org",
       "preview_one": "{{name}} · {{count}} member",
@@ -154,10 +154,10 @@
     "invalid_field": "Please check your input.",
     "invalid_content": "Messages must be between 1 and 4000 characters.",
     "invalid_recipient": "You cannot message yourself.",
-    "owner_cannot_leave": "As the owner you cannot leave; delete the guild instead.",
+    "owner_cannot_leave": "As the owner you cannot leave; delete the community instead.",
     "unknown_error": "Something went wrong. Please try again.",
     "rate_limited": "You are doing that too often. Please try again in {{seconds}} s.",
-    "banned": "You are banned from this guild.",
+    "banned": "You are banned from this community.",
     "account_suspended": "This account has been suspended by the server operators.",
     "already_reported": "You have already reported this message.",
     "already_resolved": "This report has already been handled.",
@@ -206,7 +206,7 @@
     "storage_full": "This server has no storage left for files.",
     "dm_hosted_elsewhere": "A conversation with this person already exists on their server.",
     "invalid_query": "This search is not valid (max. 200 characters and 8 words).",
-    "owns_guilds": "You still own guilds. Transfer ownership or delete them first.",
+    "owns_guilds": "You still own communities. Transfer ownership or delete them first.",
     "voice_channel_full": "This voice channel is full.",
     "voice_move_denied": "That member cannot connect to the channel."
   },
@@ -237,7 +237,7 @@
       "newName": "new role",
       "delete": "Delete role",
       "confirmDelete": "Really delete the role {{name}}?",
-      "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole guild.",
+      "everyoneHint": "@everyone applies to every member. Its permissions are the baseline for the whole community.",
       "mentionable": "Anyone can mention this role",
       "mentionableHint": "Otherwise only members with “Mention everyone” can.",
       "color": "Colour",
@@ -293,8 +293,8 @@
       "description": "Edit and assign roles below their own and set channel overrides."
     },
     "MANAGE_GUILD": {
-      "name": "Manage guild",
-      "description": "Rename the guild."
+      "name": "Manage community",
+      "description": "Rename the community."
     },
     "KICK_MEMBERS": {
       "name": "Kick members",
@@ -369,7 +369,7 @@
     },
     "reason": "Details (optional)",
     "escalate": "Also send to the server operators",
-    "hint": "Moderators of this guild see your report. Reports of possibly illegal content and reports from direct messages always go to the server operators. You can follow the status in your account settings.",
+    "hint": "Moderators of this community see your report. Reports of possibly illegal content and reports from direct messages always go to the server operators. You can follow the status in your account settings.",
     "submit": "Send report",
     "thanks": "Thank you. The report has been sent.",
     "empty": "No reports here.",
@@ -395,7 +395,7 @@
     "more": "Load older entries",
     "unknownActor": "Someone",
     "actions": {
-      "guild_update": "updated the guild",
+      "guild_update": "updated the community",
       "channel_create": "created channel",
       "channel_update": "updated channel",
       "channel_delete": "deleted a channel",
@@ -465,7 +465,7 @@
     "tabs": {
       "overview": "Overview",
       "users": "Users",
-      "guilds": "Guilds",
+      "guilds": "Communities",
       "reports": "Escalated reports",
       "audit": "Audit log",
       "transparency": "Transparency"
@@ -492,7 +492,7 @@
       "user_unsuspend": "lifted the suspension of",
       "quota_set": "set the storage quota of",
       "quota_reset": "reset the storage quota of",
-      "guild_delete": "deleted the guild",
+      "guild_delete": "deleted the community",
       "report_resolve": "handled an escalated report:"
     },
     "transparency": {
@@ -528,8 +528,8 @@
     "deleted": "Deleted",
     "registered": "registered {{date}}",
     "firstSeen": "first seen {{date}}",
-    "guildCount_one": "{{count}} guild",
-    "guildCount_other": "{{count}} guilds",
+    "guildCount_one": "{{count}} community",
+    "guildCount_other": "{{count}} communities",
     "manage": "Manage",
     "close": "Close",
     "more": "Load more",
@@ -544,15 +544,15 @@
       "localUsers": "Accounts on this server",
       "remoteUsers": "Users from other servers",
       "suspendedUsers": "Suspended",
-      "guilds": "Guilds",
+      "guilds": "Communities",
       "channels": "Channels",
       "messages": "Messages",
       "storage": "Storage used"
     },
     "guilds": {
-      "hint": "Guilds hosted on this server, newest first. Their content is only visible to members.",
-      "searchPlaceholder": "Guild name…",
-      "none": "No guilds found.",
+      "hint": "Communities hosted on this server, newest first. Their content is only visible to members.",
+      "searchPlaceholder": "Community name…",
+      "none": "No communities found.",
       "owner": "Owner:",
       "members_one": "{{formatted}} member",
       "members_other": "{{formatted}} members",
@@ -566,7 +566,7 @@
       "lastActive": "last message {{date}}",
       "noMessages": "no messages yet",
       "delete": "Delete",
-      "deleteTitle": "Delete guild?",
+      "deleteTitle": "Delete community?",
       "deleteMessage_one": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} member loses access. This cannot be undone.",
       "deleteMessage_other": "\"{{name}}\" will be deleted with all channels, messages and files. {{count}} members lose access. This cannot be undone."
     }
@@ -692,18 +692,18 @@
     "dmPolicy": "Who can start a direct message with you?",
     "policy": {
       "everyone": "Everyone",
-      "shared_guilds": "People in my guilds",
+      "shared_guilds": "People in my communities",
       "nobody": "Nobody"
     },
     "policyHint": {
       "everyone": "anyone on any connected server",
-      "shared_guilds": "people who share a guild with you",
+      "shared_guilds": "people who share a community with you",
       "nobody": "no new direct messages"
     },
     "policyNote": "Existing conversations are not affected.",
     "blockedUsers": "Blocked users",
     "noneBlocked": "You haven't blocked anyone.",
-    "blockNote": "Blocked users can't start direct messages with you, existing conversations are closed for both of you, and their messages in guilds are hidden.",
+    "blockNote": "Blocked users can't start direct messages with you, existing conversations are closed for both of you, and their messages in communities are hidden.",
     "block": "Block",
     "unblock": "Unblock",
     "blocked": "Blocked",
@@ -846,7 +846,7 @@
     "title": "Search messages",
     "placeholder": "Search…",
     "scope": "Where to search",
-    "wholeGuild": "Whole guild",
+    "wholeGuild": "Whole community",
     "thisChannel": "Only #{{name}}",
     "author": "From",
     "anyone": "Anyone",
@@ -878,10 +878,10 @@
   },
   "data": {
     "exportTitle": "Download your data",
-    "exportHint": "A JSON file with everything your home server and every other server you use store about you: profile, guilds, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the servers can't read them; download files from 'My files'.",
+    "exportHint": "A JSON file with everything your home server and every other server you use store about you: profile, communities, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the servers can't read them; download files from 'My files'.",
     "exportButton": "Download my data",
     "deleteTitle": "Delete account",
-    "deleteHint": "Your profile, files, devices and sessions are removed and you leave every guild, also on other servers you use (they are told right away, or as soon as they are reachable). Your username stays reserved so nobody can pose as you. Guilds you own on this server must be handed over or deleted first; guilds you own on other servers go to the member with the highest role. This cannot be undone.",
+    "deleteHint": "Your profile, files, devices and sessions are removed and you leave every community, also on other servers you use (they are told right away, or as soon as they are reachable). Your username stays reserved so nobody can pose as you. Communities you own on this server must be handed over or deleted first; communities you own on other servers go to the member with the highest role. This cannot be undone.",
     "deleteMessages": "Also delete every message I wrote (otherwise they stay, shown as written by a deleted user)",
     "deleteButton": "Delete my account",
     "deleteConfirm": "Delete your account for good? Your messages stay, shown as written by a deleted user.",

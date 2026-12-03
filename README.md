@@ -13,8 +13,8 @@ network.
 ## Why
 
 Large centralized platforms are single points of control. Rookla combines
-the familiar guild/channel model of Discord with federation in the spirit of
-Matrix, but with a deliberately simpler model: **every guild lives on one
+the familiar community/channel model of Discord with federation in the
+spirit of Matrix, but with a deliberately simpler model: **every community lives on one
 server**, users from other servers join it with signed federation tokens.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 [docs/open-points.html](docs/open-points.html).

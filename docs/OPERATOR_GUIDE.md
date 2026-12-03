@@ -270,7 +270,7 @@ apply depends on your country and audience, so check them for your case
   data and delete their account themselves (Account → Your data). Deleted
   accounts stay as anonymous tombstones so the name can't be taken over;
   closed reports involving them follow the report retention. Rows other
-  servers keep about a user (memberships in guilds hosted there) are not
+  servers keep about a user (memberships in communities hosted there) are not
   removed yet and need a request to those operators.
 - **Notice and action** (e.g. the EU Digital Services Act for hosting
   services): reports with the category "illegal" go straight to the
