@@ -1,4 +1,4 @@
-//! Self-written user profiles (bio, pronouns, colours).
+//! Self-written user profiles (bio, colours).
 //!
 //! A profile lives at the user's home server and is not replicated. Clients
 //! ask their own home server; it answers for its users and fetches other
@@ -35,7 +35,6 @@ pub fn router() -> Router<Arc<AppState>> {
 #[derive(sqlx::FromRow)]
 struct ProfileRow {
     bio: String,
-    pronouns: String,
     accent_color: Option<String>,
     banner_color: Option<String>,
 }
@@ -44,7 +43,6 @@ impl From<ProfileRow> for UserProfile {
     fn from(row: ProfileRow) -> Self {
         Self {
             bio: row.bio,
-            pronouns: row.pronouns,
             accent_color: row.accent_color,
             banner_color: row.banner_color,
         }
@@ -58,7 +56,7 @@ fn no_profile() -> ApiError {
 /// The profile of a local user; deleted and suspended accounts have none.
 async fn local_profile(state: &AppState, username: &str) -> ApiResult<UserProfile> {
     let row: ProfileRow = sqlx::query_as(
-        "SELECT bio, pronouns, accent_color, banner_color FROM users
+        "SELECT bio, accent_color, banner_color FROM users
          WHERE lower(username) = lower($1) AND home_server IS NULL
            AND deleted_at IS NULL AND suspended_at IS NULL",
     )
@@ -76,7 +74,7 @@ async fn my_profile(
 ) -> ApiResult<Json<UserProfile>> {
     require_local(&state, me).await?;
     let row: ProfileRow =
-        sqlx::query_as("SELECT bio, pronouns, accent_color, banner_color FROM users WHERE id = $1")
+        sqlx::query_as("SELECT bio, accent_color, banner_color FROM users WHERE id = $1")
             .bind(db_id(me))
             .fetch_one(&state.db)
             .await?;
@@ -117,20 +115,6 @@ async fn update_my_profile(
         .as_deref()
         .map(|v| optional_text(v, limits::BIO_MAX, "bio"))
         .transpose()?;
-    let pronouns = req
-        .pronouns
-        .as_deref()
-        .map(|v| {
-            let v = optional_text(v, limits::PRONOUNS_MAX, "pronouns")?;
-            if v.contains('\n') {
-                return Err(ApiError::bad_request(
-                    "invalid_field",
-                    "pronouns must be one line",
-                ));
-            }
-            Ok(v)
-        })
-        .transpose()?;
     let accent = req
         .accent_color
         .as_deref()
@@ -144,15 +128,13 @@ async fn update_my_profile(
     let row: ProfileRow = sqlx::query_as(
         "UPDATE users SET
              bio = COALESCE($2, bio),
-             pronouns = COALESCE($3, pronouns),
-             accent_color = CASE WHEN $4 THEN $5 ELSE accent_color END,
-             banner_color = CASE WHEN $6 THEN $7 ELSE banner_color END
+             accent_color = CASE WHEN $3 THEN $4 ELSE accent_color END,
+             banner_color = CASE WHEN $5 THEN $6 ELSE banner_color END
          WHERE id = $1
-         RETURNING bio, pronouns, accent_color, banner_color",
+         RETURNING bio, accent_color, banner_color",
     )
     .bind(db_id(me))
     .bind(bio)
-    .bind(pronouns)
     .bind(accent.is_some())
     .bind(accent.flatten())
     .bind(banner.is_some())
@@ -208,7 +190,6 @@ fn sanitize(profile: UserProfile) -> UserProfile {
     let color = |c: Option<String>| c.filter(|c| is_profile_color(c));
     UserProfile {
         bio: clip(profile.bio, limits::BIO_MAX),
-        pronouns: clip(profile.pronouns.replace('\n', " "), limits::PRONOUNS_MAX),
         accent_color: color(profile.accent_color),
         banner_color: color(profile.banner_color),
     }
@@ -253,12 +234,10 @@ mod tests {
         assert!(optional_color("url(x)", "c").is_err());
         let p = sanitize(UserProfile {
             bio: "x".repeat(limits::BIO_MAX + 10),
-            pronouns: "they\nthem".into(),
             accent_color: Some("javascript:".into()),
             banner_color: Some("#000000".into()),
         });
         assert_eq!(p.bio.chars().count(), limits::BIO_MAX);
-        assert_eq!(p.pronouns, "they them");
         assert_eq!(p.accent_color, None);
         assert_eq!(p.banner_color.as_deref(), Some("#000000"));
     }

@@ -958,8 +958,6 @@
   },
   "profile": {
     "about": "Über mich",
-    "pronouns": "Pronomen",
-    "pronounsPlaceholder": "z. B. sie/ihr",
     "bioPlaceholder": "Erzähl anderen etwas über dich. Formatierung wie **fett** und Links funktionieren.",
     "bioHint_one": "Noch {{count}} Zeichen",
     "bioHint_other": "Noch {{count}} Zeichen",

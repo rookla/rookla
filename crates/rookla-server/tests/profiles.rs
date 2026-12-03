@@ -227,7 +227,7 @@ async fn self_written_profiles(db: PgPool) {
             Method::PATCH,
             "/users/@me/profile",
             &alice.token,
-            Some(json!({"bio":"  Hello **world**\nline two ","pronouns":"she/her","accent_color":"#AABBCC"})),
+            Some(json!({"bio":"  Hello **world**\nline two ","accent_color":"#AABBCC"})),
             StatusCode::OK,
         )
         .await;
@@ -245,14 +245,13 @@ async fn self_written_profiles(db: PgPool) {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(saved.pronouns, "she/her");
+    assert_eq!(saved.bio, "Hello **world**\nline two");
     assert_eq!(saved.accent_color, None);
     assert_eq!(saved.banner_color.as_deref(), Some("#102030"));
 
     for bad in [
         json!({"accent_color":"red"}),
         json!({"banner_color":"#12345"}),
-        json!({"pronouns":"a\nb"}),
         json!({"bio":"x".repeat(501)}),
     ] {
         let (status, body) = srv

@@ -1,4 +1,4 @@
-// Self-written profiles (bio, pronouns, colours). Always asked from the
+// Self-written profiles (bio, colours). Always asked from the
 // user's own home server, which fetches other servers' users there.
 
 import { useEffect, useState } from "react";
@@ -7,7 +7,6 @@ import type { UpdateProfileRequest, UserProfile } from "../api/types";
 import { useSession } from "./session";
 
 export const BIO_MAX = 500;
-export const PRONOUNS_MAX = 40;
 const TTL_MS = 5 * 60 * 1000;
 
 const cache = new Map<string, { at: number; value: Promise<UserProfile | null> }>();

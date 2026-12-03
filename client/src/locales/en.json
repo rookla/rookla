@@ -958,8 +958,6 @@
   },
   "profile": {
     "about": "About me",
-    "pronouns": "Pronouns",
-    "pronounsPlaceholder": "e.g. she/her",
     "bioPlaceholder": "Tell others about yourself. Formatting like **bold** and links work.",
     "bioHint_one": "{{count}} character left",
     "bioHint_other": "{{count}} characters left",

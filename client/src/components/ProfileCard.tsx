@@ -12,7 +12,7 @@ const noMentions: MentionRenderer = (node) => (node.t === "everyone" || node.t =
 /** The colour or undefined (values from other servers are re-checked). */
 const color = (value: string | undefined) => (isColor(value) ? value : undefined);
 
-/** Banner, avatar, name, pronouns and bio of a user. */
+/** Banner, avatar, name and bio of a user. */
 export function ProfileCard({
   user,
   profile,
@@ -45,7 +45,6 @@ export function ProfileCard({
           <div className="profile-name">{user.display_name}</div>
           <div className="muted small profile-handle">
             {user.handle}
-            {profile?.pronouns && <span className="profile-pronouns"> · {profile.pronouns}</span>}
           </div>
           {badges}
         </div>

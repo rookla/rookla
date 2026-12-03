@@ -14,7 +14,7 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
-import { BIO_MAX, myProfile, PRONOUNS_MAX, updateMyProfile } from "../../store/profiles";
+import { BIO_MAX, myProfile, updateMyProfile } from "../../store/profiles";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { AvatarCropper } from "./AvatarCropper";
 import { Appearance } from "./Appearance";
@@ -276,7 +276,7 @@ function Profile() {
   const me = useChat((s) => s.me);
   const [name, setName] = useState(me?.display_name ?? "");
   const [saved, setSaved] = useState<UserProfile | null>(null);
-  const [draft, setDraft] = useState<UserProfile>({ bio: "", pronouns: "" });
+  const [draft, setDraft] = useState<UserProfile>({ bio: "" });
   const [done, setDone] = useState(false);
   const { error, busy, run } = useAction();
 
@@ -294,7 +294,6 @@ function Profile() {
   const patch: UpdateProfileRequest = {};
   if (saved) {
     if (draft.bio.trim() !== saved.bio) patch.bio = draft.bio;
-    if (draft.pronouns.trim() !== saved.pronouns) patch.pronouns = draft.pronouns;
     if ((draft.accent_color ?? "") !== (saved.accent_color ?? "")) patch.accent_color = draft.accent_color ?? "";
     if ((draft.banner_color ?? "") !== (saved.banner_color ?? "")) patch.banner_color = draft.banner_color ?? "";
   }
@@ -330,16 +329,6 @@ function Profile() {
           <label>
             {t("account.displayName")}
             <input value={name} required maxLength={64} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label>
-            {t("profile.pronouns")}
-            <input
-              value={draft.pronouns}
-              maxLength={PRONOUNS_MAX}
-              placeholder={t("profile.pronounsPlaceholder")}
-              disabled={!saved}
-              onChange={(e) => setDraft({ ...draft, pronouns: e.target.value })}
-            />
           </label>
           <label>
             {t("profile.about")}
