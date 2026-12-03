@@ -24,7 +24,7 @@ getrandom = "0.2"
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
-pasetors = { version = "0.7", default-features = false, features = ["std", "v4"] }
+pasetors = { version = "0.8", default-features = false, features = ["std", "v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -32,9 +32,9 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 thiserror = "2"
 time = { version = "0.3", features = ["serde", "serde-well-known"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "fs", "sync", "time"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "cors"] }
+tower-http = { version = "0.7", features = ["trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
