@@ -96,7 +96,7 @@ struct Shared {
 struct Peer(IpAddr);
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 fn server_config(
@@ -568,5 +568,68 @@ mod tests {
         assert_ne!(a, c);
         assert!(fingerprint(&dir).unwrap().len() == 95);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs a TLS handshake in memory and returns the key exchange group the
+    /// edge negotiated with a client offering `groups`.
+    fn negotiated_group(
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> rustls::NamedGroup {
+        let dir = std::env::temp_dir().join(format!(
+            "rookla-host-kx-{}-{}",
+            std::process::id(),
+            groups.len()
+        ));
+        let (cert, key) = self_signed("localhost", &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let server = server_config(|b| {
+            Ok(b.with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key)?)
+        })
+        .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client_provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let client = rustls::ClientConfig::builder_with_provider(Arc::new(client_provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client =
+            rustls::ClientConnection::new(Arc::new(client), "localhost".try_into().unwrap())
+                .unwrap();
+        let mut server = rustls::ServerConnection::new(server).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut buf = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut buf).unwrap();
+            }
+            server.read_tls(&mut buf.as_slice()).unwrap();
+            server.process_new_packets().unwrap();
+            buf.clear();
+            while server.wants_write() {
+                server.write_tls(&mut buf).unwrap();
+            }
+            client.read_tls(&mut buf.as_slice()).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        server.negotiated_key_exchange_group().unwrap().name()
+    }
+
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        use rustls::crypto::aws_lc_rs::kx_group;
+        assert_eq!(
+            negotiated_group(vec![kx_group::X25519MLKEM768, kx_group::X25519]),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        // Clients without ML-KEM still connect.
+        assert_eq!(
+            negotiated_group(vec![kx_group::X25519]),
+            rustls::NamedGroup::X25519
+        );
     }
 }
