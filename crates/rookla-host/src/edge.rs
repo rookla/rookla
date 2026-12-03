@@ -430,7 +430,8 @@ async fn serve_web(shared: &Shared, req: Request<Body>, path: &str) -> Response<
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
             res
         }
-        Err(e) => plain(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        // ServeDir never fails: I/O errors become error responses.
+        Err(infallible) => match infallible {},
     }
 }
 

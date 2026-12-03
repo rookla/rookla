@@ -115,5 +115,6 @@ jobs:
         working-directory: server-app
       - run: cargo fmt --check
         working-directory: server-app/src-tauri
-      - run: cargo clippy --locked -- -D warnings
+      # tauri.conf.json bundles sidecars/, which `npm run sidecars` fills (gitignored).
+      - run: mkdir -p sidecars && cargo clippy --locked -- -D warnings
         working-directory: server-app/src-tauri
