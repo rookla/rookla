@@ -72,8 +72,10 @@ signed S2S requests cover the request path.
 
 Base: `{api_base_url}` (e.g. `https://chat.example.org/api/v0`).
 Authenticated endpoints need `Authorization: Bearer <access_token>`.
-Request bodies are JSON, at most 64 KiB. Payload types are defined in
-`crates/rookla-proto/src/api.rs`.
+Request bodies are JSON, at most 64 KiB. Exceptions are the MLS endpoints
+whose payloads grow with the group: key package uploads and commits (bounds
+in `rookla_proto::e2ee::limits`, derived from the largest group). Payload
+types are defined in `crates/rookla-proto/src/api.rs`.
 
 Errors always look like `{"code": "missing_permissions", "message": "..."}`.
 Resources the caller may not see return **404**, never 403, so their
@@ -824,7 +826,8 @@ sending and receiving S2S requests. Denied requests return 403
 Outbound requests (discovery, S2S) only use `https`, refuse private,
 loopback, link-local and other non-public addresses, pin the connection to
 the checked addresses (no DNS rebinding), follow no redirects, time out
-after 10 s and accept at most 256 KiB.
+after 10 s and accept at most 256 KiB (key claims: one key package and
+certificate per device of the claimed users).
 
 ### Discovery and keys
 

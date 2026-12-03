@@ -604,3 +604,66 @@ fn pending_commit_survives_a_restart() {
     let out = alice1.device.encrypt(&group, b"after restart").unwrap();
     app(bob1.device.process(&group, &out.data, &trust).unwrap());
 }
+
+/// The largest allowed group, with the longest names, fits the server's
+/// size limits: key packages, and the commit, welcome and group info that
+/// create it and add one more device.
+#[test]
+fn largest_group_fits_the_size_limits() {
+    use rookla_proto::e2ee::{channel_group_id, limits};
+    use rookla_proto::user_id::{MAX_LOCALPART_LEN, MAX_SERVER_NAME_LEN};
+
+    let label = "x".repeat(63);
+    let mut name = format!("{label}.{label}.{label}.");
+    name.push_str(&"y".repeat(MAX_SERVER_NAME_LEN - name.len()));
+    let server = Server::new(&name, 7);
+    let user =
+        |i: usize| -> UserId { format!("@{i:0>MAX_LOCALPART_LEN$}:{name}").parse().unwrap() };
+    let device_id = |i: usize| u64::MAX / 2 - i as u64;
+
+    let n = limits::CHANNEL_DEVICES_MAX;
+    let mut creator = client(&server, &user(0), device_id(0));
+    let mut claimed = Vec::new();
+    for i in 1..n - 1 {
+        let mut c = client(&server, &user(i), device_id(i));
+        let package = claim(&mut c);
+        assert!(package.key_package.len() <= limits::KEY_PACKAGE_BYTES_MAX);
+        claimed.push(package);
+    }
+    let trust = Trust {
+        participants: (0..n).map(user).collect(),
+        server_keys: keys(&[&server]),
+    };
+    let group = channel_group_id(&name, Snowflake(u64::MAX / 2));
+    let check = |out: &CommitOutput| {
+        let welcome = out.welcome.as_deref().unwrap();
+        for part in [&out.commit, &out.group_info, welcome] {
+            assert!(
+                part.len() <= limits::MLS_HANDSHAKE_BYTES_MAX,
+                "{} > {}",
+                part.len(),
+                limits::MLS_HANDSHAKE_BYTES_MAX
+            );
+        }
+        let request = out.commit.len() + out.group_info.len() + welcome.len();
+        assert!(request + 4 * 1024 <= limits::COMMIT_REQUEST_BYTES_MAX);
+    };
+
+    // Everyone but one device at once.
+    let created = creator
+        .device
+        .create_group(&group, &claimed, &trust)
+        .unwrap();
+    check(&created);
+    creator.device.merge_pending(&group).unwrap();
+
+    // The last device joins the full group.
+    let mut last = client(&server, &user(n - 1), device_id(n - 1));
+    let added = creator
+        .device
+        .add_members(&group, &[claim(&mut last)], &trust)
+        .unwrap();
+    check(&added);
+    creator.device.merge_pending(&group).unwrap();
+    assert_eq!(creator.device.members(&group).unwrap().len(), n);
+}

@@ -44,6 +44,17 @@ pub async fn post<B: Serialize, R: DeserializeOwned>(
     suffix: &str,
     body: &B,
 ) -> ApiResult<R> {
+    post_limited(state, destination, suffix, body, http::MAX_RESPONSE_BYTES).await
+}
+
+/// Like [`post`] with a custom response size limit.
+pub async fn post_limited<B: Serialize, R: DeserializeOwned>(
+    state: &AppState,
+    destination: &str,
+    suffix: &str,
+    body: &B,
+    max_response: usize,
+) -> ApiResult<R> {
     let cfg = &state.config.federation;
     cfg.check(destination)?;
     let doc = state.federation.discovery.get(cfg, destination).await?;
@@ -91,12 +102,13 @@ pub async fn post<B: Serialize, R: DeserializeOwned>(
         map.insert(name, value);
     }
 
-    let (status, response) = http::send(
+    let (status, response) = http::send_limited(
         cfg.insecure_http,
         reqwest::Method::POST,
         &url,
         map,
         Some(body),
+        max_response,
     )
     .await?;
     if status.is_success() {

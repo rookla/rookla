@@ -1590,3 +1590,43 @@ async fn key_rotation_recertifies_devices(db: PgPool) {
     );
     assert_eq!(packages(pool).await, 0);
 }
+
+/// Commits and key package uploads grow with the group and the
+/// ciphersuite, so they get larger body limits than the default 64 KiB.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn mls_endpoints_accept_large_bodies(db: PgPool) {
+    let server = spawn(db).await;
+    let alice = server.register("alice").await;
+    let big = "A".repeat(512 * 1024);
+
+    // Unknown channel and device: the body was read, the handler said no.
+    let (status, body) = server
+        .call(
+            Method::POST,
+            "/channels/1/mls/commit",
+            Some(&alice.token),
+            Some(json!({ "commit": big, "group_info": "x", "device_id": "1" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = server
+        .call(
+            Method::POST,
+            "/users/@me/devices/1/key-packages",
+            Some(&alice.token),
+            Some(json!({ "key_packages": ["A".repeat(200 * 1024)] })),
+        )
+        .await;
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+
+    // Other endpoints keep the default.
+    let (status, body) = server
+        .call(
+            Method::PATCH,
+            "/users/@me",
+            Some(&alice.token),
+            Some(json!({ "display_name": big })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+}

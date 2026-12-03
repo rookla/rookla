@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -59,7 +59,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/users/@me/devices/{device_id}", delete(delete_device))
         .route(
             "/users/@me/devices/{device_id}/key-packages",
-            post(upload_key_packages),
+            post(upload_key_packages)
+                .layer(DefaultBodyLimit::max(limits::KEY_PACKAGE_UPLOAD_BYTES_MAX)),
         )
         .route("/users/@me/mls/welcomes", get(list_welcomes))
         .route(
@@ -81,7 +82,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/channels/{channel_id}/mls/members", get(channel_members))
         .route("/channels/{channel_id}/mls/devices", post(channel_devices))
         .route("/channels/{channel_id}/mls/claim", post(channel_claim))
-        .route("/channels/{channel_id}/mls/commit", post(commit))
+        .route(
+            "/channels/{channel_id}/mls/commit",
+            post(commit).layer(DefaultBodyLimit::max(limits::COMMIT_REQUEST_BYTES_MAX)),
+        )
         .route("/channels/{channel_id}/mls/deleted", get(tombstones))
         .route("/s2s/keys/query", post(s2s_query))
         .route("/s2s/keys/claim", post(s2s_claim))
@@ -610,7 +614,15 @@ async fn claim_keys(
             users: users.clone(),
             exclude_device: exclude.filter(|e| e.user.server_name() == server).cloned(),
         };
-        match s2s::post::<_, KeysClaimResponse>(state, &server, "/s2s/keys/claim", &req).await {
+        let res = s2s::post_limited::<_, KeysClaimResponse>(
+            state,
+            &server,
+            "/s2s/keys/claim",
+            &req,
+            limits::KEY_CLAIM_RESPONSE_BYTES_MAX,
+        )
+        .await;
+        match res {
             Ok(res) => out.extend(
                 res.key_packages
                     .into_iter()
@@ -1002,8 +1014,12 @@ async fn commit(
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
     let dm = encrypted_channel(&state, channel_id, me).await?;
     check_sender_device(&state, me, req.device_id).await?;
-    check_size(&req.commit, limits::MLS_MESSAGE_BYTES_MAX, "commit")?;
-    check_size(&req.group_info, limits::MLS_MESSAGE_BYTES_MAX, "group_info")?;
+    check_size(&req.commit, limits::MLS_HANDSHAKE_BYTES_MAX, "commit")?;
+    check_size(
+        &req.group_info,
+        limits::MLS_HANDSHAKE_BYTES_MAX,
+        "group_info",
+    )?;
 
     let group_id = group_id(&state.config.server_name, channel_id, dm.is_dm());
     let framing = inspect::message(&req.commit)
@@ -1036,7 +1052,7 @@ async fn commit(
     let mut recipients = Vec::with_capacity(req.welcome_recipients.len());
     match &req.welcome {
         Some(welcome) => {
-            check_size(welcome, limits::MLS_MESSAGE_BYTES_MAX, "welcome")?;
+            check_size(welcome, limits::MLS_HANDSHAKE_BYTES_MAX, "welcome")?;
             if !inspect::is_welcome(welcome) {
                 return Err(bad("invalid_welcome", "not an MLS welcome"));
             }
@@ -1165,7 +1181,7 @@ pub async fn store_application_message(
     let data = message.data.as_str();
     let device_id = message.device_id;
     let edit = message.edit;
-    check_size(data, limits::MLS_MESSAGE_BYTES_MAX, "data")?;
+    check_size(data, limits::MLS_APPLICATION_BYTES_MAX, "data")?;
     // Every message commits to its body, so reports can be verified.
     let franking_tag = message.franking_tag.as_deref().ok_or_else(|| {
         bad(

@@ -36,12 +36,27 @@ pub mod limits {
     pub const KEY_PACKAGES_MAX: usize = 100;
     /// Key packages per upload request.
     pub const KEY_PACKAGES_PER_UPLOAD: usize = 50;
-    /// Encoded size of one key package.
-    pub const KEY_PACKAGE_BYTES_MAX: usize = 4 * 1024;
+    /// Encoded size of one key package. A post-quantum one is about 4 KB.
+    pub const KEY_PACKAGE_BYTES_MAX: usize = 8 * 1024;
     /// Users per key claim or query request.
     pub const USERS_PER_QUERY: usize = 10;
-    /// Encoded size of an MLS message, welcome or group info.
-    pub const MLS_MESSAGE_BYTES_MAX: usize = 48 * 1024;
+    /// Encoded size of an encrypted application message.
+    pub const MLS_APPLICATION_BYTES_MAX: usize = 48 * 1024;
+    /// Encoded size of a commit, welcome or group info. These carry about
+    /// one key package's worth of data per device (the ratchet tree, or the
+    /// key packages of added devices), so the bound follows from the
+    /// largest group.
+    pub const MLS_HANDSHAKE_BYTES_MAX: usize =
+        CHANNEL_DEVICES_MAX * KEY_PACKAGE_BYTES_MAX + 16 * 1024;
+    /// Body of a commit request: commit, group info and welcome.
+    pub const COMMIT_REQUEST_BYTES_MAX: usize = 3 * MLS_HANDSHAKE_BYTES_MAX + 16 * 1024;
+    /// Body of a key package upload.
+    pub const KEY_PACKAGE_UPLOAD_BYTES_MAX: usize =
+        KEY_PACKAGES_PER_UPLOAD * (KEY_PACKAGE_BYTES_MAX + 16) + 4 * 1024;
+    /// Response to a key claim between servers: one key package and
+    /// certificate per device of the claimed users.
+    pub const KEY_CLAIM_RESPONSE_BYTES_MAX: usize =
+        USERS_PER_QUERY * DEVICES_MAX * (KEY_PACKAGE_BYTES_MAX + 2 * 1024);
     /// Encrypted application messages may lag this many epochs behind the
     /// group's current epoch (clients keep that many past epochs).
     pub const PAST_EPOCHS: u64 = 3;
