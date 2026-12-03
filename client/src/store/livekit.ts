@@ -6,17 +6,19 @@ import {
   ConnectionState,
   createLocalAudioTrack,
   DisconnectReason,
+  LocalAudioTrack,
   Room,
   RoomEvent,
   Track,
   type LocalParticipant,
+  type LocalTrackPublication,
   type Participant,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
 } from "livekit-client";
 
-import type { VoiceDevices, VoiceParticipant, VoiceStatus } from "./voice";
+import type { NoiseSuppression, VoiceDevices, VoiceParticipant, VoiceStatus } from "./voice";
 
 /** What the store needs to know after any room event. */
 export interface RoomSnapshot {
@@ -36,6 +38,8 @@ export interface RoomHandlers {
   isDeafened: () => boolean;
   /** Playback volume (0–1) chosen for a remote participant. */
   volumeOf: (identity: string) => number;
+  /** The currently chosen noise filter. */
+  noise: () => NoiseSuppression;
 }
 
 /** Hidden container for the <audio> elements of remote participants. */
@@ -116,24 +120,66 @@ export function applyVolume(p: RemoteParticipant, volume: number) {
   p.setVolume(volume, Track.Source.ScreenShareAudio);
 }
 
-const CAPTURE = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+/**
+ * Microphone constraints. The browser's noise filter stays on for
+ * "strong" too: RNNoise runs on top of it, and if RNNoise can't start the
+ * call still has the standard filter.
+ */
+function capture(noise: NoiseSuppression) {
+  return { echoCancellation: true, noiseSuppression: noise !== "off", autoGainControl: true };
+}
+
+/** Load the RNNoise code only when someone turns it on. */
+const loadRnnoise = () => import("./noiseSuppression");
+
+/** Adds or removes RNNoise on a microphone track. */
+async function setStrongFilter(track: LocalAudioTrack, on: boolean): Promise<void> {
+  const { RNNOISE_NAME, rnnoiseProcessor } = await loadRnnoise();
+  const active = track.getProcessor()?.name === RNNOISE_NAME;
+  try {
+    if (on && !active) await track.setProcessor(rnnoiseProcessor());
+    else if (!on && active) await track.stopProcessor();
+  } catch (err) {
+    console.warn("noise suppression unavailable", err);
+  }
+}
+
+function micTrack(room: Room): LocalAudioTrack | null {
+  const track = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track;
+  return track instanceof LocalAudioTrack ? track : null;
+}
+
+/** Switches the noise filter of a running call. */
+export async function applyNoise(room: Room, devices: VoiceDevices, noise: NoiseSuppression): Promise<void> {
+  const constraints = capture(noise);
+  // Future microphone tracks of this room.
+  Object.assign((room.options.audioCaptureDefaults ??= {}), constraints);
+  const track = micTrack(room);
+  if (!track) return;
+  if (track.mediaStreamTrack.getSettings().noiseSuppression !== constraints.noiseSuppression) {
+    // Browsers only apply this when the microphone is opened again.
+    const deviceId = devices.audioinput || track.mediaStreamTrack.getSettings().deviceId;
+    await track.restartTrack({ ...constraints, deviceId }).catch((err: unknown) => console.warn("restarting microphone failed", err));
+  }
+  await setStrongFilter(track, noise === "strong");
+}
 
 /**
  * Push-to-talk: publishes the microphone muted, so later key presses only
  * unmute it (no permission prompt or negotiation while talking).
  */
-export async function publishMutedMic(room: Room, devices: VoiceDevices): Promise<void> {
-  const track = await createLocalAudioTrack({ ...CAPTURE, deviceId: devices.audioinput });
+export async function publishMutedMic(room: Room, devices: VoiceDevices, noise: NoiseSuppression): Promise<void> {
+  const track = await createLocalAudioTrack({ ...capture(noise), deviceId: devices.audioinput });
   await track.mute();
   await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
 }
 
 /** Creates a room with the saved devices and wires its events. */
-export function createRoom(devices: VoiceDevices, handlers: RoomHandlers): Room {
+export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handlers: RoomHandlers): Room {
   const room = new Room({
     adaptiveStream: true,
     dynacast: true,
-    audioCaptureDefaults: { ...CAPTURE, deviceId: devices.audioinput },
+    audioCaptureDefaults: { ...capture(noise), deviceId: devices.audioinput },
     videoCaptureDefaults: { deviceId: devices.videoinput },
     audioOutput: { deviceId: devices.audiooutput },
   });
@@ -148,6 +194,13 @@ export function createRoom(devices: VoiceDevices, handlers: RoomHandlers): Room 
         if (handlers.isDeafened()) pub.setEnabled(false);
       }
       handlers.onChange();
+    })
+    .on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+      // Every new microphone track (first publish, republish after a
+      // reconnect) gets the strong filter if it is chosen.
+      if (pub.source === Track.Source.Microphone && pub.track instanceof LocalAudioTrack && handlers.noise() === "strong") {
+        void setStrongFilter(pub.track, true);
+      }
     })
     .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
       track.detach().forEach((el) => el.remove());

@@ -50,14 +50,21 @@ function saveDevices(devices: VoiceDevices) {
 /** How my microphone transmits. */
 export type InputMode = "voice" | "ptt";
 
+/**
+ * Background noise filtering of my microphone: none, the browser's own
+ * filter, or RNNoise on top of it.
+ */
+export type NoiseSuppression = "off" | "standard" | "strong";
+
 export interface InputSettings {
   mode: InputMode;
   /** `KeyboardEvent.code` of the push-to-talk key. */
   pttKey: string;
+  noise: NoiseSuppression;
 }
 
 const INPUT_KEY = "rookla.voice.input";
-const DEFAULT_INPUT: InputSettings = { mode: "voice", pttKey: "Backquote" };
+const DEFAULT_INPUT: InputSettings = { mode: "voice", pttKey: "Backquote", noise: "standard" };
 
 export function loadInput(): InputSettings {
   try {
@@ -194,8 +201,9 @@ export const useVoice = create<VoiceState>((set, get) => {
         const [grant, lk] = await Promise.all([preGrant ?? api.joinVoice(channel.id), loadLiveKit()]);
         if (gen !== generation) return;
         const server = serverOf(channel.key);
-        room = lk.createRoom(loadDevices(), {
+        room = lk.createRoom(loadDevices(), get().input.noise, {
           onChange: () => void refresh(),
+          noise: () => get().input.noise,
           isDeafened: () => get().deafened,
           volumeOf: (identity) => get().volumeOf(server, identity),
           onDisconnected: (removed) => {
@@ -223,7 +231,7 @@ export const useVoice = create<VoiceState>((set, get) => {
           // first key press doesn't wait for the prompt.
           const ptt = get().input.mode === "ptt";
           const r = room;
-          void (ptt ? lk.publishMutedMic(r, loadDevices()) : r.localParticipant.setMicrophoneEnabled(true))
+          void (ptt ? lk.publishMutedMic(r, loadDevices(), get().input.noise) : r.localParticipant.setMicrophoneEnabled(true))
             .catch((err: unknown) => set({ error: voiceError("voice_mic_denied", err) }))
             .then(refresh);
         }
@@ -323,6 +331,9 @@ export const useVoice = create<VoiceState>((set, get) => {
       set({ input, pttActive: false });
       clearTimeout(pttRelease);
       const { room, deafened, canSpeak } = get();
+      if (room && before.noise !== input.noise) {
+        await (await loadLiveKit()).applyNoise(room, loadDevices(), input.noise);
+      }
       if (!room || before.mode === input.mode) return;
       if (input.mode === "ptt") {
         // Talking stops until the key is pressed; an explicit mute carries over.

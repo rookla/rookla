@@ -641,7 +641,18 @@
     "pressKey": "Press a key…",
     "pttWindowOnly": "Works while this window is focused.",
     "pttHint": "Hold {{key}} to talk",
-    "transmitting": "Transmitting…"
+    "transmitting": "Transmitting…",
+    "noise": "Noise suppression",
+    "noiseModes": {
+      "off": "Off",
+      "standard": "Standard",
+      "strong": "Strong (RNNoise)"
+    },
+    "noiseHints": {
+      "off": "Your microphone is sent unfiltered, e.g. for music or a studio microphone.",
+      "standard": "The browser's built-in filter. Removes steady noise like fans.",
+      "strong": "Also filters typing, clicks and street noise. Runs on this device and uses a little more CPU."
+    }
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

@@ -14,6 +14,7 @@ import {
   loadDevices,
   useVoice,
   type InputMode,
+  type NoiseSuppression,
   type VoiceDevices,
   type VoiceParticipant,
 } from "../../store/voice";
@@ -968,6 +969,21 @@ function InputSettingsFields() {
           <span className="muted small">{t("voice.pttWindowOnly")}</span>
         </div>
       )}
+      <fieldset className="kind-choice">
+        <legend>{t("voice.noise")}</legend>
+        {(["off", "standard", "strong"] as NoiseSuppression[]).map((noise) => (
+          <label key={noise} className="radio">
+            <input
+              type="radio"
+              name="voice-noise"
+              checked={input.noise === noise}
+              onChange={() => void setInput({ ...input, noise })}
+            />
+            {t(`voice.noiseModes.${noise}`)}
+          </label>
+        ))}
+      </fieldset>
+      <p className="muted small">{t(`voice.noiseHints.${input.noise}`)}</p>
     </>
   );
 }

@@ -15,6 +15,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "i18next": "^27.2.10",
     "i18next-browser-languagedetector": "^8.3.1",
     "jsqr": "^1.4.0",

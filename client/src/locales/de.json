@@ -641,7 +641,18 @@
     "pressKey": "Taste drücken…",
     "pttWindowOnly": "Funktioniert, solange dieses Fenster im Vordergrund ist.",
     "pttHint": "{{key}} gedrückt halten zum Sprechen",
-    "transmitting": "Übertrage…"
+    "transmitting": "Übertrage…",
+    "noise": "Rauschunterdrückung",
+    "noiseModes": {
+      "off": "Aus",
+      "standard": "Standard",
+      "strong": "Stark (RNNoise)"
+    },
+    "noiseHints": {
+      "off": "Dein Mikrofon wird ungefiltert übertragen, z. B. für Musik oder ein Studiomikrofon.",
+      "standard": "Der eingebaute Filter des Browsers. Entfernt gleichmäßiges Rauschen wie Lüfter.",
+      "strong": "Filtert zusätzlich Tippen, Klicks und Straßenlärm. Läuft auf diesem Gerät und braucht etwas mehr CPU."
+    }
   },
   "e2ee": {
     "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",

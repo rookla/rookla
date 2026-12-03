@@ -22,10 +22,10 @@ describe("voice", () => {
   });
 
   it("push-to-talk does nothing in voice activity mode or while muted", () => {
-    useVoice.setState({ input: { mode: "voice", pttKey: "KeyT" }, canSpeak: true });
+    useVoice.setState({ input: { mode: "voice", pttKey: "KeyT", noise: "standard" }, canSpeak: true });
     useVoice.getState().setPtt(true);
     expect(useVoice.getState().pttActive).toBe(false);
-    useVoice.setState({ input: { mode: "ptt", pttKey: "KeyT" }, pttMuted: true });
+    useVoice.setState({ input: { mode: "ptt", pttKey: "KeyT", noise: "standard" }, pttMuted: true });
     useVoice.getState().setPtt(true);
     expect(useVoice.getState().pttActive).toBe(false);
   });
