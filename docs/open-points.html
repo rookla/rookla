@@ -113,8 +113,8 @@ const ITEMS = [
     note: "TOTP only for now. Passkeys (webauthn-rs) would be phishing-resistant; check Tauri WebView support on Windows/macOS/Linux first." },
   { area: "Accounts", status: "open", priority: "low", title: "Require 2FA for operators / ask for the code on account deletion",
     note: "Optional server setting to force 2FA for ROOKLA_ADMINS; account deletion currently only asks for the password." },
-  { area: "Accounts", status: "open", priority: "low", title: "Browser e2e check of the 2FA and reset flows",
-    note: "Server flows are covered by integration tests (tests/two_factor.rs); the login steps, settings and admin UI were not clicked through yet." },
+  { area: "Accounts", status: "done", priority: "low", title: "Browser e2e check of the 2FA and reset flows",
+    note: "Done: clicked through in Chrome: login with wrong/right TOTP and recovery code, turning 2FA off and on (QR, recovery codes dialog), admin reset link → reset page → 2FA step, temporary password → forced change (same password refused)." },
 
   // ---------------------------------------------------------------- M3 moderation (leftovers)
   { area: "Moderation (M3)", status: "open", priority: "high", title: "Share guard state and rate limits across nodes",
