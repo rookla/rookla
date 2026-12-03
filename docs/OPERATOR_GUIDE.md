@@ -144,7 +144,7 @@ network so it can't be reached around the proxy.
 Back up together, at the same point in time if possible:
 
 1. PostgreSQL: `pg_dump -Fc rookla > rookla-$(date +%F).dump`
-   (restore with `pg_restore -d rookla --clean rookla-….dump`).
+   (restore with `pg_restore -d rookla --clean rookla-<date>.dump`).
 2. The data directory: `signing.key`, `retired_keys.json` and, with local storage, `uploads/`.
    With S3 storage, enable versioning or replication on the bucket.
 
@@ -155,6 +155,39 @@ E2EE clients repair group state by re-joining, but messages encrypted in
 the meantime may not be readable.
 
 Test a restore on a second machine from time to time.
+
+### Nightly backups with restic (Docker Compose install)
+
+`deploy/backup/` has a script and systemd units for installs made with
+`deploy/install.sh` (install steps at the top of the script). Every night
+it dumps the database, backs up the dump, `.env` and the configuration,
+and the volumes (`data` with the signing key and uploads, Caddy's
+certificates, and the monitoring data if present) into a restic
+repository (default `/backup/restic`, ideally a second disk), keeps 7
+daily, 4 weekly and 12 monthly snapshots, and verifies a sample of the
+stored data. With a URL in `/etc/rookla-backup/push-url` (an Uptime Kuma
+push monitor) it reports success or failure.
+
+The repository is encrypted: without `/etc/rookla-backup/restic-password`
+the backups are useless, so keep a copy of the password elsewhere. A copy
+of the repository on another machine (`restic copy`, or rsync of
+`/backup/restic`) also protects against losing the whole server.
+
+Restore (as root):
+
+```sh
+rookla-backup snapshots                        # pick a snapshot id
+rookla-backup restore <id> --target /root/restore
+cd /opt/rookla && docker compose stop rookla
+# Database:
+docker compose exec -T postgres pg_restore -U rookla -d rookla --clean --if-exists   < /root/restore/var/lib/rookla-backup/rookla.dump
+# Data volume (signing key, uploads):
+cp -a /root/restore/var/lib/docker/volumes/rookla_data/_data/.   "$(docker volume inspect -f '{{.Mountpoint}}' rookla_data)/"
+docker compose up -d
+```
+
+On a new machine, run `install.sh` with the restored `.env` in
+`/opt/rookla` first, then restore the database and the volume as above.
 
 ## Upgrades
 

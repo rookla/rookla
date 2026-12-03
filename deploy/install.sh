@@ -224,9 +224,13 @@ volumes:
 
 networks:
   internal:
+    # IPv6 too, so that Docker forwards IPv6 clients with their own address
+    # (without it, a proxy makes them all appear as one internal address).
+    enable_ipv6: true
     ipam:
       config:
         - subnet: 172.31.255.0/24
+        - subnet: fd52:6f6f:6b6c:a::/64
 EOF
 
 {

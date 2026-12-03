@@ -1,0 +1,73 @@
+#!/bin/bash
+# Nightly backup of the Rookla server into the restic repository on /backup.
+#
+#   rookla-backup            back up, apply retention, check the repository
+#   rookla-backup snapshots  list backups (any restic command works)
+#
+# Restore: see docs/OPERATOR_GUIDE.md, "Backups".
+#
+# Install (as root): copy this file to /usr/local/bin, the .service and
+# .timer to /etc/systemd/system, put a password into
+# /etc/rookla-backup/restic-password (mode 600, keep a copy elsewhere!),
+# then: systemctl enable --now rookla-backup.timer
+# Set RESTIC_REPOSITORY to back up elsewhere (default /backup/restic).
+set -euo pipefail
+
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-/backup/restic}"
+export RESTIC_PASSWORD_FILE=/etc/rookla-backup/restic-password
+DIR=/opt/rookla
+STAGE=/var/lib/rookla-backup
+PUSH_URL_FILE=/etc/rookla-backup/push-url
+
+if [ "$#" -gt 0 ]; then
+  exec restic "$@"
+fi
+
+push() { # status message: report to Uptime Kuma's push monitor, if set up
+  if [ -s "$PUSH_URL_FILE" ]; then
+    curl -fsS -m 10 -o /dev/null --get --data-urlencode "status=$1" \
+      --data-urlencode "msg=$2" "$(cat "$PUSH_URL_FILE")" || true
+  fi
+}
+trap 'push down "backup failed (line $LINENO)"' ERR
+
+if [ ! -d "$RESTIC_REPOSITORY" ]; then
+  restic init
+fi
+
+rm -rf "$STAGE"
+mkdir -p -m 700 "$STAGE"
+cd "$DIR"
+
+# Database: a consistent dump while the server runs.
+docker compose exec -T postgres pg_dump -U rookla -Fc rookla > "$STAGE/rookla.dump"
+test -s "$STAGE/rookla.dump"
+
+# Volumes (signing key, uploads, certificates, monitoring data), read from
+# Docker's volume directories.
+VOLUMES=()
+for v in rookla_data rookla_caddy-data rookla-monitoring_uptime-kuma rookla-monitoring_beszel; do
+  if path=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null); then
+    VOLUMES+=("$path")
+  fi
+done
+
+# Settings and configuration.
+FILES=()
+for f in .env docker-compose.yml Caddyfile livekit.yaml sites monitoring; do
+  if [ -e "$DIR/$f" ]; then
+    FILES+=("$DIR/$f")
+  fi
+done
+
+restic backup --quiet --tag rookla "$STAGE" "${FILES[@]}" "${VOLUMES[@]}"
+rm -rf "$STAGE"
+
+restic forget --quiet --tag rookla --prune \
+  --keep-daily 7 --keep-weekly 4 --keep-monthly 12
+# Verify the repository and re-read a sample of the stored data.
+restic check --quiet --read-data-subset=5%
+
+summary=$(restic snapshots --json --latest 1 | jq -r '.[-1] | "\(.short_id) \(.time[0:19])"')
+push up "ok $summary"
+echo "backup ok: $summary"

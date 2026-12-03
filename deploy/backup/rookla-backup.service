@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Rookla server (restic)
+After=docker.service
+Requires=docker.service
+RequiresMountsFor=/backup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rookla-backup
+Nice=10
+IOSchedulingClass=idle
