@@ -15,6 +15,7 @@ import {
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
 import { Avatar, Modal, onTabListKey } from "../common";
+import { AvatarCropper } from "./AvatarCropper";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyData } from "./MyData";
 import { MyFiles, StorageUsage } from "./MyFiles";
@@ -154,12 +155,16 @@ function useHomeApi(): ApiClient {
   return api;
 }
 
+const AVATAR_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
 function AvatarEditor() {
   const { t } = useTranslation();
   const api = useHomeApi();
   const me = useChat((s) => s.me);
   const input = useRef<HTMLInputElement>(null);
-  const { error, busy, run } = useAction();
+  const { error, busy, run, setError } = useAction();
+  const [picked, setPicked] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   const apply = (user: User) =>
     useChat.setState((s) => ({
@@ -167,10 +172,43 @@ function AvatarEditor() {
       meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
     }));
 
+  const pick = (file: File | undefined) => {
+    if (!file) return;
+    if (!AVATAR_TYPES.includes(file.type)) {
+      setError(t("account.avatarWrongType"));
+      return;
+    }
+    setError(null);
+    setPicked(file);
+  };
+
   if (!me) return null;
   return (
-    <div className="avatar-editor">
-      <Avatar name={me.display_name} user={me} size={64} />
+    <div
+      className={dragging ? "avatar-editor dragging" : "avatar-editor"}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        pick(e.dataTransfer.files[0]);
+      }}
+    >
+      <button
+        type="button"
+        className="avatar-pick"
+        disabled={busy}
+        onClick={() => input.current?.click()}
+        aria-label={t("account.avatarChange")}
+      >
+        <Avatar name={me.display_name} user={me} size={64} />
+      </button>
       <div className="stack">
         <div className="actions start">
           <button type="button" className="secondary" disabled={busy} onClick={() => input.current?.click()}>
@@ -188,14 +226,24 @@ function AvatarEditor() {
       <input
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp"
+        accept={AVATAR_TYPES.join(",")}
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = "";
-          if (file) void run(async () => apply(await setAvatar(api, file)));
+          pick(file);
         }}
       />
+      {picked && (
+        <AvatarCropper
+          file={picked}
+          onCancel={() => setPicked(null)}
+          onSave={(image) => {
+            setPicked(null);
+            void run(async () => apply(await setAvatar(api, image)));
+          }}
+        />
+      )}
     </div>
   );
 }
