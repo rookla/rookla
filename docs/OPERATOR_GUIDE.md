@@ -61,6 +61,23 @@ builds `rookla-server:local` and `rookla-web:local`
 (`deploy/web-source.Dockerfile`), copies `website/` to `/opt/rookla/site`
 and re-runs `install.sh`.
 
+### With a separate service user
+
+If `/opt/rookla` belongs to a service user (e.g. `rookla`, in the `docker`
+group) that your login can't read, a plain `cd /opt/rookla` fails before
+`sudo` comes into play. Run the whole command as that user instead:
+
+```sh
+sudo -u rookla nano /opt/rookla/.env                          # edit settings
+sudo -u rookla docker compose --project-directory /opt/rookla up -d
+sudo -u rookla sh -c 'cd /opt/rookla && docker compose logs -f rookla'
+sudo -u rookla sh -c 'cd /opt/rookla && docker compose exec rookla rookla-server reset-password <name>'
+sudo -u rookla sh /opt/rookla/src/deploy/update-from-source.sh
+```
+
+Every `cd /opt/rookla && docker compose …` in this guide works the same
+way. Settings in `.env` take effect after `docker compose up -d`.
+
 The rest of this guide explains the parts for custom setups.
 
 ## What a server consists of
