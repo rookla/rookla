@@ -28,6 +28,6 @@ pub fn random_token(bytes: usize) -> anyhow::Result<String> {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }

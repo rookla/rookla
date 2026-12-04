@@ -180,7 +180,7 @@ pub struct AccessClaims {
 /// A new random refresh token and the hash to store for it.
 pub fn new_refresh_token() -> Result<(String, Vec<u8>)> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
     let token = URL_SAFE_NO_PAD.encode(bytes);
     let hash = hash_refresh_token(&token);
     Ok((token, hash))

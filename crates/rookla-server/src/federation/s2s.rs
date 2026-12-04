@@ -73,7 +73,7 @@ pub async fn post_limited<B: Serialize, R: DeserializeOwned>(
     let body = serde_json::to_vec(body).map_err(anyhow::Error::from)?;
     let timestamp = OffsetDateTime::now_utc().unix_timestamp();
     let mut rid = [0u8; 16];
-    getrandom::getrandom(&mut rid).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut rid).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
     let request_id = URL_SAFE_NO_PAD.encode(rid);
     let origin = &state.config.server_name;
     let input = s2s_signing_input(

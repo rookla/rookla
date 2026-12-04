@@ -935,7 +935,7 @@ pub fn new_registration_invite_code() -> anyhow::Result<String> {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

@@ -39,7 +39,7 @@ pub fn issue(
     audience: &str,
 ) -> ApiResult<String> {
     let mut jti = [0u8; 16];
-    getrandom::getrandom(&mut jti).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut jti).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
     let build = || -> Result<Claims, pasetors::errors::Error> {
         let mut claims = Claims::new_expires_in(&TOKEN_TTL)?;
         claims.issuer(&state.config.server_name)?;

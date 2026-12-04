@@ -17,7 +17,7 @@ const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 pub fn generate_secret() -> Result<Vec<u8>> {
     let mut secret = vec![0u8; SECRET_LEN];
-    getrandom::getrandom(&mut secret).map_err(|e| anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut secret).map_err(|e| anyhow!("rng failed: {e}"))?;
     Ok(secret)
 }
 
@@ -112,7 +112,7 @@ pub fn generate_recovery_codes() -> Result<Vec<String>> {
     let mut codes = Vec::with_capacity(RECOVERY_CODE_COUNT);
     for _ in 0..RECOVERY_CODE_COUNT {
         let mut bytes = [0u8; 10];
-        getrandom::getrandom(&mut bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
+        getrandom::fill(&mut bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
         let chars: String = bytes
             .iter()
             // The slight modulo bias doesn't matter at 49+ bits.
