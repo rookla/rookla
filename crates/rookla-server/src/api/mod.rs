@@ -3,7 +3,7 @@
 pub mod account;
 pub mod admin;
 pub mod attachments;
-pub(crate) mod auth;
+pub mod auth;
 pub mod avatars;
 pub mod categories;
 mod channels;

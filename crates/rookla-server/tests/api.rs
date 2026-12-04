@@ -143,6 +143,46 @@ async fn auth_lifecycle(db: PgPool) {
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
+    // An expired rotated token is inert: presenting it must not revoke the
+    // live session, and cleanup removes it.
+    let carol = srv.register("carol").await;
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&carol.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let live: TokenResponse = serde_json::from_value(b).unwrap();
+    sqlx::query("UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE used_at IS NOT NULL")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&carol.refresh)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/refresh",
+            None,
+            Some(refresh(&live.refresh_token)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let removed = rookla_server::api::auth::purge_expired(&srv.state)
+        .await
+        .unwrap();
+    assert!(removed >= 1);
+
     // Logout revokes the refresh token.
     let bob = srv.register("bob").await;
     let (s, _) = srv

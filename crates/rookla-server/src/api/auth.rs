@@ -358,6 +358,11 @@ pub async fn refresh(
         return Err(invalid_refresh_token());
     };
 
+    // Expiry comes first: an expired token is inert, so a stolen old copy
+    // must not be able to end the live session through reuse detection.
+    if expires_at < OffsetDateTime::now_utc() {
+        return Err(invalid_refresh_token());
+    }
     if used_at.is_some() {
         // A rotated token was presented again: someone else has a copy.
         // Revoke the whole family so both parties must log in again.
@@ -368,9 +373,6 @@ pub async fn refresh(
         tx.commit().await?;
         tracing::warn!(user_id, "refresh token reuse detected, family revoked");
         state.guard.revoke_session(sf(user_id), sf(family_id));
-        return Err(invalid_refresh_token());
-    }
-    if expires_at < OffsetDateTime::now_utc() {
         return Err(invalid_refresh_token());
     }
     if state.guard.is_suspended(sf(user_id)) {
@@ -384,6 +386,33 @@ pub async fn refresh(
     let tokens = issue_tokens(&state, &mut tx, sf(user_id), sf(family_id)).await?;
     tx.commit().await?;
     Ok(Json(tokens))
+}
+
+/// Deletes expired refresh tokens (rotated ones stay until then for reuse
+/// detection) and expired password reset tokens.
+pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
+    let tokens = sqlx::query("DELETE FROM refresh_tokens WHERE expires_at < now()")
+        .execute(&state.db)
+        .await?;
+    let resets = sqlx::query("DELETE FROM password_resets WHERE expires_at < now()")
+        .execute(&state.db)
+        .await?;
+    Ok(tokens.rows_affected() + resets.rows_affected())
+}
+
+/// Runs [`purge_expired`] every few hours.
+pub fn spawn_background(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        loop {
+            tick.tick().await;
+            match purge_expired(&state).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed expired auth tokens"),
+                Err(e) => tracing::warn!(error = %e.message, "auth token cleanup failed"),
+            }
+        }
+    });
 }
 
 pub async fn logout(
