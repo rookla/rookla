@@ -177,7 +177,9 @@ impl Config {
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     /// | `ROOKLA_REPORT_RETENTION` | `365d` (`off` keeps closed reports) |
     pub fn from_env() -> Result<Self> {
-        let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080");
+        // Federation compares server names lowercased (origins, token
+        // issuers, handles), so the own name must be lowercase as well.
+        let server_name = env_or("ROOKLA_SERVER_NAME", "localhost:8080").to_ascii_lowercase();
         validate_server_name(&server_name)
             .with_context(|| format!("invalid ROOKLA_SERVER_NAME {server_name:?}"))?;
 

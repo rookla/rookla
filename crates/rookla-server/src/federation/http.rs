@@ -52,19 +52,47 @@ pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // Translation prefixes reach an embedded IPv4 address, which must
+            // pass the IPv4 check (64:ff9b::a9fe:a9fe is 169.254.169.254
+            // behind a NAT64 gateway).
+            if let Some(v4) = embedded_v4(v6) {
                 return is_public_v4(v4);
             }
-            let seg0 = v6.segments()[0];
+            let seg = v6.segments();
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00 // unique local fc00::/7
-                || (seg0 & 0xffc0) == 0xfe80 // link local fe80::/10
-                || (seg0 == 0x2001 && v6.segments()[1] == 0x0db8) // documentation
-                || v6 == Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0)) // NAT64 prefix root
+                || (seg[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // link local fe80::/10
+                || (seg[0] & 0xffc0) == 0xfec0 // site local fec0::/10
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                || (seg[0] == 0x2001 && seg[1] == 0) // Teredo 2001::/32 (obfuscated IPv4)
+                || (seg[0] == 0x64 && seg[1] == 0xff9b) // other NAT64, e.g. local-use 64:ff9b:1::/48
+                || (seg[0] == 0x100 && seg[1..4] == [0, 0, 0])) // discard 100::/64
         }
     }
+}
+
+/// The IPv4 address embedded in an IPv4-mapped (::ffff:0:0/96),
+/// IPv4-compatible (::/96), well-known NAT64 (64:ff9b::/96) or 6to4
+/// (2002::/16) address.
+fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    let seg = v6.segments();
+    let o = v6.octets();
+    let tail = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    if seg[..6] == [0; 6] && !v6.is_loopback() && !v6.is_unspecified() {
+        return Some(tail);
+    }
+    if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return Some(tail);
+    }
+    if seg[0] == 0x2002 {
+        return Some(Ipv4Addr::new(o[2], o[3], o[4], o[5]));
+    }
+    None
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
@@ -116,10 +144,15 @@ pub async fn send_limited(
 
     let addrs: Vec<SocketAddr> = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| OutboundError::Resolve)?
-            .collect(),
+        // The client's timeouts don't cover resolution, so bound it here.
+        Err(_) => tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| OutboundError::Resolve)?
+        .map_err(|_| OutboundError::Resolve)?
+        .collect(),
     };
     if addrs.is_empty() {
         return Err(OutboundError::Resolve);
@@ -188,10 +221,27 @@ mod tests {
             "fe80::1",
             "fd00::1",
             "::ffff:127.0.0.1",
+            "::7f00:1",
+            "::a9fe:a9fe",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::a00:1",
+            "2002:a9fe:a9fe::1",
+            "2002:7f00:1::",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "fec0::1",
+            "100::1",
         ] {
             assert!(!is_public(bad.parse().unwrap()), "{bad} must be refused");
         }
-        for good in ["1.1.1.1", "93.184.216.34", "2606:4700::1111"] {
+        for good in [
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700::1111",
+            "64:ff9b::101:101",
+            "2002:101:101::1",
+        ] {
             assert!(is_public(good.parse().unwrap()), "{good} must be allowed");
         }
     }

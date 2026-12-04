@@ -344,6 +344,27 @@ async fn dm_blocks_are_retried(db: PgPool) {
         .unwrap();
     assert_eq!(count, 1);
 
+    // While a worker sends the queued row, a newer state is queued behind
+    // it instead of racing it.
+    sqlx::query("UPDATE federation_outbox SET claimed_until = now() + interval '5 minutes'")
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    block(Method::DELETE).await;
+    let (body, due): (String, bool) = sqlx::query_as(
+        "SELECT body, next_attempt_at <= now() AND claimed_until > now() FROM federation_outbox",
+    )
+    .fetch_one(&b.state.db)
+    .await
+    .unwrap();
+    assert!(body.contains("\"blocked\":false"), "{body}");
+    assert!(due, "goes out right after the in-flight one");
+    sqlx::query("UPDATE federation_outbox SET claimed_until = NULL")
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    block(Method::PUT).await;
+
     // Failed retries back off.
     sqlx::query("UPDATE federation_outbox SET next_attempt_at = now()")
         .execute(&b.state.db)

@@ -21,6 +21,8 @@ const TTL: Duration = Duration::from_secs(10 * 60);
 /// Minimum time between forced refetches (unknown key ids), so a peer
 /// cannot make us hammer another server.
 const MIN_REFRESH: Duration = Duration::from_secs(30);
+/// Most servers kept in the cache.
+const MAX_ENTRIES: usize = 1024;
 
 struct Entry {
     fetched: Instant,
@@ -78,6 +80,20 @@ impl DiscoveryCache {
             return Err(bad_peer("discovery document is for a different server"));
         }
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Server names come from unauthenticated requests: keep the cache
+        // bounded by dropping stale entries, then the oldest one.
+        if entries.len() >= MAX_ENTRIES && !entries.contains_key(server) {
+            entries.retain(|_, e| e.fetched.elapsed() < TTL);
+            if entries.len() >= MAX_ENTRIES {
+                let oldest = entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.fetched)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    entries.remove(&oldest);
+                }
+            }
+        }
         entries.insert(
             server.to_owned(),
             Entry {

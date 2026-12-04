@@ -69,14 +69,12 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 /// Records a one-time identifier. Returns false if it was already used.
+/// Expired ones are removed by [`delete_expired_nonces`] in the background.
 pub async fn consume_nonce(
-    db: impl PgExecutor<'_> + Copy,
+    db: impl PgExecutor<'_>,
     nonce: &str,
     expires_at: OffsetDateTime,
 ) -> ApiResult<bool> {
-    sqlx::query("DELETE FROM federation_nonces WHERE expires_at < now()")
-        .execute(db)
-        .await?;
     let inserted = sqlx::query(
         "INSERT INTO federation_nonces (nonce, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -85,6 +83,14 @@ pub async fn consume_nonce(
     .execute(db)
     .await?;
     Ok(inserted.rows_affected() == 1)
+}
+
+/// Removes one-time identifiers whose request or token has expired.
+pub async fn delete_expired_nonces(db: impl PgExecutor<'_>) -> ApiResult<u64> {
+    let deleted = sqlx::query("DELETE FROM federation_nonces WHERE expires_at < now()")
+        .execute(db)
+        .await?;
+    Ok(deleted.rows_affected())
 }
 
 /// Creates or updates the local record of a user from another server.
