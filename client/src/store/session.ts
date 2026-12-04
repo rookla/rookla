@@ -1,0 +1,429 @@
+import { create } from "zustand";
+
+import {
+  ApiClient,
+  clearRemoteSessions,
+  listRemoteServers,
+  loadSession,
+  remoteSessionKey,
+  setRemoteServers,
+} from "../api/client";
+import { fetchWellKnown, normalizeServerUrl } from "../api/discovery";
+import { Gateway, type GatewayStatus } from "../api/gateway";
+import type { ServerEvent } from "../api/types";
+import { keyOf, selectedServer, useChat } from "./chat";
+import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
+import { forgetMembers } from "./members";
+import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
+import { useTyping } from "./typing";
+import { followVoiceMove } from "./voice";
+import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage } from "./notifications";
+
+interface SessionState {
+  /** Client of the home server (the account the user logged in with). */
+  api: ApiClient | null;
+  /** Clients of all connected servers by server name, including home. */
+  clients: Record<string, ApiClient>;
+  gateways: Record<string, Gateway>;
+  /** Gateway status of the home server. */
+  status: GatewayStatus;
+  /** Gateway status per server. */
+  statuses: Record<string, GatewayStatus>;
+  /** Other servers that could not be reached, retried in the background. */
+  remoteFailures: Record<string, RemoteFailure>;
+  /** Retries a failed server right away. */
+  retryRemote: (server: string) => void;
+  /** Reconnects to the home server right away (while it is unreachable). */
+  retryHome: () => void;
+  /** Restores stored sessions on startup. */
+  restore: () => void;
+  /** Discovers the server and logs in or registers. */
+  signIn: (opts: {
+    serverUrl: string;
+    username: string;
+    password: string;
+    displayName?: string;
+    register: boolean;
+    /** Registration invite code (invite-only servers). */
+    invite?: string;
+    /** TOTP or recovery code, after `two_factor_required`. */
+    twoFactorCode?: string;
+    /** Replaces a temporary password, after `password_change_required`. */
+    newPassword?: string;
+  }) => Promise<void>;
+  /** Uses an operator's reset link; returns the account's username. */
+  resetPassword: (serverUrl: string, token: string, newPassword: string) => Promise<string>;
+  signOut: () => Promise<void>;
+  /**
+   * Returns a client for another server, opening a federated session
+   * there (via a token from the home server) if needed.
+   */
+  connectRemote: (server: string) => Promise<ApiClient>;
+}
+
+/** How long signing out waits for servers before finishing locally. */
+const SIGN_OUT_WAIT_MS = 5000;
+
+/** Waits for `promise` (ignoring its outcome), but at most `ms`. */
+export function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+    );
+  });
+}
+
+export interface RemoteFailure {
+  attempts: number;
+  /** When the next automatic attempt runs (ms epoch); null = given up. */
+  retryAt: number | null;
+  message: string;
+}
+
+/** Automatic attempts before waiting for the user to retry. */
+const MAX_REMOTE_ATTEMPTS = 8;
+
+/** Delay before retry `attempt` (1-based): 2 s, 6 s, 18 s, ... up to 5 min. */
+export function remoteRetryDelay(attempt: number): number {
+  return Math.min(2000 * 3 ** (attempt - 1), 5 * 60 * 1000);
+}
+
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Servers reconnected on startup, checked once for leftover content. */
+const restoring = new Set<string>();
+
+/** In-flight remote connections, to avoid opening two sessions at once. */
+const connecting = new Map<string, Promise<ApiClient>>();
+
+export const useSession = create<SessionState>((set, get) => {
+  setPresenceBroadcast((status) => {
+    for (const gateway of Object.values(get().gateways)) gateway.setPresence(status);
+  });
+  function onEvent(api: ApiClient, server: string, event: ServerEvent) {
+    const chat = useChat.getState();
+    chat.apply(event, server);
+    if (event.t === "READY" && server === chat.homeServer) {
+      void startE2ee(api, event.d.user.handle);
+    }
+    handleE2eeEvent(server, event);
+    if (event.t === "READY") {
+      applyLocalMentions(server);
+      decryptUnread();
+    }
+    if (event.t === "READY") {
+      usePresence.getState().ready(server, event.d.guilds, event.d.presences ?? []);
+    } else if (event.t === "GUILD_CREATE") {
+      usePresence.getState().guild(server, event.d);
+    } else if (event.t === "PRESENCE_UPDATE") {
+      usePresence.getState().update(server, event.d);
+      return;
+    }
+    if (event.t === "VOICE_MOVE") {
+      followVoiceMove(api, server, event.d);
+      return;
+    }
+    if (event.t === "TYPING_START") {
+      useTyping.getState().started(server, event.d.channel_id, event.d.user);
+      return;
+    }
+    if (event.t === "MESSAGE_CREATE") {
+      notifyMessage(server, event.d);
+      useTyping.getState().stopped(server, event.d.channel_id, event.d.author.id);
+      onEncryptedMessage(server, event.d);
+    }
+
+    // My effective permissions may have changed: reload the guild.
+    const myId = chat.meByServer[server]?.id;
+    const guildId =
+      event.t === "ROLE_UPDATE" || event.t === "ROLE_DELETE"
+        ? event.d.guild_id
+        : event.t === "MEMBER_UPDATE" && event.d.member.user.id === myId
+          ? event.d.guild_id
+          : null;
+    if (guildId) {
+      api
+        .getGuild(guildId)
+        .then((g) => useChat.getState().upsertGuild(g, server))
+        .catch(() => {});
+    }
+
+    // A server reconnected on startup where nothing is left (all guilds
+    // left, no DMs): don't reconnect there next time.
+    if (event.t === "READY" && restoring.delete(server)) {
+      const home = get().api;
+      const hostsDm = chat.remoteDms.some((d) => d.server === server);
+      if (home && !event.d.guilds.length && !event.d.dm_channels.length && !hostsDm) {
+        setRemoteServers(listRemoteServers().filter((s) => s !== server));
+        home.forgetFederatedServer(server).catch(() => {});
+      }
+    }
+
+    // DMs hosted elsewhere: connect to their servers so they show up.
+    if (server === chat.homeServer) {
+      const servers =
+        event.t === "READY"
+          ? (event.d.remote_dms ?? []).map((d) => d.server)
+          : event.t === "REMOTE_DM_CREATE"
+            ? [event.d.server]
+            : [];
+      for (const remote of new Set(servers)) ensureRemote(remote);
+    }
+  }
+
+  function start(api: ApiClient, isHome: boolean) {
+    const server = api.serverName;
+    api.onSessionLost = () => {
+      if (isHome) {
+        void get().signOut();
+        return;
+      }
+      // The federated session expired or was revoked: drop it and open a
+      // new one with a fresh federation token.
+      stopServer(server);
+      ensureRemote(server);
+    };
+    const gateway = new Gateway(
+      api,
+      (event) => onEvent(api, server, event),
+      (status) =>
+        set((s) => ({
+          statuses: { ...s.statuses, [server]: status },
+          ...(isHome ? { status } : {}),
+        })),
+      currentStatus,
+    );
+    set((s) => ({
+      clients: { ...s.clients, [server]: api },
+      gateways: { ...s.gateways, [server]: gateway },
+      ...(isHome ? { api } : {}),
+    }));
+    gateway.start();
+  }
+
+  function stopServer(server: string) {
+    get().gateways[server]?.stop();
+    useChat.getState().dropServer(server);
+    forgetMembers(server);
+    set((s) => {
+      const { [server]: _c, ...clients } = s.clients;
+      const { [server]: _g, ...gateways } = s.gateways;
+      const { [server]: _s, ...statuses } = s.statuses;
+      void _c;
+      void _g;
+      void _s;
+      return { clients, gateways, statuses };
+    });
+  }
+
+  function startHome(api: ApiClient) {
+    useChat.getState().setHomeServer(api.serverName);
+    start(api, true);
+    const reconnect = (servers: string[]) => {
+      for (const server of servers) {
+        if (server === api.serverName || get().clients[server] || retryTimers.has(server)) continue;
+        restoring.add(server);
+        ensureRemote(server);
+      }
+    };
+    reconnect(listRemoteServers());
+    // After a fresh login the local list is empty: ask the home server.
+    api
+      .federatedServers()
+      .then(reconnect)
+      .catch(() => {});
+  }
+
+  /** Connects to `server` in the background, retrying with backoff. */
+  function ensureRemote(server: string) {
+    const timer = retryTimers.get(server);
+    if (timer) {
+      clearTimeout(timer);
+      retryTimers.delete(server);
+    }
+    get()
+      .connectRemote(server)
+      .then(() => {
+        if (!get().remoteFailures[server]) return;
+        set((s) => {
+          const { [server]: _done, ...rest } = s.remoteFailures;
+          void _done;
+          return { remoteFailures: rest };
+        });
+      })
+      .catch((err: unknown) => {
+        if (!get().api) return; // signed out meanwhile
+        const attempts = (get().remoteFailures[server]?.attempts ?? 0) + 1;
+        const delay = attempts < MAX_REMOTE_ATTEMPTS ? remoteRetryDelay(attempts) : null;
+        set((s) => ({
+          remoteFailures: {
+            ...s.remoteFailures,
+            [server]: {
+              attempts,
+              retryAt: delay === null ? null : Date.now() + delay,
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+        }));
+        if (delay !== null) retryTimers.set(server, setTimeout(() => ensureRemote(server), delay));
+      });
+  }
+
+  async function openRemote(server: string): Promise<ApiClient> {
+    const home = get().api;
+    if (!home) throw new Error("not logged in");
+    const storageKey = remoteSessionKey(server);
+
+    const stored = loadSession(storageKey);
+    if (stored) {
+      const client = new ApiClient(
+        stored.serverUrl,
+        stored.apiBaseUrl,
+        stored.refreshToken,
+        server,
+        storageKey,
+      );
+      try {
+        await client.getAccessToken();
+        return client;
+      } catch {
+        // Stored session is no longer valid; open a new one below.
+      }
+    }
+
+    // Remote servers use the same scheme as the home server (plain http
+    // only happens in local development).
+    const scheme = new URL(home.serverUrl).protocol;
+    const serverUrl = `${scheme}//${server}`;
+    const wellKnown = await fetchWellKnown(serverUrl);
+    if (wellKnown.server_name.toLowerCase() !== server.toLowerCase()) {
+      throw new Error("server name mismatch");
+    }
+    const client = new ApiClient(serverUrl, wellKnown.api_base_url, null, server, storageKey);
+    const { token } = await home.federationToken(server);
+    await client.federatedLogin(token);
+    setRemoteServers([...listRemoteServers(), server]);
+    return client;
+  }
+
+  return {
+    api: null,
+    clients: {},
+    gateways: {},
+    status: "closed",
+    statuses: {},
+    remoteFailures: {},
+
+    retryHome: () => {
+      const api = get().api;
+      if (api) get().gateways[api.serverName]?.retryNow();
+    },
+
+    retryRemote: (server) => {
+      set((s) => ({ remoteFailures: { ...s.remoteFailures, [server]: { ...s.remoteFailures[server]!, retryAt: Date.now() } } }));
+      ensureRemote(server);
+    },
+
+    restore: () => {
+      if (get().api) return;
+      const stored = loadSession();
+      if (!stored) return;
+      startHome(new ApiClient(stored.serverUrl, stored.apiBaseUrl, stored.refreshToken, stored.serverName));
+    },
+
+    signIn: async ({ serverUrl, username, password, displayName, register, invite, twoFactorCode, newPassword }) => {
+      const url = normalizeServerUrl(serverUrl);
+      const wellKnown = await fetchWellKnown(url);
+      const api = new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name);
+      if (register) await api.register(username, password, displayName, invite);
+      else await api.login(username, password, { twoFactorCode, newPassword });
+      // A new login must not reuse federated sessions of another account.
+      clearRemoteSessions();
+      startHome(api);
+    },
+
+    resetPassword: async (serverUrl, token, newPassword) => {
+      const url = normalizeServerUrl(serverUrl);
+      const wellKnown = await fetchWellKnown(url);
+      return new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name).resetPassword(token, newPassword);
+    },
+
+    signOut: async () => {
+      // Removes this device: a logged-out browser must not keep reading.
+      await stopE2ee(true);
+      const { api, clients, gateways } = get();
+      for (const gateway of Object.values(gateways)) gateway.stop();
+      // Logging out locally must work while servers are unreachable, so
+      // don't wait long for them.
+      await settleWithin(
+        Promise.all([
+          ...Object.values(clients)
+            .filter((c) => c !== api)
+            .map((c) => c.logout()),
+          api?.logout(),
+        ]),
+        SIGN_OUT_WAIT_MS,
+      );
+      clearRemoteSessions();
+      for (const timer of retryTimers.values()) clearTimeout(timer);
+      retryTimers.clear();
+      restoring.clear();
+      for (const server of Object.keys(clients)) forgetMembers(server);
+      useChat.getState().reset();
+      set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
+    },
+
+    connectRemote: (server) => {
+      const existing = get().clients[server];
+      if (existing) return Promise.resolve(existing);
+      if (server === useChat.getState().homeServer && get().api) return Promise.resolve(get().api!);
+      let pending = connecting.get(server);
+      if (!pending) {
+        pending = openRemote(server)
+          .then((client) => {
+            start(client, false);
+            return client;
+          })
+          .finally(() => connecting.delete(server));
+        connecting.set(server, pending);
+      }
+      return pending;
+    },
+  };
+});
+
+/** The client of a specific server. Throws if not connected. */
+export function useApiFor(server: string): ApiClient {
+  const api = useSession((s) => s.clients[server] ?? (s.api?.serverName === server ? s.api : null));
+  if (!api) throw new Error(`not connected to ${server}`);
+  return api;
+}
+
+/**
+ * The client of the server hosting the current selection (guild or DM),
+ * falling back to the home server. Only call inside the logged-in app.
+ */
+export function useApi(): ApiClient {
+  const server = useChat(selectedServer);
+  const api = useSession((s) => (server && s.clients[server]) || s.api);
+  if (!api) throw new Error("useApi used without a session");
+  return api;
+}
+
+/** Store key of a guild/channel id on the home server. */
+export function homeKey(id: string): string {
+  return keyOf(useChat.getState().homeServer ?? "", id);
+}
+
+setClientLookup(() => {
+  const { clients, api } = useSession.getState();
+  return api ? { [api.serverName]: api, ...clients } : clients;
+});
