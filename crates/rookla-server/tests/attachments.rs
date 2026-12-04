@@ -536,6 +536,35 @@ async fn user_and_server_quotas(db: PgPool) {
     assert_eq!(res.status(), StatusCode::CREATED);
 }
 
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn concurrent_uploads_respect_quotas(db: PgPool) {
+    let srv = spawn_with(db, |c| {
+        c.uploads.user_quota = Some(40);
+        c.uploads.total_quota = Some(60);
+    })
+    .await;
+    let (alice, bob, _, channel) = setup(&srv).await;
+
+    // Each upload fits alone, but only one of each user's fits the quota,
+    // and only two in all fit the server's.
+    let uploads = (0..6).map(|i| {
+        let token = if i % 2 == 0 { &alice.token } else { &bob.token };
+        upload_bytes(&srv, token, &channel, vec![1; 25])
+    });
+    let results = futures_util::future::join_all(uploads).await;
+    let created = results
+        .iter()
+        .filter(|r| r.status() == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 2);
+
+    let total: i64 = sqlx::query_scalar("SELECT coalesce(sum(size), 0)::BIGINT FROM attachments")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(total, 50);
+}
+
 fn big_png() -> Vec<u8> {
     let img = image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([x as u8, y as u8, 99]));
     let mut out = Vec::new();

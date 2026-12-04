@@ -30,7 +30,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, KIND_DM, KIND_VOICE};
@@ -102,12 +102,17 @@ impl AttachmentRow {
 
 /// Storage used by a user's live attachments.
 pub async fn used_bytes(state: &AppState, user: Snowflake) -> ApiResult<u64> {
+    let mut conn = state.db.acquire().await?;
+    used_bytes_on(&mut conn, user).await
+}
+
+async fn used_bytes_on(conn: &mut PgConnection, user: Snowflake) -> ApiResult<u64> {
     let mine: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
          WHERE uploader_id = $1 AND NOT deleted",
     )
     .bind(db_id(user))
-    .fetch_one(&state.db)
+    .fetch_one(conn)
     .await?;
     Ok(mine.max(0) as u64)
 }
@@ -123,18 +128,52 @@ pub fn effective_quota(state: &AppState, stored: Option<i64>) -> Option<u64> {
 }
 
 async fn user_quota(state: &AppState, user: Snowflake) -> ApiResult<Option<u64>> {
+    let mut conn = state.db.acquire().await?;
+    user_quota_on(&mut conn, state, user).await
+}
+
+async fn user_quota_on(
+    conn: &mut PgConnection,
+    state: &AppState,
+    user: Snowflake,
+) -> ApiResult<Option<u64>> {
     let stored: Option<i64> = sqlx::query_scalar("SELECT storage_quota FROM users WHERE id = $1")
         .bind(db_id(user))
-        .fetch_optional(&state.db)
+        .fetch_optional(conn)
         .await?
         .flatten();
     Ok(effective_quota(state, stored))
 }
 
+/// Serializes quota checks with the inserts that use them up: the user's
+/// lock, then (if the server has a total quota) the server-wide one, always
+/// in this order. Both end with the transaction.
+async fn lock_quota(conn: &mut PgConnection, state: &AppState, user: Snowflake) -> ApiResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("upload-quota:{user}"))
+        .execute(&mut *conn)
+        .await?;
+    if state.config.uploads.total_quota.is_some() {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('upload-quota'))")
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Fails if `extra` more bytes would exceed the user's or the server's quota.
-async fn check_quota(state: &AppState, user: Snowflake, extra: u64) -> ApiResult<()> {
-    let over = match user_quota(state, user).await? {
-        Some(q) => used_bytes(state, user).await?.saturating_add(extra) > q,
+///
+/// Only final when run under [`lock_quota`] in the transaction that then
+/// stores the attachment; otherwise concurrent uploads can each see the
+/// same free space.
+async fn check_quota(
+    conn: &mut PgConnection,
+    state: &AppState,
+    user: Snowflake,
+    extra: u64,
+) -> ApiResult<()> {
+    let over = match user_quota_on(conn, state, user).await? {
+        Some(q) => used_bytes_on(conn, user).await?.saturating_add(extra) > q,
         None => false,
     };
     if over {
@@ -148,7 +187,7 @@ async fn check_quota(state: &AppState, user: Snowflake, extra: u64) -> ApiResult
         let total: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(size), 0)::BIGINT FROM attachments WHERE NOT deleted",
         )
-        .fetch_one(&state.db)
+        .fetch_one(conn)
         .await?;
         if (total.max(0) as u64).saturating_add(extra) > q {
             return Err(ApiError::new(
@@ -372,15 +411,17 @@ pub async fn upload(
     if declared.is_some_and(|len| len > max) {
         return Err(too_large(max));
     }
-    check_quota(&state, me, declared.unwrap_or(0)).await?;
+    // Early rejection only; the binding check runs with the insert below.
+    {
+        let mut conn = state.db.acquire().await?;
+        check_quota(&mut conn, &state, me, declared.unwrap_or(0)).await?;
+    }
     let data: Bytes = axum::body::to_bytes(body, max as usize)
         .await
         .map_err(|_| too_large(max))?;
     if data.is_empty() {
         return Err(bad("empty_file", "the file is empty"));
     }
-    // Again with the real size (and usage after a possibly long upload).
-    check_quota(&state, me, data.len() as u64).await?;
 
     let sniffed = (!query.encrypted)
         .then(|| crate::previews::sniff_image(&data))
@@ -427,25 +468,50 @@ pub async fn upload(
     }
     let dimension = |v: u32| i32::try_from(v).ok();
 
-    let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
-        "INSERT INTO attachments (id, channel_id, uploader_id, filename, size, content_type,
-                                  encrypted, expires_at, width, height, thumbnail)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
-    )))
-    .bind(id)
-    .bind(db_id(channel_id))
-    .bind(db_id(me))
-    .bind(clean_filename(&query.filename))
-    .bind(size)
-    .bind(&content_type)
-    .bind(query.encrypted)
-    .bind(expiry(query.expires_in, state.config.uploads.max_age))
-    .bind(info.as_ref().and_then(|i| dimension(i.width)))
-    .bind(info.as_ref().and_then(|i| dimension(i.height)))
-    .bind(has_thumbnail)
-    .fetch_one(&state.db)
-    .await?;
-    Ok((StatusCode::CREATED, Json(row.to_attachment())))
+    // The quota check and the insert that uses the space up are atomic, so
+    // concurrent uploads can't each claim the same free space.
+    let stored = async {
+        let mut tx = state.db.begin().await?;
+        lock_quota(&mut tx, &state, me).await?;
+        check_quota(&mut tx, &state, me, size as u64).await?;
+        let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
+            "INSERT INTO attachments (id, channel_id, uploader_id, filename, size, content_type,
+                                      encrypted, expires_at, width, height, thumbnail)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
+        )))
+        .bind(id)
+        .bind(db_id(channel_id))
+        .bind(db_id(me))
+        .bind(clean_filename(&query.filename))
+        .bind(size)
+        .bind(&content_type)
+        .bind(query.encrypted)
+        .bind(expiry(query.expires_in, state.config.uploads.max_age))
+        .bind(info.as_ref().and_then(|i| dimension(i.width)))
+        .bind(info.as_ref().and_then(|i| dimension(i.height)))
+        .bind(has_thumbnail)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        ApiResult::Ok(row)
+    }
+    .await;
+    match stored {
+        Ok(row) => Ok((StatusCode::CREATED, Json(row.to_attachment()))),
+        Err(e) => {
+            // Nothing refers to the stored file; don't leave it behind.
+            let mut keys = vec![key(id)];
+            if has_thumbnail {
+                keys.push(thumbnail_key(id));
+            }
+            for k in keys {
+                if let Err(err) = state.storage.delete(&k).await {
+                    tracing::warn!(error = %err, "removing unrecorded upload failed");
+                }
+            }
+            Err(e)
+        }
+    }
 }
 
 fn too_large(max: u64) -> ApiError {
