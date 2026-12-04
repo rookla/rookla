@@ -3209,6 +3209,10 @@ kbd {
   gap: 2px;
 }
 
+.channel-list li.kind-break {
+  margin-top: 8px;
+}
+
 .channel-list li[draggable="true"] {
   cursor: grab;
 }

@@ -1,5 +1,6 @@
 // The order of a guild's sidebar: uncategorized channels first, then the
-// categories by position, channels inside each by position (ties by id).
+// categories by position. Inside each group text channels come before voice
+// channels, each by position (ties by id).
 
 import type { ChannelCategory, ChannelPlacement } from "../api/types";
 import type { ChannelEntry, GuildEntry } from "./chat";
@@ -12,6 +13,11 @@ export interface SidebarGroup {
 
 const byPosition = (a: { position: number; id: string }, b: { position: number; id: string }) =>
   a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
+
+/** Text channels (0) before voice channels (1) inside a group. */
+const kindRank = (c: Pick<ChannelEntry, "kind">) => (c.kind === "voice" ? 1 : 0);
+
+const byKindAndPosition = (a: ChannelEntry, b: ChannelEntry) => kindRank(a) - kindRank(b) || byPosition(a, b);
 
 export function sortCategories(categories: ChannelCategory[]): ChannelCategory[] {
   return categories.slice().sort(byPosition);
@@ -28,7 +34,7 @@ export function sidebarGroups(guild: Pick<GuildEntry, "channels" | "categories">
     index.set(category.id, group);
     groups.push(group);
   }
-  for (const channel of guild.channels.slice().sort(byPosition)) {
+  for (const channel of guild.channels.slice().sort(byKindAndPosition)) {
     const id = channel.category_id;
     ((id && index.get(id)) || uncategorized).channels.push(channel);
   }
@@ -48,7 +54,8 @@ export interface ChannelDrop {
 
 /**
  * Placements that move `channelId` to `drop`: the target group's visible
- * channels renumbered 0..n in their new order (only changed ones).
+ * channels renumbered 0..n in their new order (only changed ones). Text
+ * channels stay before voice channels.
  */
 export function channelMove(
   guild: Pick<GuildEntry, "channels" | "categories">,
@@ -62,6 +69,8 @@ export function channelMove(
   const list = target.channels.filter((c) => c.id !== channelId);
   const at = drop.beforeId ? list.findIndex((c) => c.id === drop.beforeId) : -1;
   list.splice(at < 0 ? list.length : at, 0, moving);
+  // A channel dropped among the other kind lands at the edge of its own kind.
+  list.sort((a, b) => kindRank(a) - kindRank(b));
   return list.flatMap((c, position) =>
     c.position === position && (c.category_id ?? null) === drop.categoryId
       ? []

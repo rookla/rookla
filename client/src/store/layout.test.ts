@@ -48,6 +48,25 @@ describe("sidebar layout", () => {
     expect(channelMove(guild(), "13", { categoryId: "100", beforeId: "12" })).toEqual([]);
   });
 
+  it("keeps text channels before voice channels inside a group", () => {
+    const g = guild();
+    g.channels.push(channel("14", 0, "100", "voice"), channel("15", 9, "100"));
+    expect(sidebarGroups(g)[1]?.channels.map((c) => c.id)).toEqual(["13", "15", "14", "12"]);
+    // A voice channel dropped before a text channel lands first among the voice channels.
+    expect(channelMove(g, "12", { categoryId: "100", beforeId: "13" })).toEqual([
+      { id: "15", position: 1, category_id: "100" },
+      { id: "12", position: 2, category_id: "100" },
+      { id: "14", position: 3, category_id: "100" },
+    ]);
+    // A text channel dropped at the end stays before the voice channels.
+    expect(channelMove(g, "10", { categoryId: "100", beforeId: null })).toEqual([
+      { id: "15", position: 1, category_id: "100" },
+      { id: "10", position: 2, category_id: "100" },
+      { id: "14", position: 3, category_id: "100" },
+      { id: "12", position: 4, category_id: "100" },
+    ]);
+  });
+
   it("reorders categories", () => {
     const { categories } = guild();
     expect(categoryMove(categories, "200", "100")).toEqual(["200", "100"]);

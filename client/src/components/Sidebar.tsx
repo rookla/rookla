@@ -138,7 +138,8 @@ function useCollapsed(): [Set<string>, (key: string) => void] {
   return [collapsed, toggle];
 }
 
-type Dragging = { type: "channel" | "category"; id: string } | null;
+/** `voice` is set for channels: they only reorder among their own kind. */
+type Dragging = { type: "channel" | "category"; id: string; voice?: boolean } | null;
 /** Drop marker: before or after a channel/category, or into a group header. */
 type DropMark = { target: string; place: "before" | "after" | "into" } | null;
 
@@ -238,18 +239,18 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         e.stopPropagation();
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("text/plain", c.name ?? "");
-        setDragging({ type: "channel", id: c.id });
+        setDragging({ type: "channel", id: c.id, voice: c.kind === "voice" });
       },
       onDragEnd: endDrag,
       onDragOver: (e: DragEvent<HTMLLIElement>) => {
-        if (dragging?.type !== "channel" || dragging.id === c.id) return;
+        if (dragging?.type !== "channel" || dragging.id === c.id || dragging.voice !== (c.kind === "voice")) return;
         e.preventDefault();
         e.stopPropagation();
         const place = lowerHalf(e) ? "after" : "before";
         if (mark?.target !== c.id || mark.place !== place) setMark({ target: c.id, place });
       },
       onDrop: (e: DragEvent<HTMLLIElement>) => {
-        if (dragging?.type !== "channel" || dragging.id === c.id) return;
+        if (dragging?.type !== "channel" || dragging.id === c.id || dragging.voice !== (c.kind === "voice")) return;
         e.preventDefault();
         e.stopPropagation();
         const ids = siblings.map((x) => x.id);
@@ -414,16 +415,18 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 )}
               </div>
               <ul className="channel-list">
-                {shown.map((c) => {
+                {shown.map((c, i) => {
                   const dnd = channelDnd(c, category?.id ?? null, channels);
                   if (c.kind === "voice") {
+                    // Text channels come first; a gap separates the voice channels.
+                    const first = i > 0 && shown[i - 1]?.kind !== "voice";
                     return (
                       <VoiceChannelItem
                         key={c.key}
                         guild={guild}
                         channel={c}
                         gear={gear(c)}
-                        itemProps={dnd}
+                        itemProps={{ ...dnd, className: `${dnd.className}${first ? " kind-break" : ""}` }}
                       />
                     );
                   }
