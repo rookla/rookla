@@ -54,7 +54,7 @@ pub async fn verify(password: String, stored: Option<String>) -> Result<bool> {
 
 fn hash_blocking(password: &str) -> Result<String> {
     let mut salt_bytes = [0u8; 16];
-    getrandom::getrandom(&mut salt_bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut salt_bytes).map_err(|e| anyhow!("rng failed: {e}"))?;
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| anyhow!("salt: {e}"))?;
     Ok(Argon2::default()
         .hash_password(password.as_bytes(), &salt)

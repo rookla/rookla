@@ -79,7 +79,7 @@ impl ServerKey {
     /// Generates a fresh random key from the OS RNG.
     pub fn generate() -> Result<SigningKey> {
         let mut seed = [0u8; 32];
-        getrandom::getrandom(&mut seed)
+        getrandom::fill(&mut seed)
             .map_err(|e| anyhow::anyhow!("OS random number generator failed: {e}"))?;
         Ok(SigningKey::from_bytes(&seed))
     }

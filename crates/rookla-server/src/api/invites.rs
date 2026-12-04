@@ -63,7 +63,7 @@ const INVITE_SELECT: &str = "SELECT i.code, i.guild_id, g.name AS guild_name,
 /// 64 random bits, base64url encoded: 11 characters.
 fn new_code() -> ApiResult<String> {
     let mut bytes = [0u8; 8];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("rng failed: {e}"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
