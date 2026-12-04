@@ -3,7 +3,18 @@ export interface WellKnown {
   server_name: string;
   api_base_url: string;
   protocol_version: string;
-  signing_keys: { key_id: string; algorithm: string; public_key: string }[];
+  /** Exactly one key has no `retired_at`: the one the server signs with now. */
+  signing_keys: PublicSigningKey[];
+}
+
+/** A server's public signing key. */
+export interface PublicSigningKey {
+  key_id: string;
+  algorithm: string;
+  /** Raw public key, base64url without padding. */
+  public_key: string;
+  /** Unix seconds when the key was replaced; absent for the current key. */
+  retired_at?: number;
 }
 
 /** Normalizes user input into a base URL, defaulting to https. */
