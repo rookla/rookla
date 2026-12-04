@@ -670,7 +670,7 @@ async fn list_and_delete_own_files(db: PgPool) {
     assert_eq!(res.0, StatusCode::NOT_FOUND);
 
     // Deleting a sent file tells the channel and keeps it listed as gone.
-    let mut events = srv.state.bus.subscribe();
+    let mut events = srv.state.bus.subscribe_all();
     let res = srv
         .call(
             Method::DELETE,

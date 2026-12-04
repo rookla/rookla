@@ -6,7 +6,7 @@
 //! 2. subscribes to the event bus *before* loading the initial state, so no
 //!    event between snapshot and stream is lost,
 //! 3. sends `READY`, then forwards events for its topics,
-//! 4. closes if heartbeats stop or the connection lags behind the bus.
+//! 4. closes if heartbeats stop or its event queue overflows.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use tokio::time::{interval_at, timeout, Instant};
 
 use crate::api::perms::{member_role_ids, GuildSnapshot};
 use crate::api::{load_guild_detail, load_user, users::list_dms};
-use crate::events::{Envelope, Topic};
+use crate::events::{Envelope, RecvError as BusRecvError, Subscription, Topic};
 use crate::guard::Control;
 use crate::state::{db_id, sf, AppState};
 
@@ -138,7 +138,7 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
 
     // 2. Subscribe first, then snapshot.
     let mut control = state.guard.subscribe();
-    let mut events = state.bus.subscribe();
+    let mut events = state.bus.subscribe(user_id);
     // Online before the snapshot, so READY includes the user's own status.
     let presence = crate::presence::PresenceHandle::connect(
         state.clone(),
@@ -146,7 +146,7 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
         status.unwrap_or_default(),
     )
     .await;
-    let (ready, mut session) = match build_ready(&state, user_id).await {
+    let (ready, mut session) = match build_ready(&state, user_id, &events).await {
         Ok(r) => r,
         Err(_) => {
             close(&mut socket, codes::UNKNOWN_ERROR, "failed to load state").await;
@@ -189,11 +189,11 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
             received = events.recv() => {
                 let envelope = match received {
                     Ok(e) => e,
-                    Err(RecvError::Lagged(_)) => {
+                    Err(BusRecvError::Lagged) => {
                         close(&mut socket, codes::RESYNC, "lagging, reconnect").await;
                         break;
                     }
-                    Err(RecvError::Closed) => {
+                    Err(BusRecvError::Closed) => {
                         close(&mut socket, close_code::AWAY, "server shutting down").await;
                         break;
                     }
@@ -256,7 +256,8 @@ enum Route {
     Resync,
 }
 
-/// Per-connection view: subscribed topics and visible guild channels.
+/// Per-connection view: visible guild channels. The event bus already
+/// delivers only the user's topics (see [`crate::events`]).
 ///
 /// Guild events are published once per guild, but members can see different
 /// channels. Channel-scoped events are therefore filtered here against the
@@ -264,7 +265,6 @@ enum Route {
 /// user's own permissions.
 struct Session {
     user_id: Snowflake,
-    topics: HashSet<Topic>,
     /// Visible guild channel -> (guild, my permissions in it).
     channels: HashMap<Snowflake, (Snowflake, Permissions)>,
     /// My role ids per guild, loaded on demand. Role assignments always
@@ -290,7 +290,6 @@ impl Session {
     }
 
     fn drop_guild(&mut self, guild_id: Snowflake) {
-        self.topics.remove(&Topic::Guild(guild_id));
         self.channels.retain(|_, (g, _)| *g != guild_id);
         self.roles.remove(&guild_id);
     }
@@ -351,15 +350,11 @@ impl Session {
     }
 
     async fn route(&mut self, state: &AppState, envelope: &Envelope) -> Route {
-        if !self.topics.contains(&envelope.topic) {
-            return Route::Skip;
-        }
         let me = self.user_id;
         let guild_topic = matches!(envelope.topic, Topic::Guild(_));
         match &envelope.event {
             ServerEvent::GuildCreate(detail) => {
                 let guild_id = detail.guild.id;
-                self.topics.insert(Topic::Guild(guild_id));
                 self.roles.remove(&guild_id);
                 // The payload was built before this subscription existed, so
                 // permission changes in between were missed: recompute.
@@ -481,6 +476,7 @@ impl Session {
 async fn build_ready(
     state: &AppState,
     user_id: Snowflake,
+    events: &Subscription,
 ) -> anyhow::Result<(ServerEvent, Session)> {
     let user = load_user(state, user_id)
         .await
@@ -490,10 +486,16 @@ async fn build_ready(
             .bind(db_id(user_id))
             .fetch_all(&state.db)
             .await?;
+    // Before loading the guilds, so their state includes anything published
+    // before the subscription. A guild left in between fails to load below
+    // (the client reconnects); one joined in between arrives as GUILD_CREATE
+    // on the user's topic.
+    for &id in &guild_ids {
+        events.add_topic(Topic::Guild(sf(id)));
+    }
 
     let mut session = Session {
         user_id,
-        topics: HashSet::from([Topic::User(user_id)]),
         channels: HashMap::new(),
         roles: HashMap::new(),
     };
@@ -503,7 +505,6 @@ async fn build_ready(
         let detail = load_guild_detail(state, id, user_id)
             .await
             .map_err(|e| anyhow::anyhow!(e.message))?;
-        session.topics.insert(Topic::Guild(id));
         session.add_guild_channels(id, &detail.channels);
         guilds.push(detail);
     }

@@ -26,7 +26,6 @@ use rookla_proto::voice::{
     VoiceState,
 };
 use rookla_proto::{Permissions, Snowflake};
-use tokio::sync::broadcast::error::RecvError;
 
 pub use self::livekit::VoiceConfig;
 use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
@@ -36,7 +35,7 @@ use crate::api::{
 use crate::audit;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::events::{Envelope, Topic};
+use crate::events::{Envelope, RecvError, Topic};
 use crate::state::{db_id, sf, AppState, UserRow};
 use sqlx::AssertSqlSafe;
 
@@ -907,11 +906,11 @@ pub fn spawn_background(state: Arc<AppState>) {
 }
 
 async fn listen(state: Arc<AppState>) {
-    let mut events = state.bus.subscribe();
+    let mut events = state.bus.subscribe_all();
     loop {
         match events.recv().await {
             Ok(envelope) => react(&state, &envelope).await,
-            Err(RecvError::Lagged(_)) => {
+            Err(RecvError::Lagged) => {
                 let guilds: Vec<i64> =
                     sqlx::query_scalar("SELECT DISTINCT guild_id FROM voice_states")
                         .fetch_all(&state.db)
