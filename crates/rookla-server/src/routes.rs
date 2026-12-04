@@ -61,7 +61,10 @@ async fn harden(req: Request, next: Next) -> Response {
     let is_upgrade = req.headers().contains_key(header::UPGRADE);
     // Uploads read large bodies from possibly slow connections.
     let path = req.uri().path();
-    let timeout = if path.ends_with("/attachments") || path.ends_with("/users/@me/avatar") {
+    let timeout = if path.ends_with("/attachments")
+        || path.ends_with("/users/@me/avatar")
+        || path.ends_with("/icon")
+    {
         UPLOAD_TIMEOUT
     } else {
         REQUEST_TIMEOUT

@@ -742,9 +742,7 @@ pub async fn delete_guild(
     Path(guild_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
     require_admin(&state, me).await?;
-    let name: String = sqlx::query_scalar("DELETE FROM guilds WHERE id = $1 RETURNING name")
-        .bind(db_id(guild_id))
-        .fetch_optional(&state.db)
+    let name = super::guilds::remove(&state, guild_id)
         .await?
         .ok_or_else(|| ApiError::not_found("guild"))?;
     state.bus.publish(

@@ -215,6 +215,34 @@ export function useAvatarUrl(user: Pick<User, "handle" | "avatar"> | undefined):
   return state && state.path === path ? state.url : null;
 }
 
+/**
+ * Object URL of a guild's icon, loaded from the guild's own server with
+ * that server's token (only members may load it).
+ */
+export function useGuildIconUrl(server: string, guildId: string, hash: string | null | undefined): string | null {
+  const api = useSession((s) => s.clients[server] ?? (s.api?.serverName === server ? s.api : null));
+  const path = hash && api ? `/guilds/${guildId}/icon/${hash}` : null;
+  const cacheKey = path ? `${server}|${path}` : null;
+  const [state, setState] = useState<{ key: string; url: string | null } | null>(null);
+  useEffect(() => {
+    if (!path || !cacheKey || !api) return;
+    let p = avatars.get(cacheKey);
+    if (!p) {
+      p = api
+        .requestBlob(path)
+        .then((blob) => (blob.type.startsWith("image/") ? URL.createObjectURL(blob) : null))
+        .catch(() => null);
+      avatars.set(cacheKey, p);
+    }
+    let cancelled = false;
+    void p.then((url) => !cancelled && setState({ key: cacheKey, url }));
+    return () => {
+      cancelled = true;
+    };
+  }, [path, cacheKey, api]);
+  return state && state.key === cacheKey ? state.url : null;
+}
+
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;

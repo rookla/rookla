@@ -148,7 +148,14 @@ existence is not revealed.
 `color` is `0xRRGGBB` as a number, 0 for none; names show the colour of a
 member's highest coloured role.
 | PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
-| POST   | `/guilds/{id}/channels` `{name, topic?, kind?, user_limit?}` (`text` or `voice`) | MANAGE_CHANNELS |
+| POST   | `/guilds/{id}/channels` `{name, topic?, kind?, user_limit?, category_id?}` (`text` or `voice`; goes to the end of its category) | MANAGE_CHANNELS |
+| PATCH  | `/guilds/{id}/channels` `[{id, position, category_id}]` (≤ 500): moves channels; `category_id: null` = uncategorized. Clients send the visible channels of the target group renumbered; hidden channels keep their place. Channels the caller can't see are 404, a missing MANAGE_CHANNELS in any listed channel is 403. Returns the changed channels, sends `CHANNEL_UPDATE` | MANAGE_CHANNELS in each channel |
+| POST   | `/guilds/{id}/categories` `{name}` (≤ 100 chars, ≤ 50 per guild, else 400 `too_many_categories`) | MANAGE_CHANNELS |
+| PATCH  | `/guilds/{id}/categories/{category}` `{name}` | MANAGE_CHANNELS |
+| PATCH  | `/guilds/{id}/categories` `{category_ids}`: all categories, top to bottom; renumbers positions 0..n | MANAGE_CHANNELS |
+| DELETE | `/guilds/{id}/categories/{category}`: its channels move to the end of the uncategorized ones (`CHANNEL_UPDATE` each) | MANAGE_CHANNELS |
+| PUT / DELETE | `/guilds/{id}/icon` (body = PNG/JPEG/GIF/WebP, avatar size limit) → `Guild`; sends `GUILD_UPDATE` | MANAGE_GUILD |
+| GET    | `/guilds/{id}/icon/{hash}` (`Guild.icon`; private, immutable) | member |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?}` (`user_limit` only for voice channels, 1–99; 0 removes it) | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
@@ -164,6 +171,14 @@ member's highest coloured role.
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
 | GET    | `/invites/{code}` | logged in |
 | POST   | `/invites/{code}` | logged in (joins the guild) |
+
+Channel categories (`GuildDetail.categories`, `ChannelCategory {id,
+guild_id, name, position}`) only sort the sidebar and carry no
+permissions: every member sees all of them, clients hide empty ones from
+members without MANAGE_CHANNELS. `Channel.category_id` names the category,
+`Channel.position` orders channels within it; clients show uncategorized
+channels first, then the categories. Each change sends the complete list
+as `CATEGORIES_UPDATE {guild_id, categories}`.
 
 History is returned newest first; page with `before=<oldest id>`
 (`limit` 1–100, default 50). Messages are 1–4000 characters.
@@ -819,7 +834,7 @@ away, do not disturb (suppresses notifications) or invisible, and switch
 `online` to `idle` after 10 minutes without input.
 
 Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
-`CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `ROLE_CREATE`,
+`CHANNEL_CREATE`, `CHANNEL_UPDATE`, `CHANNEL_DELETE`, `CATEGORIES_UPDATE`, `ROLE_CREATE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,

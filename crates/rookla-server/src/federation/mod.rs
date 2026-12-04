@@ -367,10 +367,7 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
                 crate::api::guilds::set_owner(state, guild_id, owner, sf(new_owner)).await?;
             }
             None => {
-                sqlx::query("DELETE FROM guilds WHERE id = $1")
-                    .bind(guild)
-                    .execute(&state.db)
-                    .await?;
+                crate::api::guilds::remove(state, guild_id).await?;
                 state.bus.publish(
                     crate::events::Topic::Guild(guild_id),
                     rookla_proto::gateway::ServerEvent::GuildDelete { id: guild_id },

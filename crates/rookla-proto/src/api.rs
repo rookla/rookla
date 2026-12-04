@@ -14,6 +14,11 @@ pub mod limits {
     pub const CHANNEL_NAME_MAX: usize = 100;
     pub const CHANNEL_TOPIC_MAX: usize = 1024;
     pub const ROLE_NAME_MAX: usize = 100;
+    pub const CATEGORY_NAME_MAX: usize = 100;
+    /// Channel categories per guild.
+    pub const CATEGORIES_MAX: usize = 50;
+    /// Channels one `PATCH /guilds/{id}/channels` may move.
+    pub const CHANNEL_MOVE_MAX: usize = 500;
     pub const MESSAGE_MAX: usize = 4000;
     pub const HISTORY_LIMIT_DEFAULT: u32 = 50;
     pub const HISTORY_LIMIT_MAX: u32 = 100;
@@ -95,6 +100,10 @@ pub struct Guild {
     pub owner_id: Snowflake,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Hash of the guild icon (`null` = none); members load it from
+    /// `GET /guilds/{id}/icon/{hash}` on the guild's server.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// A guild with everything a member needs to render it.
@@ -103,6 +112,9 @@ pub struct GuildDetail {
     #[serde(flatten)]
     pub guild: Guild,
     pub channels: Vec<Channel>,
+    /// Channel categories, by position. Every member sees all of them.
+    #[serde(default)]
+    pub categories: Vec<ChannelCategory>,
     pub roles: Vec<Role>,
     /// Effective permissions of the requesting user in this guild.
     pub my_permissions: Permissions,
@@ -142,7 +154,12 @@ pub struct Channel {
     /// Set for guild channels, `None` for DMs.
     pub name: Option<String>,
     pub topic: Option<String>,
+    /// Order within its category (or among uncategorized channels); ties
+    /// are broken by id.
     pub position: i32,
+    /// The category the guild channel is sorted into; `None` = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<Snowflake>,
     /// Participants of a DM channel; empty for guild channels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<User>,
@@ -160,6 +177,16 @@ pub struct Channel {
     /// Members with MOVE_MEMBERS may join a full channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_limit: Option<u16>,
+}
+
+/// A named group of channels in a guild sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelCategory {
+    pub id: Snowflake,
+    pub guild_id: Snowflake,
+    pub name: String,
+    /// Order among the guild's categories, from 0.
+    pub position: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,6 +544,9 @@ pub struct CreateChannelRequest {
     /// or 0 = no limit.
     #[serde(default)]
     pub user_limit: Option<u16>,
+    /// Category to put the channel in (at its end).
+    #[serde(default)]
+    pub category_id: Option<Snowflake>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -550,6 +580,29 @@ pub struct UpdateRoleRequest {
     /// `0xRRGGBB`, or 0 to remove the colour.
     #[serde(default)]
     pub color: Option<u32>,
+}
+
+/// `POST /guilds/{id}/categories` and `PATCH /guilds/{id}/categories/{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryRequest {
+    pub name: String,
+}
+
+/// `PATCH /guilds/{id}/categories`: the new order of all categories.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReorderCategoriesRequest {
+    pub category_ids: Vec<Snowflake>,
+}
+
+/// One entry of `PATCH /guilds/{id}/channels`: where a channel goes.
+/// Requires MANAGE_CHANNELS in each listed channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelPlacement {
+    pub id: Snowflake,
+    pub position: i32,
+    /// `None` moves the channel out of its category.
+    #[serde(default)]
+    pub category_id: Option<Snowflake>,
 }
 
 /// `PATCH /guilds/{id}/roles`: the new order of all roles except

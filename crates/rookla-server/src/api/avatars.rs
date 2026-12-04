@@ -51,14 +51,13 @@ fn no_avatar() -> ApiError {
     ApiError::not_found("avatar")
 }
 
-/// `PUT /users/@me/avatar` (body: the image)
-pub async fn upload(
-    State(state): State<Arc<AppState>>,
-    AuthUser(me): AuthUser,
+/// Reads an uploaded avatar-sized image (PNG, JPEG, GIF or WebP, at most
+/// `avatar_max_bytes`), strips its metadata and returns it with its hash.
+pub(crate) async fn prepare_image(
+    state: &AppState,
     body: Body,
-) -> ApiResult<Json<User>> {
-    require_local(&state, me).await?;
-    state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    what: &str,
+) -> ApiResult<(axum::body::Bytes, String)> {
     let max = state.config.uploads.avatar_max_bytes;
     let data = axum::body::to_bytes(body, max as usize)
         .await
@@ -66,13 +65,13 @@ pub async fn upload(
             ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "file_too_large",
-                format!("avatars may be at most {} KB", max / 1024),
+                format!("{what} may be at most {} KB", max / 1024),
             )
         })?;
     if crate::previews::sniff_image(&data).is_none() {
         return Err(ApiError::bad_request(
             "invalid_image",
-            "avatars must be PNG, JPEG, GIF or WebP images",
+            format!("{what} must be PNG, JPEG, GIF or WebP images"),
         ));
     }
     let data = match crate::metadata::strip(&data) {
@@ -85,6 +84,18 @@ pub async fn upload(
         .take(HASH_LEN / 2)
         .map(|b| format!("{b:02x}"))
         .collect();
+    Ok((data, hash))
+}
+
+/// `PUT /users/@me/avatar` (body: the image)
+pub async fn upload(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    body: Body,
+) -> ApiResult<Json<User>> {
+    require_local(&state, me).await?;
+    state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    let (data, hash) = prepare_image(&state, body, "avatars").await?;
     let old: Option<String> = sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1")
         .bind(db_id(me))
         .fetch_one(&state.db)
@@ -130,13 +141,19 @@ pub async fn remove(
 }
 
 fn image_response(bytes: Vec<u8>) -> ApiResult<Response> {
-    let kind = crate::previews::sniff_image(&bytes).ok_or_else(no_avatar)?;
+    cached_image(bytes, "public, max-age=31536000, immutable").ok_or_else(no_avatar)
+}
+
+/// An image response for content-addressed images (a new image gets a new
+/// URL), or `None` if the bytes aren't an image.
+pub(crate) fn cached_image(bytes: Vec<u8>, cache_control: &'static str) -> Option<Response> {
+    let kind = crate::previews::sniff_image(&bytes)?;
     let mut response = Body::from(bytes).into_response();
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
+        HeaderValue::from_static(cache_control),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -151,7 +168,7 @@ fn image_response(bytes: Vec<u8>) -> ApiResult<Response> {
         header::HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("cross-origin"),
     );
-    Ok(response)
+    Some(response)
 }
 
 async fn local_avatar(state: &AppState, username: &str, hash: &str) -> ApiResult<Vec<u8>> {

@@ -1,11 +1,37 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
-import { guildPrefs, unreadView, useChat, type Key } from "../store/chat";
-import { initials } from "./common";
+import { guildPrefs, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
+import { GuildIcon } from "./GuildIcon";
+import { GuildMenuItems, GuildModals, type GuildModal } from "./GuildMenu";
+import { ContextMenu, contextMenuPoint } from "./Menu";
 import { CreateGuildModal, JoinGuildModal } from "./modals/GuildModals";
 import { Icon } from "./icons";
+
+/** The right-click menu of a guild and the dialog chosen from it. */
+function GuildContextMenu({ guild, at, onDone }: { guild: GuildEntry; at: { x: number; y: number }; onDone: () => void }) {
+  const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(true);
+  const [modal, setModal] = useState<GuildModal | null>(null);
+  return (
+    <>
+      {menuOpen && (
+        <ContextMenu x={at.x} y={at.y} label={t("rail.guildMenu", { name: guild.name })} onClose={onDone}>
+          <GuildMenuItems guild={guild} close={() => setMenuOpen(false)} open={setModal} />
+        </ContextMenu>
+      )}
+      <GuildModals guild={guild} modal={modal} onClose={onDone} />
+      {!menuOpen && !modal && <DoneWhenIdle onDone={onDone} />}
+    </>
+  );
+}
+
+/** Unmounts the menu host once the chosen action needs no dialog. */
+function DoneWhenIdle({ onDone }: { onDone: () => void }) {
+  useEffect(() => onDone(), [onDone]);
+  return null;
+}
 
 /** Unread state summed over channels. */
 function summarize(views: { unread: boolean; mentions: number }[]): { unread: boolean; mentions: number } {
@@ -40,27 +66,36 @@ function GuildButton({ guildKey, active, onSelect }: { guildKey: Key; active: bo
   const g = useChat((s) => s.guilds[guildKey]);
   const homeServer = useChat((s) => s.homeServer);
   const { unread, mentions } = useGuildUnread(guildKey);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   if (!g) return null;
   const remote = g.server !== homeServer;
   const name = remote ? t("rail.remoteGuild", { name: g.name, server: g.server }) : g.name;
   const label = unread ? `${name} (${t("unread.unread")})` : name;
+  // The menu lives outside the button so its clicks don't select the guild.
   return (
-    <button
-      type="button"
-      className={`rail-item ${active ? "active" : ""} ${unread ? "unread" : ""}`}
-      title={name}
-      aria-label={label}
-      aria-current={active ? "page" : undefined}
-      onClick={onSelect}
-    >
-      {initials(g.name)}
-      {remote && (
-        <span className="server-badge" aria-hidden="true">
-          {g.server.charAt(0).toUpperCase()}
-        </span>
-      )}
-      <MentionBadge count={mentions} />
-    </button>
+    <>
+      <button
+        type="button"
+        className={`rail-item ${active ? "active" : ""} ${unread ? "unread" : ""}`}
+        title={name}
+        aria-label={label}
+        aria-current={active ? "page" : undefined}
+        onClick={onSelect}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAt(contextMenuPoint(e));
+        }}
+      >
+        <GuildIcon guild={g} size={44} />
+        {remote && (
+          <span className="server-badge" aria-hidden="true">
+            {g.server.charAt(0).toUpperCase()}
+          </span>
+        )}
+        <MentionBadge count={mentions} />
+      </button>
+      {menuAt && <GuildContextMenu guild={g} at={menuAt} onDone={() => setMenuAt(null)} />}
+    </>
   );
 }
 

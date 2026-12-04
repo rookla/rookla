@@ -61,10 +61,10 @@
     "createGuild": "Community erstellen",
     "joinGuild": "Community beitreten",
     "remoteGuild": "{{name}} (auf {{server}})",
-    "label": "Communities und Direktnachrichten"
+    "label": "Communities und Direktnachrichten",
+    "guildMenu": "Optionen für {{name}}"
   },
   "sidebar": {
-    "textChannels": "Textkanäle",
     "createChannel": "Kanal erstellen",
     "invite": "Leute einladen",
     "leaveGuild": "Community verlassen",
@@ -77,8 +77,17 @@
     "logout": "Abmelden",
     "settings": "Community-Einstellungen",
     "remoteDm": "Liegt auf {{server}}",
-    "voiceChannels": "Sprachkanäle",
-    "createVoiceChannel": "Sprachkanal erstellen"
+    "channels": "Kanäle",
+    "createCategory": "Kategorie erstellen",
+    "createChannelIn": "Kanal in {{name}} erstellen",
+    "category": {
+      "menu": "Optionen für Kategorie {{name}}",
+      "rename": "Kategorie umbenennen",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten",
+      "delete": "Kategorie löschen",
+      "confirmDelete": "Kategorie {{name}} löschen? Die Kanäle bleiben erhalten und rücken an den Anfang der Liste."
+    }
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
@@ -150,6 +159,12 @@
       "recipient": "Benutzer",
       "placeholder": "@alice:{{server}} oder @bob:anderer.server",
       "start": "Unterhaltung starten"
+    },
+    "category": {
+      "title": "Kategorie erstellen",
+      "renameTitle": "Kategorie umbenennen",
+      "name": "Name der Kategorie",
+      "placeholder": "z. B. Spiele"
     }
   },
   "errors": {
@@ -227,7 +242,8 @@
     "invalid_reset_token": "Dieser Link zum Zurücksetzen ist ungültig, abgelaufen oder schon benutzt. Bitte einen Server-Betreiber um einen neuen.",
     "two_factor_enabled": "Die Zwei-Faktor-Authentifizierung ist schon eingeschaltet.",
     "two_factor_disabled": "Die Zwei-Faktor-Authentifizierung ist ausgeschaltet.",
-    "two_factor_setup_missing": "Starte die Einrichtung noch einmal."
+    "two_factor_setup_missing": "Starte die Einrichtung noch einmal.",
+    "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien."
   },
   "settings": {
     "tabs": {
@@ -248,7 +264,9 @@
       "delete": "Kanal löschen",
       "confirmDelete": "#{{name}} mit allen Nachrichten wirklich löschen? Das kann nicht rückgängig gemacht werden.",
       "userLimit": "Nutzerlimit",
-      "noLimit": "Kein Limit"
+      "noLimit": "Kein Limit",
+      "category": "Kategorie",
+      "noCategory": "Keine Kategorie"
     },
     "roles": {
       "name": "Rollenname",
@@ -280,7 +298,14 @@
     "transferHint": "Wer übernimmt, bekommt alle Rechte und kann dich entfernen. Deine Rollen behältst du.",
     "transferTo": "Mitglied auswählen…",
     "transferButton": "Übertragen",
-    "transferConfirm": "{{name}} zur neuen Eigentümerschaft von {{guild}} machen? Das kannst du nicht selbst rückgängig machen."
+    "transferConfirm": "{{name}} zur neuen Eigentümerschaft von {{guild}} machen? Das kannst du nicht selbst rückgängig machen.",
+    "icon": {
+      "change": "Bild ändern",
+      "remove": "Bild entfernen",
+      "hint": "PNG, JPEG, GIF oder WebP. Nur Mitglieder der Community sehen es.",
+      "cropTitle": "Bild anpassen",
+      "save": "Bild speichern"
+    }
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -434,7 +459,10 @@
       "voice_mute": "hat stummgeschaltet:",
       "voice_unmute": "hat die Stummschaltung aufgehoben für",
       "voice_disconnect": "hat aus dem Sprachkanal getrennt:",
-      "voice_move": "hat in einen anderen Sprachkanal verschoben:"
+      "voice_move": "hat in einen anderen Sprachkanal verschoben:",
+      "category_create": "hat eine Kategorie erstellt:",
+      "category_update": "hat eine Kategorie geändert",
+      "category_delete": "hat eine Kategorie gelöscht:"
     }
   },
   "account": {

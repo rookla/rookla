@@ -1209,21 +1209,6 @@ button.user-info[aria-expanded="true"] {
 
 /* -------------------------------------------------------------- voice */
 
-.sidebar-section.text-section {
-  flex: 0 1 auto;
-  max-height: 60%;
-}
-
-.sidebar-section.text-section:last-of-type {
-  flex: 1;
-  max-height: none;
-}
-
-.sidebar-section.text-section + .sidebar-section.voice-section {
-  flex: 1;
-  padding-top: 4px;
-}
-
 .channel-voice .hash {
   display: inline-flex;
 }
@@ -3146,4 +3131,117 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+}
+
+/* ----------------------------------------------- context menus, layout */
+
+.menu.context-menu {
+  position: fixed;
+  right: auto;
+  min-width: 200px;
+  max-width: 280px;
+  z-index: 100;
+}
+
+.menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.rail-item .guild-icon {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.rail-item.active:has(.guild-icon) {
+  background: var(--surface-2);
+}
+
+/* Channel groups: the uncategorized channels, then each category. */
+.sidebar-section.channel-section {
+  gap: 10px;
+}
+
+.channel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.category-title {
+  min-height: 24px;
+  border-radius: 4px;
+}
+
+.category-title[draggable="true"] {
+  cursor: grab;
+}
+
+.category-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.category-toggle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-toggle:hover {
+  color: var(--text);
+}
+
+.category-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.channel-list li[draggable="true"] {
+  cursor: grab;
+}
+
+.channel-list li.dragging,
+.category-title.dragging {
+  opacity: 0.5;
+}
+
+/* Where a dragged channel or category will land. */
+.channel-list li.drop-before,
+.category-title.drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.channel-list li.drop-after,
+.category-title.drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.category-title.drop-into {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.avatar-editor.guild-icon-editor {
+  margin: 0;
+  padding: 0;
+}
+
+.guild-icon-pick {
+  width: 64px;
+  height: 64px;
+  font-size: 1.4rem;
+  overflow: hidden;
 }

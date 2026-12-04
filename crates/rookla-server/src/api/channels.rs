@@ -6,8 +6,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, Channel, ChannelKind, CreateChannelRequest, OverwriteKind, SetOverwriteRequest,
-    UpdateChannelRequest,
+    limits, Channel, ChannelKind, ChannelPlacement, CreateChannelRequest, OverwriteKind,
+    SetOverwriteRequest, UpdateChannelRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
@@ -84,11 +84,17 @@ pub async fn create(
         Some(n) => normalize_user_limit(n)?,
         None => None,
     };
+    if let Some(category) = req.category_id {
+        check_categories(&state, guild_id, &[db_id(category)]).await?;
+    }
 
+    // At the end of its category (or of the uncategorized channels).
     let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
-        "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit)
+        "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit, category_id)
          VALUES ($1, $2, $3, $4, $5,
-                 (SELECT COALESCE(max(position) + 1, 0) FROM channels WHERE guild_id = $3), $6)
+                 (SELECT COALESCE(max(position) + 1, 0) FROM channels
+                  WHERE guild_id = $3 AND category_id IS NOT DISTINCT FROM $7),
+                 $6, $7)
          RETURNING {CHANNEL_COLUMNS}"
     )))
     .bind(db_id(state.ids.next()))
@@ -97,6 +103,7 @@ pub async fn create(
     .bind(name)
     .bind(topic)
     .bind(user_limit)
+    .bind(req.category_id.map(db_id))
     .fetch_one(&state.db)
     .await?;
 
@@ -116,6 +123,114 @@ pub async fn create(
     .await;
     channel.my_permissions = my_channel_permissions(&state, channel.id, me).await;
     Ok((StatusCode::CREATED, Json(channel)))
+}
+
+/// Fails with 404 unless every id is a category of the guild.
+async fn check_categories(state: &AppState, guild_id: Snowflake, ids: &[i64]) -> ApiResult<()> {
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM channel_categories WHERE guild_id = $1 AND id = ANY($2)",
+    )
+    .bind(db_id(guild_id))
+    .bind(ids)
+    .fetch_one(&state.db)
+    .await?;
+    if found as usize == ids.len() {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("category"))
+    }
+}
+
+/// `PATCH /guilds/{id}/channels`: moves channels (position and category).
+///
+/// Clients send the new placement of the visible channels they reorder;
+/// channels they can't see keep theirs. Needs MANAGE_CHANNELS in every
+/// listed channel; channels the caller can't see are 404.
+pub async fn place(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+    Json(req): Json<Vec<ChannelPlacement>>,
+) -> ApiResult<Json<Vec<Channel>>> {
+    let access = guild_access(&state.db, guild_id, me).await?;
+    if req.len() > limits::CHANNEL_MOVE_MAX {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            format!("at most {} channels at once", limits::CHANNEL_MOVE_MAX),
+        ));
+    }
+    let mut ids: Vec<Snowflake> = req.iter().map(|p| p.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != req.len() {
+        return Err(ApiError::bad_request(
+            "invalid_field",
+            "each channel may be listed once",
+        ));
+    }
+    let visible = super::visible_channels(&state, guild_id, me, access).await?;
+    for placement in &req {
+        let channel = visible
+            .iter()
+            .find(|c| c.id == placement.id)
+            .ok_or_else(|| ApiError::not_found("channel"))?;
+        let perms = channel.my_permissions.unwrap_or(access.permissions);
+        if !perms.has(Permissions::MANAGE_CHANNELS) {
+            return Err(ApiError::forbidden());
+        }
+    }
+    let mut categories: Vec<i64> = req
+        .iter()
+        .filter_map(|p| p.category_id.map(db_id))
+        .collect();
+    categories.sort_unstable();
+    categories.dedup();
+    check_categories(&state, guild_id, &categories).await?;
+
+    let mut tx = state.db.begin().await?;
+    let mut rows = Vec::new();
+    for placement in &req {
+        let row: Option<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
+            "UPDATE channels SET position = $3, category_id = $4
+             WHERE id = $1 AND guild_id = $2
+               AND (position <> $3 OR category_id IS DISTINCT FROM $4)
+             RETURNING {CHANNEL_COLUMNS}"
+        )))
+        .bind(db_id(placement.id))
+        .bind(db_id(guild_id))
+        .bind(placement.position)
+        .bind(placement.category_id.map(db_id))
+        .fetch_optional(&mut *tx)
+        .await?;
+        rows.extend(row);
+    }
+    tx.commit().await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut channel = load_channel(&state, row).await?;
+        state.bus.publish(
+            Topic::Guild(guild_id),
+            ServerEvent::ChannelUpdate(channel.clone()),
+        );
+        channel.my_permissions = visible
+            .iter()
+            .find(|c| c.id == channel.id)
+            .and_then(|c| c.my_permissions);
+        out.push(channel);
+    }
+    if !out.is_empty() {
+        crate::audit::record(
+            &state,
+            guild_id,
+            me,
+            crate::audit::action::CHANNEL_UPDATE,
+            None,
+            &[("moved", &out.len().to_string())],
+        )
+        .await;
+    }
+    Ok(Json(out))
 }
 
 pub async fn update(

@@ -61,10 +61,10 @@
     "createGuild": "Create a community",
     "joinGuild": "Join a community",
     "remoteGuild": "{{name}} (on {{server}})",
-    "label": "Communities and direct messages"
+    "label": "Communities and direct messages",
+    "guildMenu": "Options for {{name}}"
   },
   "sidebar": {
-    "textChannels": "Text channels",
     "createChannel": "Create channel",
     "invite": "Invite people",
     "leaveGuild": "Leave community",
@@ -77,8 +77,17 @@
     "logout": "Log out",
     "settings": "Community settings",
     "remoteDm": "Hosted on {{server}}",
-    "voiceChannels": "Voice channels",
-    "createVoiceChannel": "Create voice channel"
+    "channels": "Channels",
+    "createCategory": "Create category",
+    "createChannelIn": "Create channel in {{name}}",
+    "category": {
+      "menu": "Options for category {{name}}",
+      "rename": "Rename category",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "delete": "Delete category",
+      "confirmDelete": "Delete the category {{name}}? Its channels are kept and move to the top of the list."
+    }
   },
   "chat": {
     "noChannel": "Pick a channel or conversation.",
@@ -150,6 +159,12 @@
       "recipient": "User",
       "placeholder": "@alice:{{server}} or @bob:other.server",
       "start": "Start conversation"
+    },
+    "category": {
+      "title": "Create category",
+      "renameTitle": "Rename category",
+      "name": "Category name",
+      "placeholder": "e.g. Games"
     }
   },
   "errors": {
@@ -227,7 +242,8 @@
     "invalid_reset_token": "This reset link is invalid, expired or already used. Ask a server operator for a new one.",
     "two_factor_enabled": "Two-factor authentication is already on.",
     "two_factor_disabled": "Two-factor authentication is off.",
-    "two_factor_setup_missing": "Start the setup again."
+    "two_factor_setup_missing": "Start the setup again.",
+    "too_many_categories": "This community already has the maximum number of categories."
   },
   "settings": {
     "tabs": {
@@ -248,7 +264,9 @@
       "delete": "Delete channel",
       "confirmDelete": "Really delete #{{name}} with all its messages? This cannot be undone.",
       "userLimit": "User limit",
-      "noLimit": "No limit"
+      "noLimit": "No limit",
+      "category": "Category",
+      "noCategory": "No category"
     },
     "roles": {
       "name": "Role name",
@@ -280,7 +298,14 @@
     "transferHint": "The new owner gets every permission and can remove you. You keep your roles.",
     "transferTo": "Choose a member…",
     "transferButton": "Transfer",
-    "transferConfirm": "Make {{name}} the owner of {{guild}}? You can't undo this yourself."
+    "transferConfirm": "Make {{name}} the owner of {{guild}}? You can't undo this yourself.",
+    "icon": {
+      "change": "Change icon",
+      "remove": "Remove icon",
+      "hint": "PNG, JPEG, GIF or WebP. Only members of the community can see it.",
+      "cropTitle": "Adjust icon",
+      "save": "Save icon"
+    }
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -434,7 +459,10 @@
       "voice_mute": "server-muted",
       "voice_unmute": "lifted the server mute of",
       "voice_disconnect": "disconnected from voice",
-      "voice_move": "moved to another voice channel:"
+      "voice_move": "moved to another voice channel:",
+      "category_create": "created category",
+      "category_update": "updated a category",
+      "category_delete": "deleted category"
     }
   },
   "account": {

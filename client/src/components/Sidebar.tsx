@@ -1,23 +1,32 @@
-import { useState } from "react";
+import { useState, type DragEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type Channel, type User } from "../api/types";
-import { channelPrefs, keyOf, serverOf, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
-import { NotificationSettingsModal } from "./NotificationSettings";
+import { hasPermission, Permission, type Channel, type ChannelCategory, type User } from "../api/types";
+import {
+  channelPrefs,
+  keyOf,
+  serverOf,
+  unreadView,
+  useChat,
+  type ChannelEntry,
+  type GuildEntry,
+  type Key,
+} from "../store/chat";
+import { categoryMove, channelMove, sidebarGroups, sortCategories, type ChannelDrop } from "../store/layout";
+import { GuildMenuItems, GuildModals, guildAbilities, type GuildModal } from "./GuildMenu";
 import { useApiFor, useSession } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
-import { CreateChannelModal, InviteModal, NewDmModal } from "./modals/GuildModals";
+import { CreateCategoryModal, NewDmModal } from "./modals/GuildModals";
 import { ChannelSettings } from "./settings/ChannelSettings";
-import { GuildSettings } from "./settings/GuildSettings";
 import { AccountModal, type AccountTab } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
-import { VoiceChannelList, VoicePanel } from "./voice/Voice";
+import { VoiceChannelItem, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
 import { MyAvatar, PresenceAvatar, StatusDot } from "./Presence";
 import { effectiveStatus, MY_STATUSES, usePresence } from "../store/presence";
-import { useMenu } from "./Menu";
+import { ContextMenu, contextMenuPoint, useMenu } from "./Menu";
 import { Icon } from "./icons";
 
 /** Unread flag and mention count of one channel. */
@@ -108,6 +117,36 @@ export function dmTitle(channel: Channel, me: User | null): string {
   return others.map((u) => u.display_name).join(", ") || "—";
 }
 
+/** Categories the user folded, per device (`server|id` keys). */
+const COLLAPSED_KEY = "rookla.collapsedCategories";
+
+function useCollapsed(): [Set<string>, (key: string) => void] {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (key: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  return [collapsed, toggle];
+}
+
+type Dragging = { type: "channel" | "category"; id: string } | null;
+/** Drop marker: before or after a channel/category, or into a group header. */
+type DropMark = { target: string; place: "before" | "after" | "into" } | null;
+
+const lowerHalf = (e: DragEvent) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientY > r.top + r.height / 2;
+};
+
 function GuildChannels({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
@@ -115,23 +154,24 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const homeServer = useChat((s) => s.homeServer);
   const selected = useChat((s) => s.selection.channelId);
   const select = useChat((s) => s.select);
-  const [modal, setModal] = useState<"channel" | "voice" | "invite" | "settings" | "notifications" | null>(null);
+  const [modal, setModal] = useState<GuildModal | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<ChannelCategory | null>(null);
+  const [categoryMenu, setCategoryMenu] = useState<{ category: ChannelCategory; x: number; y: number } | null>(null);
+  const [collapsed, toggleCollapsed] = useCollapsed();
+  const [dragging, setDragging] = useState<Dragging>(null);
+  const [mark, setMark] = useState<DropMark>(null);
   const menu = useMenu();
-  const isOwner = myId === guild.owner_id;
-  const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_CHANNELS);
-  const canInvite = hasPermission(guild.my_permissions, Permission.CREATE_INVITE);
-  const canSettings =
-    hasPermission(guild.my_permissions, Permission.MANAGE_GUILD) ||
-    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES) ||
-    hasPermission(guild.my_permissions, Permission.MANAGE_MESSAGES) ||
-    hasPermission(guild.my_permissions, Permission.BAN_MEMBERS);
+  const { canManageChannels } = guildAbilities(guild, myId);
   const canEditChannel = (c: Channel) =>
     hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) ||
     hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
-  const textChannels = guild.channels.filter((c) => c.kind !== "voice");
-  const voiceChannels = guild.channels.filter((c) => c.kind === "voice");
-  const gear = (c: (typeof guild.channels)[number]) =>
+  const canMoveChannel = (c: Channel) =>
+    hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS);
+  const groups = sidebarGroups(guild);
+  const categories = guild.categories;
+
+  const gear = (c: ChannelEntry) =>
     canEditChannel(c) && (
       <button
         type="button"
@@ -140,27 +180,158 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         aria-label={t("settings.channel.open", { name: c.name })}
         title={t("settings.channel.open", { name: c.name })}
       >
-        ⚙
+        <Icon name="settings" size={14} />
       </button>
     );
 
-  async function leaveOrDelete() {
-    menu.close(false);
-    const label = isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild");
-    const ok = await confirmDialog({
-      title: label,
-      message: t(isOwner ? "sidebar.confirmDelete" : "sidebar.confirmLeave", { name: guild.name }),
-      confirmLabel: label,
-      danger: true,
-    });
-    if (!ok) return;
+  async function attempt(fn: () => Promise<void>) {
     try {
-      if (isOwner) await api.deleteGuild(guild.id);
-      else await api.leaveGuild(guild.id);
-      useChat.getState().apply({ t: "GUILD_DELETE", d: { id: guild.id } }, guild.server);
+      await fn();
     } catch (err) {
       await alertDialog(t("common.error"), errorText(t, err));
     }
+  }
+
+  const moveChannel = (channelId: string, drop: ChannelDrop) =>
+    attempt(async () => {
+      const placements = channelMove(guild, channelId, drop);
+      if (!placements.length) return;
+      for (const c of await api.placeChannels(guild.id, placements)) {
+        useChat.getState().apply({ t: "CHANNEL_UPDATE", d: c }, guild.server);
+      }
+    });
+
+  const moveCategory = (categoryId: string, beforeId: string | null) =>
+    attempt(async () => {
+      const ids = categoryMove(categories, categoryId, beforeId);
+      const updated = await api.reorderCategories(guild.id, ids);
+      useChat.getState().apply({ t: "CATEGORIES_UPDATE", d: { guild_id: guild.id, categories: updated } }, guild.server);
+    });
+
+  async function deleteCategory(category: ChannelCategory) {
+    const ok = await confirmDialog({
+      title: t("sidebar.category.delete"),
+      message: t("sidebar.category.confirmDelete", { name: category.name }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (ok) await attempt(() => api.deleteCategory(guild.id, category.id));
+  }
+
+  /** The id of the next entry after `id`, skipping the dragged one. */
+  const nextId = (ids: string[], id: string, skip: string) => ids.slice(ids.indexOf(id) + 1).find((x) => x !== skip) ?? null;
+
+  function endDrag() {
+    setDragging(null);
+    setMark(null);
+  }
+
+  /** Drag handlers of a channel row. */
+  const channelDnd = (c: ChannelEntry, categoryId: string | null, siblings: ChannelEntry[]) => {
+    const movable = canManageChannels && canMoveChannel(c);
+    const markClass =
+      mark?.target === c.id ? (mark.place === "after" ? " drop-after" : " drop-before") : "";
+    return {
+      className: `${dragging?.id === c.id ? "dragging" : ""}${markClass}`,
+      draggable: movable,
+      onDragStart: (e: DragEvent<HTMLLIElement>) => {
+        e.stopPropagation();
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", c.name ?? "");
+        setDragging({ type: "channel", id: c.id });
+      },
+      onDragEnd: endDrag,
+      onDragOver: (e: DragEvent<HTMLLIElement>) => {
+        if (dragging?.type !== "channel" || dragging.id === c.id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const place = lowerHalf(e) ? "after" : "before";
+        if (mark?.target !== c.id || mark.place !== place) setMark({ target: c.id, place });
+      },
+      onDrop: (e: DragEvent<HTMLLIElement>) => {
+        if (dragging?.type !== "channel" || dragging.id === c.id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const ids = siblings.map((x) => x.id);
+        const beforeId = lowerHalf(e) ? nextId(ids, c.id, dragging.id) : c.id;
+        void moveChannel(dragging.id, { categoryId, beforeId });
+        endDrag();
+      },
+    };
+  };
+
+  /** Drag handlers of a group header: channels drop into it, categories reorder. */
+  const headerDnd = (category: ChannelCategory | null) => {
+    const target = category ? `cat:${category.id}` : "cat:none";
+    const markClass =
+      mark?.target === target ? (mark.place === "into" ? " drop-into" : mark.place === "after" ? " drop-after" : " drop-before") : "";
+    return {
+      className: `${category && dragging?.id === category.id ? "dragging" : ""}${markClass}`,
+      draggable: canManageChannels && !!category,
+      onDragStart: (e: DragEvent<HTMLDivElement>) => {
+        if (!category) return;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", category.name);
+        setDragging({ type: "category", id: category.id });
+      },
+      onDragEnd: endDrag,
+      onDragOver: (e: DragEvent<HTMLDivElement>) => {
+        if (!dragging) return;
+        let place: "before" | "after" | "into";
+        if (dragging.type === "channel") place = "into";
+        else if (category && dragging.id !== category.id) place = lowerHalf(e) ? "after" : "before";
+        else return;
+        e.preventDefault();
+        if (mark?.target !== target || mark.place !== place) setMark({ target, place });
+      },
+      onDrop: (e: DragEvent<HTMLDivElement>) => {
+        if (!dragging) return;
+        e.preventDefault();
+        if (dragging.type === "channel") {
+          void moveChannel(dragging.id, { categoryId: category?.id ?? null, beforeId: null });
+        } else if (category && dragging.id !== category.id) {
+          const ids = sortCategories(categories).map((x) => x.id);
+          const beforeId = lowerHalf(e) ? nextId(ids, category.id, dragging.id) : category.id;
+          void moveCategory(dragging.id, beforeId);
+        }
+        endDrag();
+      },
+    };
+  };
+
+  function categoryMenuItems(category: ChannelCategory) {
+    const ids = sortCategories(categories).map((x) => x.id);
+    const index = ids.indexOf(category.id);
+    const item = (label: string, onClick: () => void, opts: { danger?: boolean; disabled?: boolean } = {}) => (
+      <button
+        type="button"
+        role="menuitem"
+        className={opts.danger ? "danger" : undefined}
+        disabled={opts.disabled}
+        onClick={() => {
+          setCategoryMenu(null);
+          onClick();
+        }}
+      >
+        {label}
+      </button>
+    );
+    return (
+      <>
+        {item(t("sidebar.createChannel"), () =>
+          setModal({ kind: "channel", channelKind: "text", categoryId: category.id }),
+        )}
+        {item(t("sidebar.category.rename"), () => setRenaming(category))}
+        {item(t("sidebar.category.moveUp"), () => void moveCategory(category.id, ids[index - 1] ?? null), {
+          disabled: index <= 0,
+        })}
+        {item(t("sidebar.category.moveDown"), () => void moveCategory(category.id, ids[index + 2] ?? null), {
+          disabled: index >= ids.length - 1,
+        })}
+        <hr />
+        {item(t("sidebar.category.delete"), () => void deleteCategory(category), { danger: true })}
+      </>
+    );
   }
 
   return (
@@ -175,90 +346,116 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         </button>
         {menu.open && (
           <div className="menu" {...menu.menuProps}>
-            {canInvite && (
-              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("invite"))}>
-                {t("sidebar.invite")}
-              </button>
-            )}
-            {canManage && (
-              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("channel"))}>
-                {t("sidebar.createChannel")}
-              </button>
-            )}
-            {canSettings && (
-              <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("settings"))}>
-                {t("sidebar.settings")}
-              </button>
-            )}
-            <button type="button" role="menuitem" onClick={() => (menu.close(false), setModal("notifications"))}>
-              {t("notifications.settings")}
-            </button>
-            <button type="button" role="menuitem" className="danger" onClick={() => void leaveOrDelete()}>
-              {isOwner ? t("sidebar.deleteGuild") : t("sidebar.leaveGuild")}
-            </button>
+            <GuildMenuItems guild={guild} close={() => menu.close(false)} open={setModal} />
           </div>
         )}
       </header>
-      <div className="sidebar-section text-section">
-        <div className="section-title">
-          <span>{t("sidebar.textChannels")}</span>
-          {canManage && (
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => setModal("channel")}
-              aria-label={t("sidebar.createChannel")}
-              title={t("sidebar.createChannel")}
-            >
-              <Icon name="plus" size={16} />
-            </button>
-          )}
-        </div>
-        <ul className="channel-list">
-          {textChannels.map((c) => (
-            <li key={c.key} className="channel-item">
-              <TextChannelButton
-                channelKey={c.key}
-                name={c.name ?? ""}
-                active={c.key === selected}
-                onSelect={() => select(guild.key, c.key)}
-              />
-              {gear(c)}
-            </li>
-          ))}
-        </ul>
-      </div>
-      {(voiceChannels.length > 0 || canManage) && (
-        <div className="sidebar-section voice-section">
-          <div className="section-title">
-            <span>{t("sidebar.voiceChannels")}</span>
-            {canManage && (
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setModal("voice")}
-                aria-label={t("sidebar.createVoiceChannel")}
-                title={t("sidebar.createVoiceChannel")}
+      <div className="sidebar-section channel-section">
+        {groups.map(({ category, channels }) => {
+          // Members who can't add channels don't see empty categories.
+          if (!channels.length && !canManageChannels && (category || categories.length)) return null;
+          const groupKey = category ? keyOf(guild.server, category.id) : null;
+          const folded = !!groupKey && collapsed.has(groupKey);
+          const shown = folded ? channels.filter((c) => c.key === selected) : channels;
+          const header = headerDnd(category);
+          return (
+            <section key={category?.id ?? "none"} className="channel-group" aria-label={category?.name ?? t("sidebar.channels")}>
+              <div
+                className={`section-title category-title ${header.className}`}
+                draggable={header.draggable}
+                onDragStart={header.onDragStart}
+                onDragEnd={header.onDragEnd}
+                onDragOver={header.onDragOver}
+                onDrop={header.onDrop}
+                onContextMenu={(e) => {
+                  if (!category || !canManageChannels) return;
+                  e.preventDefault();
+                  setCategoryMenu({ category, ...contextMenuPoint(e) });
+                }}
               >
-                <Icon name="plus" size={16} />
-              </button>
-            )}
-          </div>
-          <VoiceChannelList guild={guild} channels={voiceChannels} renderGear={gear} />
-        </div>
+                {category ? (
+                  <button
+                    type="button"
+                    className="category-toggle"
+                    aria-expanded={!folded}
+                    onClick={() => groupKey && toggleCollapsed(groupKey)}
+                  >
+                    <Icon name={folded ? "chevronRight" : "chevronDown"} size={12} />
+                    <span>{category.name}</span>
+                  </button>
+                ) : (
+                  <span>{t("sidebar.channels")}</span>
+                )}
+                {canManageChannels && (
+                  <span className="category-actions">
+                    {category && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={(e) => setCategoryMenu({ category, ...contextMenuPoint(e) })}
+                        aria-label={t("sidebar.category.menu", { name: category.name })}
+                        title={t("sidebar.category.menu", { name: category.name })}
+                      >
+                        <Icon name="more" size={16} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() =>
+                        setModal({ kind: "channel", channelKind: "text", categoryId: category?.id ?? null })
+                      }
+                      aria-label={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
+                      title={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
+                    >
+                      <Icon name="plus" size={16} />
+                    </button>
+                  </span>
+                )}
+              </div>
+              <ul className="channel-list">
+                {shown.map((c) => {
+                  const dnd = channelDnd(c, category?.id ?? null, channels);
+                  if (c.kind === "voice") {
+                    return (
+                      <VoiceChannelItem
+                        key={c.key}
+                        guild={guild}
+                        channel={c}
+                        gear={gear(c)}
+                        itemProps={dnd}
+                      />
+                    );
+                  }
+                  return (
+                    <li key={c.key} {...dnd} className={`channel-item ${dnd.className}`}>
+                      <TextChannelButton
+                        channelKey={c.key}
+                        name={c.name ?? ""}
+                        active={c.key === selected}
+                        onSelect={() => select(guild.key, c.key)}
+                      />
+                      {gear(c)}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+      {categoryMenu && (
+        <ContextMenu
+          x={categoryMenu.x}
+          y={categoryMenu.y}
+          label={t("sidebar.category.menu", { name: categoryMenu.category.name })}
+          onClose={() => setCategoryMenu(null)}
+        >
+          {categoryMenuItems(categoryMenu.category)}
+        </ContextMenu>
       )}
-      {(modal === "channel" || modal === "voice") && (
-        <CreateChannelModal
-          guildId={guild.key}
-          kind={modal === "voice" ? "voice" : "text"}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal === "invite" && <InviteModal guild={guild} onClose={() => setModal(null)} />}
-      {modal === "notifications" && (
-        <NotificationSettingsModal targetKey={guild.key} onClose={() => setModal(null)} />
-      )}
-      {modal === "settings" && <GuildSettings guildId={guild.key} onClose={() => setModal(null)} />}
+      <GuildModals guild={guild} modal={modal} onClose={() => setModal(null)} />
+      {renaming && <CreateCategoryModal guild={guild} category={renaming} onClose={() => setRenaming(null)} />}
       {channelSettings && (
         <ChannelSettings guildId={guild.key} channelId={channelSettings} onClose={() => setChannelSettings(null)} />
       )}

@@ -14,6 +14,9 @@ pub mod action {
     pub const CHANNEL_CREATE: &str = "channel_create";
     pub const CHANNEL_UPDATE: &str = "channel_update";
     pub const CHANNEL_DELETE: &str = "channel_delete";
+    pub const CATEGORY_CREATE: &str = "category_create";
+    pub const CATEGORY_UPDATE: &str = "category_update";
+    pub const CATEGORY_DELETE: &str = "category_delete";
     pub const OVERWRITE_SET: &str = "overwrite_set";
     pub const OVERWRITE_DELETE: &str = "overwrite_delete";
     pub const ROLE_CREATE: &str = "role_create";

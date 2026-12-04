@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "react-i18next";
 import type { Track } from "livekit-client";
@@ -310,14 +310,18 @@ function VoiceMemberMenu({
 // ---------------------------------------------------------------- sidebar
 
 /** Voice channels with the people in them. */
-export function VoiceChannelList({
+/** One voice channel in the sidebar, with who is in it. */
+export function VoiceChannelItem({
   guild,
-  channels,
-  renderGear,
+  channel: c,
+  gear,
+  itemProps,
 }: {
   guild: GuildEntry;
-  channels: ChannelEntry[];
-  renderGear: (c: ChannelEntry) => ReactNode;
+  channel: ChannelEntry;
+  gear: ReactNode;
+  /** Extra props of the list item (drag and drop, context menu). */
+  itemProps?: HTMLAttributes<HTMLLIElement>;
 }) {
   const { t } = useTranslation();
   const selected = useChat((s) => s.selection.channelId);
@@ -329,64 +333,58 @@ export function VoiceChannelList({
   const speaking = new Set(speakingIds);
   const join = useJoinVoice(guild);
 
+  const present = (guild.voice_states ?? []).filter((v) => v.channel_id === c.id);
+  const full = isFull(c, guild, present.length);
   return (
-    <ul className="channel-list">
-      {channels.map((c) => {
-        const present = (guild.voice_states ?? []).filter((v) => v.channel_id === c.id);
-        const full = isFull(c, guild, present.length);
-        return (
-          <li key={c.key} className="channel-voice">
-            <div className="channel-item">
-              <button
-                type="button"
-                className={c.key === selected ? "active" : ""}
-                onClick={() => {
-                  select(guild.key, c.key);
-                  if (myChannel !== c.key && canConnect(c, guild) && !full) void join(c);
-                }}
-                title={full ? t("voice.full") : t("voice.joinChannel", { name: c.name })}
-              >
-                <span className="hash">
-                  <Icon name="speaker" size={16} />
-                </span>
-                <span className="channel-name">{c.name}</span>
-                {!!c.user_limit && (
-                  <span
-                    className={`voice-limit${present.length >= c.user_limit ? " full" : ""}`}
-                    aria-label={t("voice.occupancy", { count: present.length, limit: c.user_limit })}
-                  >
-                    {present.length}/{c.user_limit}
-                  </span>
-                )}
-              </button>
-              {renderGear(c)}
-            </div>
-            {present.length > 0 && (
-              <ul className="voice-members">
-                {present.map((v) => (
-                  <li
-                    key={v.user.id}
-                    className={myChannel === c.key && speaking.has(v.user.id) ? "speaking" : ""}
-                  >
-                    <Avatar name={v.user.display_name} user={v.user} size={20} />
-                    <span className="voice-member-name">{v.user.display_name}</span>
-                    <VoiceFlags state={v} />
-                    <VoiceMemberMenu
-                      identity={v.user.id}
-                      name={v.user.display_name}
-                      state={v}
-                      guild={guild}
-                      channel={c}
-                      className="voice-member-menu"
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <li {...itemProps} className={`channel-voice ${itemProps?.className ?? ""}`}>
+      <div className="channel-item">
+        <button
+          type="button"
+          className={c.key === selected ? "active" : ""}
+          onClick={() => {
+            select(guild.key, c.key);
+            if (myChannel !== c.key && canConnect(c, guild) && !full) void join(c);
+          }}
+          title={full ? t("voice.full") : t("voice.joinChannel", { name: c.name })}
+        >
+          <span className="hash">
+            <Icon name="speaker" size={16} />
+          </span>
+          <span className="channel-name">{c.name}</span>
+          {!!c.user_limit && (
+            <span
+              className={`voice-limit${present.length >= c.user_limit ? " full" : ""}`}
+              aria-label={t("voice.occupancy", { count: present.length, limit: c.user_limit })}
+            >
+              {present.length}/{c.user_limit}
+            </span>
+          )}
+        </button>
+        {gear}
+      </div>
+      {present.length > 0 && (
+        <ul className="voice-members">
+          {present.map((v) => (
+            <li
+              key={v.user.id}
+              className={myChannel === c.key && speaking.has(v.user.id) ? "speaking" : ""}
+            >
+              <Avatar name={v.user.display_name} user={v.user} size={20} />
+              <span className="voice-member-name">{v.user.display_name}</span>
+              <VoiceFlags state={v} />
+              <VoiceMemberMenu
+                identity={v.user.id}
+                name={v.user.display_name}
+                state={v}
+                guild={guild}
+                channel={c}
+                className="voice-member-menu"
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
   );
 }
 

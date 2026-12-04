@@ -191,10 +191,13 @@ export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: ()
 export function CreateChannelModal({
   guildId,
   kind: initialKind = "text",
+  categoryId = null,
   onClose,
 }: {
   guildId: string;
   kind?: "text" | "voice";
+  /** Category to create the channel in. */
+  categoryId?: string | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -209,7 +212,7 @@ export function CreateChannelModal({
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      const channel = await api.createChannel(rawGuildId, name, topic, kind);
+      const channel = await api.createChannel(rawGuildId, name, topic, kind, categoryId);
       useChat.getState().apply({ t: "CHANNEL_CREATE", d: channel }, server);
       useChat.getState().select(guildId, keyOf(server, channel.id));
       onClose();
@@ -249,6 +252,59 @@ export function CreateChannelModal({
           </button>
           <button type="submit" disabled={busy || !name.trim()}>
             {t("common.create")}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Creates a channel category, or renames `category`. */
+export function CreateCategoryModal({
+  guild,
+  category,
+  onClose,
+}: {
+  guild: GuildEntry;
+  category?: { id: string; name: string };
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const api = useApiFor(guild.server);
+  const [name, setName] = useState(category?.name ?? "");
+  const { busy, error, run } = useSubmit();
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      if (category) await api.renameCategory(guild.id, category.id, name.trim());
+      else await api.createCategory(guild.id, name.trim());
+      // The gateway's CATEGORIES_UPDATE brings the new list.
+      onClose();
+    });
+  };
+
+  return (
+    <Modal title={t(category ? "modal.category.renameTitle" : "modal.category.title")} onClose={onClose}>
+      <form onSubmit={onSubmit} className="stack">
+        <label>
+          {t("modal.category.name")}
+          <input
+            required
+            autoFocus
+            maxLength={100}
+            value={name}
+            placeholder={t("modal.category.placeholder")}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <div className="actions">
+          <button type="button" className="secondary" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" disabled={busy || !name.trim() || name.trim() === category?.name}>
+            {category ? t("common.save") : t("common.create")}
           </button>
         </div>
       </form>

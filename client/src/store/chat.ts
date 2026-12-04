@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import type {
   Channel,
+  ChannelCategory,
   GuildDetail,
   Id,
   Member,
@@ -16,6 +17,7 @@ import type {
   VoiceState,
 } from "../api/types";
 import { mentionsMe } from "../mentions";
+import { sidebarOrder, sortCategories } from "./layout";
 
 /**
  * Ids are only unique per server, so the store keys everything by
@@ -33,10 +35,11 @@ export function serverOf(key: Key): string {
 }
 
 export type ChannelEntry = Channel & { server: string; key: Key };
-export type GuildEntry = Omit<GuildDetail, "channels"> & {
+export type GuildEntry = Omit<GuildDetail, "channels" | "categories"> & {
   server: string;
   key: Key;
   channels: ChannelEntry[];
+  categories: ChannelCategory[];
 };
 
 /** Message history of one channel, oldest first. */
@@ -275,12 +278,15 @@ export function guildEntry(guild: GuildDetail | GuildEntry, server: string): Gui
     server,
     key: keyOf(server, guild.id),
     channels: guild.channels.map((c) => channelEntry(c, server)).sort(byPosition),
+    categories: sortCategories(guild.categories ?? []),
   };
 }
 
-/** The channel to open with a guild: the first text channel. */
+/** The channel to open with a guild: the first text channel in the sidebar. */
 function firstChannel(guild: GuildEntry | undefined): Key | null {
-  return (guild?.channels.find((c) => c.kind !== "voice") ?? guild?.channels[0])?.key ?? null;
+  if (!guild) return null;
+  const order = sidebarOrder(guild);
+  return (order.find((c) => c.kind !== "voice") ?? order[0])?.key ?? null;
 }
 
 function groupBy<T>(items: T[], key: (item: T) => Key): Record<Key, T[]> {
@@ -490,7 +496,13 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         case "GUILD_UPDATE": {
           const g = s.guilds[gk(event.d.id)];
-          if (g) s.upsertGuild({ ...g, ...event.d }, server);
+          // A removed icon may arrive as null or be left out.
+          if (g) s.upsertGuild({ ...g, ...event.d, icon: event.d.icon ?? null }, server);
+          return;
+        }
+        case "CATEGORIES_UPDATE": {
+          const g = s.guilds[gk(event.d.guild_id)];
+          if (g) s.upsertGuild({ ...g, categories: event.d.categories }, server);
           return;
         }
         case "GUILD_DELETE": {

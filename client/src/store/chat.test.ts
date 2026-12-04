@@ -69,6 +69,38 @@ describe("chat store", () => {
     expect(useChat.getState().me).toEqual(user);
   });
 
+  it("opens the first text channel in sidebar order", () => {
+    const { apply, select } = useChat.getState();
+    const g = guild();
+    g.categories = [{ id: "50", guild_id: "100", name: "C", position: 0 }];
+    // `a` sits in a category, so the uncategorized `b` comes first.
+    g.channels[1] = { ...g.channels[1]!, category_id: "50" };
+    apply(ready([g]));
+    select(keyOf(HOME, "100"));
+    expect(useChat.getState().selection.channelId).toBe(keyOf(HOME, "12"));
+  });
+
+  it("applies category updates and icon changes", () => {
+    const { apply } = useChat.getState();
+    apply(ready([guild()]));
+    const key = keyOf(HOME, "100");
+    expect(useChat.getState().guilds[key]?.categories).toEqual([]);
+    const categories = [
+      { id: "61", guild_id: "100", name: "Two", position: 1 },
+      { id: "60", guild_id: "100", name: "One", position: 0 },
+    ];
+    apply({ t: "CATEGORIES_UPDATE", d: { guild_id: "100", categories } });
+    expect(useChat.getState().guilds[key]?.categories.map((c) => c.id)).toEqual(["60", "61"]);
+
+    const base = { id: "100", name: "G", owner_id: "1", created_at: "2026-01-01T00:00:00Z" };
+    apply({ t: "GUILD_UPDATE", d: { ...base, icon: "0123456789abcdef" } });
+    expect(useChat.getState().guilds[key]?.icon).toBe("0123456789abcdef");
+    apply({ t: "GUILD_UPDATE", d: base });
+    expect(useChat.getState().guilds[key]?.icon).toBeNull();
+    // Other fields survive.
+    expect(useChat.getState().guilds[key]?.categories).toHaveLength(2);
+  });
+
   it("only tracks live messages for loaded channels", () => {
     const { apply, setLoading, prependHistory } = useChat.getState();
     apply({ t: "MESSAGE_CREATE", d: msg("5") });

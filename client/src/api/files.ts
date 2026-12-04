@@ -2,7 +2,7 @@
 // because fetch can't report upload progress.
 
 import { ApiError, type ApiClient } from "./client";
-import type { Attachment, ErrorBody, MediaUrl, OwnAttachment, UploadLimits, User } from "./types";
+import type { Attachment, ErrorBody, Guild, MediaUrl, OwnAttachment, UploadLimits, User } from "./types";
 
 export interface UploadOptions {
   filename: string;
@@ -72,6 +72,13 @@ export async function setAvatar(api: ApiClient, image: Blob): Promise<User> {
 }
 
 export const removeAvatar = (api: ApiClient) => api.request<User>("DELETE", "/users/@me/avatar");
+
+/** Uploads a guild icon (needs MANAGE_GUILD) to the guild's server. */
+export async function setGuildIcon(api: ApiClient, guildId: string, image: Blob): Promise<Guild> {
+  return (await xhrUpload(`${api.apiBaseUrl}/guilds/${guildId}/icon`, await api.getAccessToken(), "PUT", image, {
+    contentType: image.type,
+  })) as Guild;
+}
 
 /**
  * Path of a user's avatar at the viewer's home server: its own users

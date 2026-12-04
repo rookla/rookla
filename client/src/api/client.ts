@@ -1,6 +1,8 @@
 import type {
   Channel,
+  ChannelCategory,
   ChannelKind,
+  ChannelPlacement,
   Guild,
   OverwriteKind,
   Role,
@@ -375,8 +377,34 @@ export class ApiClient {
   deleteOverwrite = (channelId: string, targetId: string) =>
     this.request<Channel>("DELETE", `/channels/${channelId}/overwrites/${targetId}`);
 
-  createChannel = (guildId: string, name: string, topic?: string, kind: ChannelKind = "text") =>
-    this.request<Channel>("POST", `/guilds/${guildId}/channels`, { name, topic: topic || null, kind });
+  createChannel = (
+    guildId: string,
+    name: string,
+    topic?: string,
+    kind: ChannelKind = "text",
+    categoryId: string | null = null,
+  ) =>
+    this.request<Channel>("POST", `/guilds/${guildId}/channels`, {
+      name,
+      topic: topic || null,
+      kind,
+      category_id: categoryId,
+    });
+  /** Moves channels; returns those that changed. */
+  placeChannels = (guildId: string, placements: ChannelPlacement[]) =>
+    this.request<Channel[]>("PATCH", `/guilds/${guildId}/channels`, placements);
+
+  createCategory = (guildId: string, name: string) =>
+    this.request<ChannelCategory>("POST", `/guilds/${guildId}/categories`, { name });
+  renameCategory = (guildId: string, categoryId: string, name: string) =>
+    this.request<ChannelCategory>("PATCH", `/guilds/${guildId}/categories/${categoryId}`, { name });
+  /** New order of all categories, top to bottom. */
+  reorderCategories = (guildId: string, categoryIds: string[]) =>
+    this.request<ChannelCategory[]>("PATCH", `/guilds/${guildId}/categories`, { category_ids: categoryIds });
+  deleteCategory = (guildId: string, categoryId: string) =>
+    this.request<void>("DELETE", `/guilds/${guildId}/categories/${categoryId}`);
+
+  removeGuildIcon = (guildId: string) => this.request<Guild>("DELETE", `/guilds/${guildId}/icon`);
   deleteChannel = (channelId: string) => this.request<void>("DELETE", `/channels/${channelId}`);
 
   createInvite = (guildId: string, maxAgeSecs?: number, maxUses?: number) =>

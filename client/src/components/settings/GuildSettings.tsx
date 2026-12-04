@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type Role } from "../../api/types";
+import { setGuildIcon } from "../../api/files";
+import { hasPermission, Permission, type Guild, type Role } from "../../api/types";
 import { useChat, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useApiFor } from "../../store/session";
@@ -12,6 +13,8 @@ import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
 import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
 import { Icon } from "../icons";
+import { AvatarCropper } from "../account/AvatarCropper";
+import { GuildIcon } from "../GuildIcon";
 
 type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
 
@@ -38,6 +41,98 @@ function useAction() {
   return { error, busy, run };
 }
 
+const ICON_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** Picks, crops and uploads the guild icon, or removes it. */
+function GuildIconEditor({ guild, canEdit }: { guild: GuildEntry; canEdit: boolean }) {
+  const { t } = useTranslation();
+  const api = useApiFor(guild.server);
+  const input = useRef<HTMLInputElement>(null);
+  const [picked, setPicked] = useState<File | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const apply = (updated: Guild) => useChat.getState().apply({ t: "GUILD_UPDATE", d: updated }, guild.server);
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(t, err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const pick = (file: File | undefined) => {
+    if (!file) return;
+    if (!ICON_TYPES.includes(file.type)) {
+      setError(t("account.avatarWrongType"));
+      return;
+    }
+    setError(null);
+    setPicked(file);
+  };
+
+  return (
+    <div className="avatar-editor guild-icon-editor">
+      <button
+        type="button"
+        className="rail-item guild-icon-pick"
+        disabled={busy || !canEdit}
+        onClick={() => input.current?.click()}
+        aria-label={t("settings.icon.change")}
+      >
+        <GuildIcon guild={guild} size={64} />
+      </button>
+      {canEdit && (
+        <div className="stack">
+          <div className="actions start">
+            <button type="button" className="secondary" disabled={busy} onClick={() => input.current?.click()}>
+              {t("settings.icon.change")}
+            </button>
+            {guild.icon && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => void run(async () => apply(await api.removeGuildIcon(guild.id)))}
+              >
+                {t("settings.icon.remove")}
+              </button>
+            )}
+          </div>
+          <p className="muted small">{t("settings.icon.hint")}</p>
+          {error && <p className="error small">{error}</p>}
+        </div>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept={ICON_TYPES.join(",")}
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          pick(file);
+        }}
+      />
+      {picked && (
+        <AvatarCropper
+          file={picked}
+          title={t("settings.icon.cropTitle")}
+          saveLabel={t("settings.icon.save")}
+          onCancel={() => setPicked(null)}
+          onSave={(image) => {
+            setPicked(null);
+            void run(async () => apply(await setGuildIcon(api, guild.id, image)));
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 function Overview({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
@@ -55,6 +150,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
 
   return (
     <form className="stack" onSubmit={onSubmit}>
+      <GuildIconEditor guild={guild} canEdit={canEdit} />
       <label>
         {t("modal.createGuild.name")}
         <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => setName(e.target.value)} />

@@ -5,9 +5,11 @@ pub mod admin;
 pub mod attachments;
 pub(crate) mod auth;
 pub mod avatars;
+pub mod categories;
 mod channels;
 pub mod data;
 pub mod e2ee;
+pub mod guild_icons;
 pub mod guilds;
 mod invites;
 mod messages;
@@ -187,7 +189,23 @@ pub fn router() -> Router<Arc<AppState>> {
             "/guilds/{guild_id}/roles/{role_id}",
             patch(roles::update).delete(roles::delete),
         )
-        .route("/guilds/{guild_id}/channels", post(channels::create))
+        .route(
+            "/guilds/{guild_id}/channels",
+            post(channels::create).patch(channels::place),
+        )
+        .route(
+            "/guilds/{guild_id}/categories",
+            post(categories::create).patch(categories::reorder),
+        )
+        .route(
+            "/guilds/{guild_id}/categories/{category_id}",
+            patch(categories::update).delete(categories::delete),
+        )
+        .route(
+            "/guilds/{guild_id}/icon",
+            put(guild_icons::upload).delete(guild_icons::remove),
+        )
+        .route("/guilds/{guild_id}/icon/{hash}", get(guild_icons::get))
         .route("/guilds/{guild_id}/invites", post(invites::create))
         .route(
             "/channels/{channel_id}",
@@ -307,6 +325,7 @@ pub struct ChannelRow {
     pub position: i32,
     pub encrypted: bool,
     pub user_limit: Option<i16>,
+    pub category_id: Option<i64>,
 }
 
 pub const KIND_TEXT: i16 = 0;
@@ -314,7 +333,7 @@ pub const KIND_DM: i16 = 1;
 pub const KIND_VOICE: i16 = 2;
 
 pub const CHANNEL_COLUMNS: &str =
-    "id, kind, guild_id, name, topic, position, encrypted, user_limit";
+    "id, kind, guild_id, name, topic, position, encrypted, user_limit, category_id";
 
 /// How the requesting user can access a channel.
 pub enum ChannelAccess {
@@ -439,6 +458,7 @@ pub fn channel_from_row(
         name: row.name,
         topic: row.topic,
         position: row.position,
+        category_id: row.category_id.map(sf),
         recipients,
         overwrites: overwrites.iter().map(PermissionOverwrite::from).collect(),
         my_permissions,
@@ -460,12 +480,15 @@ pub async fn visible_channels(
     Ok(snapshot.channels_for(&ctx))
 }
 
+pub const GUILD_COLUMNS: &str = "id, name, owner_id, created_at, icon_hash";
+
 #[derive(sqlx::FromRow)]
 pub struct GuildRow {
     pub id: i64,
     pub name: String,
     pub owner_id: i64,
     pub created_at: time::OffsetDateTime,
+    pub icon_hash: Option<String>,
 }
 
 impl From<GuildRow> for Guild {
@@ -475,6 +498,7 @@ impl From<GuildRow> for Guild {
             name: row.name,
             owner_id: sf(row.owner_id),
             created_at: row.created_at,
+            icon: row.icon_hash,
         }
     }
 }
@@ -511,11 +535,12 @@ pub async fn load_guild_detail(
     user_id: Snowflake,
 ) -> ApiResult<GuildDetail> {
     let access = guild_access(&state.db, guild_id, user_id).await?;
-    let guild: GuildRow =
-        sqlx::query_as("SELECT id, name, owner_id, created_at FROM guilds WHERE id = $1")
-            .bind(db_id(guild_id))
-            .fetch_one(&state.db)
-            .await?;
+    let guild: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {GUILD_COLUMNS} FROM guilds WHERE id = $1"
+    )))
+    .bind(db_id(guild_id))
+    .fetch_one(&state.db)
+    .await?;
     let roles: Vec<RoleRow> = sqlx::query_as(
         "SELECT id, guild_id, name, permissions, position, mentionable, color FROM roles
          WHERE guild_id = $1 ORDER BY position, id",
@@ -540,6 +565,7 @@ pub async fn load_guild_detail(
     Ok(GuildDetail {
         guild: guild.into(),
         channels,
+        categories: categories::load(&state.db, guild_id).await?,
         roles: roles.into_iter().map(Role::from).collect(),
         my_permissions: access.permissions,
         voice_states,

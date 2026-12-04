@@ -14,7 +14,8 @@ use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
 use super::{
-    guild_access, load_guild_detail, GuildRow, MemberRow, KIND_TEXT, MEMBER_GROUP, MEMBER_SELECT,
+    guild_access, load_guild_detail, GuildRow, MemberRow, GUILD_COLUMNS, KIND_TEXT, MEMBER_GROUP,
+    MEMBER_SELECT,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -93,10 +94,9 @@ pub async fn update(
         .as_deref()
         .map(|n| validate_text(n, limits::GUILD_NAME_MAX, "name"))
         .transpose()?;
-    let row: GuildRow = sqlx::query_as(
-        "UPDATE guilds SET name = COALESCE($2, name) WHERE id = $1
-         RETURNING id, name, owner_id, created_at",
-    )
+    let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
+        "UPDATE guilds SET name = COALESCE($2, name) WHERE id = $1 RETURNING {GUILD_COLUMNS}"
+    )))
     .bind(db_id(guild_id))
     .bind(name)
     .fetch_one(&state.db)
@@ -158,9 +158,9 @@ pub async fn set_owner(
     me: Snowflake,
     new_owner: Snowflake,
 ) -> ApiResult<Guild> {
-    let row: GuildRow = sqlx::query_as(
-        "UPDATE guilds SET owner_id = $2 WHERE id = $1 RETURNING id, name, owner_id, created_at",
-    )
+    let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
+        "UPDATE guilds SET owner_id = $2 WHERE id = $1 RETURNING {GUILD_COLUMNS}"
+    )))
     .bind(db_id(guild_id))
     .bind(db_id(new_owner))
     .fetch_one(&state.db)
@@ -200,15 +200,29 @@ pub async fn delete(
     if access.owner_id != me {
         return Err(ApiError::forbidden());
     }
-    sqlx::query("DELETE FROM guilds WHERE id = $1")
-        .bind(db_id(guild_id))
-        .execute(&state.db)
-        .await?;
+    remove(&state, guild_id).await?;
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::GuildDelete { id: guild_id },
     );
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a guild with everything in it, including its icon. Returns its
+/// name, or `None` if it didn't exist. Callers publish `GUILD_DELETE`.
+pub async fn remove(state: &AppState, guild_id: Snowflake) -> ApiResult<Option<String>> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("DELETE FROM guilds WHERE id = $1 RETURNING name, icon_hash")
+            .bind(db_id(guild_id))
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((name, icon)) = row else {
+        return Ok(None);
+    };
+    if let Some(hash) = icon {
+        super::guild_icons::delete_blob(state, guild_id, &hash).await;
+    }
+    Ok(Some(name))
 }
 
 pub async fn members(

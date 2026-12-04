@@ -38,8 +38,13 @@ export function AvatarCropper({
   file,
   onCancel,
   onSave,
+  title,
+  saveLabel,
 }: {
   file: File;
+  /** Defaults to the avatar wording. */
+  title?: string;
+  saveLabel?: string;
   onCancel: () => void;
   /** Called with the cropped image, or the original file (animated GIFs). */
   onSave: (image: Blob) => void;
@@ -147,7 +152,7 @@ export function AvatarCropper({
   const isGif = file.type === "image/gif";
 
   return (
-    <Modal title={t("account.avatarCropTitle")} onClose={onCancel}>
+    <Modal title={title ?? t("account.avatarCropTitle")} onClose={onCancel}>
       <div className="stack avatar-cropper">
         {failed ? (
           <p className="error">{t("account.avatarCropFailed")}</p>
@@ -207,7 +212,7 @@ export function AvatarCropper({
             {t("common.cancel")}
           </button>
           <button type="button" disabled={!img || failed || saving} onClick={() => void save()}>
-            {t("account.avatarSave")}
+            {saveLabel ?? t("account.avatarSave")}
           </button>
         </div>
       </div>

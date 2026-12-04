@@ -30,10 +30,29 @@ export interface Guild {
   name: string;
   owner_id: Id;
   created_at: string;
+  /** Hash of the guild icon; load it from `/guilds/{id}/icon/{hash}`. */
+  icon?: string | null;
+}
+
+/** A named group of channels in the guild sidebar. */
+export interface ChannelCategory {
+  id: Id;
+  guild_id: Id;
+  name: string;
+  position: number;
+}
+
+/** Where `PATCH /guilds/{id}/channels` puts a channel. */
+export interface ChannelPlacement {
+  id: Id;
+  position: number;
+  category_id: Id | null;
 }
 
 export interface GuildDetail extends Guild {
   channels: Channel[];
+  /** Channel categories by position (all of them, even empty ones). */
+  categories?: ChannelCategory[];
   roles: Role[];
   my_permissions: string;
   /** Users connected to voice channels I can see. */
@@ -86,7 +105,10 @@ export interface Channel {
   guild_id: Id | null;
   name: string | null;
   topic: string | null;
+  /** Order within its category (or among the uncategorized channels). */
   position: number;
+  /** The category of a guild channel (absent = none). */
+  category_id?: Id | null;
   recipients?: User[];
   overwrites?: PermissionOverwrite[];
   /** My permissions in this guild channel (set by the server; null when an
@@ -346,6 +368,7 @@ export type ServerEvent =
   | { t: "CHANNEL_DELETE"; d: { id: Id; guild_id: Id | null } }
   | { t: "ROLE_CREATE"; d: Role }
   | { t: "ROLE_UPDATE"; d: Role }
+  | { t: "CATEGORIES_UPDATE"; d: { guild_id: Id; categories: ChannelCategory[] } }
   | { t: "ROLE_DELETE"; d: { id: Id; guild_id: Id } }
   | { t: "MEMBER_ADD"; d: { guild_id: Id; member: Member } }
   | { t: "MEMBER_UPDATE"; d: { guild_id: Id; member: Member } }

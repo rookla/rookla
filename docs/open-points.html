@@ -226,6 +226,10 @@ const ITEMS = [
     note: "Ideas: banner image upload, profile popout on click in the chat instead of a modal, profile visibility setting, short cache on the home server for remote profiles." },
   { area: "Client features", status: "done", priority: "normal", title: "User panel menu",
     note: "Done: the panel at the bottom left is one button (avatar, name, address) that opens a menu with the status choice, profile, appearance & language, settings, server admin and log out; the gear opens the account settings. The language moved to Account → Appearance; the connection line only shows while not connected." },
+  { area: "Client features", status: "done", priority: "normal", title: "Guild context menu, guild icons, channel categories",
+    note: "Done: right-click (or the context-menu key) on a guild in the rail opens the same menu as the sidebar header. Guild icons: PUT/DELETE /guilds/{id}/icon (MANAGE_GUILD), loaded by members from the guild's server, cropped like avatars. Channel categories (own table, no permissions; visible to all members, empty ones hidden from non-managers): create/rename/reorder/delete, collapsible per device, drag and drop of channels and categories (PATCH /guilds/{id}/channels checks MANAGE_CHANNELS per channel), plus a category select in channel settings and move up/down in the category menu as non-drag alternatives." },
+  { area: "Client features", status: "open", priority: "low", title: "Layout follow-ups",
+    note: "Ideas: category-level permission overwrites synced to their channels (like Discord), hiding categories whose channels a member can't see on the server side too, reordering guilds in the rail by drag and drop, a channel context menu (mark as read, mute, edit)." },
 
   // ---------------------------------------------------------------- Desktop & distribution
   { area: "Desktop & distribution", status: "done", priority: "normal", title: "Desktop installers (MSI / NSIS / DMG / AppImage)",

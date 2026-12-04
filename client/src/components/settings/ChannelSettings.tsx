@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { hasPermission, Permission, type Channel, type OverwriteKind } from "../../api/types";
 import { useChat, type ChannelEntry, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
+import { channelMove, sortCategories } from "../../store/layout";
 import { useEnsureMembers } from "../../store/members";
 import { filterMembers, MemberFilter, PICKER_MAX } from "../MemberFilter";
 import { useApiFor } from "../../store/session";
@@ -40,19 +41,38 @@ function applyChannel(channel: Channel, server: string) {
   useChat.getState().apply({ t: "CHANNEL_UPDATE", d: channel }, server);
 }
 
-function Overview({ channel, canManage, onClose }: { channel: ChannelEntry; canManage: boolean; onClose: () => void }) {
+function Overview({
+  guild,
+  channel,
+  canManage,
+  onClose,
+}: {
+  guild: GuildEntry;
+  channel: ChannelEntry;
+  canManage: boolean;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const api = useApiFor(channel.server);
   const [name, setName] = useState(channel.name ?? "");
   const [topic, setTopic] = useState(channel.topic ?? "");
   const [limit, setLimit] = useState(channel.user_limit ?? 0);
+  const currentCategory = guild.categories.some((c) => c.id === channel.category_id) ? channel.category_id! : "";
+  const [category, setCategory] = useState(currentCategory);
   const voice = channel.kind === "voice";
   const { error, busy, run } = useAction();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     const patch = voice ? { name, topic, user_limit: limit } : { name, topic };
-    void run(async () => applyChannel(await api.updateChannel(channel.id, patch), channel.server));
+    void run(async () => {
+      applyChannel(await api.updateChannel(channel.id, patch), channel.server);
+      if (category !== currentCategory) {
+        // To the end of the chosen category.
+        const placements = channelMove(guild, channel.id, { categoryId: category || null, beforeId: null });
+        for (const c of await api.placeChannels(guild.id, placements)) applyChannel(c, channel.server);
+      }
+    });
   };
 
   const remove = () =>
@@ -87,6 +107,19 @@ function Overview({ channel, canManage, onClose }: { channel: ChannelEntry; canM
         {t("modal.createChannel.topic")}
         <input value={topic} maxLength={1024} disabled={!canManage} onChange={(e) => setTopic(e.target.value)} />
       </label>
+      {(guild.categories.length > 0 || currentCategory) && (
+        <label>
+          {t("settings.channel.category")}
+          <select value={category} disabled={!canManage} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">{t("settings.channel.noCategory")}</option>
+            {sortCategories(guild.categories).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {voice && (
         <label>
           {t("settings.channel.userLimit")}
@@ -299,7 +332,9 @@ export function ChannelSettings({
           </button>
         ))}
       </div>
-      {tab === "overview" && <Overview channel={channel} canManage={canManageChannel} onClose={onClose} />}
+      {tab === "overview" && (
+        <Overview guild={guild} channel={channel} canManage={canManageChannel} onClose={onClose} />
+      )}
       {tab === "permissions" && <Permissions guild={guild} channel={channel} />}
     </Modal>
   );

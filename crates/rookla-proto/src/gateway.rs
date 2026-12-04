@@ -9,7 +9,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    Channel, Guild, GuildDetail, Member, Message, NotificationSetting, ReadState, Role, User,
+    Channel, ChannelCategory, Guild, GuildDetail, Member, Message, NotificationSetting, ReadState,
+    Role, User,
 };
 use crate::federation::RemoteDm;
 use crate::voice::VoiceState;
@@ -102,6 +103,14 @@ pub enum ServerEvent {
     ChannelDelete {
         id: Snowflake,
         guild_id: Option<Snowflake>,
+    },
+
+    /// The guild's categories changed (created, renamed, reordered or
+    /// deleted): the complete new list. Channels of a deleted category get
+    /// a `CHANNEL_UPDATE` without `category_id`.
+    CategoriesUpdate {
+        guild_id: Snowflake,
+        categories: Vec<ChannelCategory>,
     },
 
     RoleCreate(Role),
