@@ -7,6 +7,7 @@ import {
   type AppInfo,
   type BackupInfo,
   type Check,
+  type Federation,
   type LogLine,
   type Registration,
   type SettingsView,
@@ -379,6 +380,9 @@ function Backups({ running, refresh }: { running: boolean; refresh: () => Promis
 function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: SettingsView; refresh: () => Promise<void> }) {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>(settings.registration);
+  const [federation, setFederation] = useState<Federation>(settings.federation);
+  const [allowlist, setAllowlist] = useState(settings.federation_allowlist.join("\n"));
+  const [blocklist, setBlocklist] = useState(settings.federation_blocklist.join("\n"));
   const [voice, setVoice] = useState(settings.voice);
   const [upnp, setUpnp] = useState(settings.upnp);
   const [gateway, setGateway] = useState(settings.upnp_gateway ?? "");
@@ -397,6 +401,9 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
         void run(async () => {
           await api.updateSettings({
             registration,
+            federation,
+            federation_allowlist: allowlist,
+            federation_blocklist: blocklist,
             voice,
             upnp,
             upnp_gateway: gateway.trim() || null,
@@ -420,6 +427,44 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
           </label>
         ))}
       </fieldset>
+      {settings.mode === "internet" ? (
+        <fieldset>
+          <legend>{t("federation.title")}</legend>
+          {(["open", "allowlist", "closed"] as const).map((f) => (
+            <label key={f} className="inline">
+              <input type="radio" name="federation" checked={federation === f} onChange={() => setFederation(f)} />
+              {t(`federation.mode_${f}`)}
+            </label>
+          ))}
+          {federation === "allowlist" && (
+            <label>
+              {t("federation.allowlist")}
+              <textarea
+                rows={3}
+                spellCheck={false}
+                value={allowlist}
+                placeholder="chat.example.org"
+                onChange={(e) => setAllowlist(e.target.value)}
+              />
+            </label>
+          )}
+          {federation !== "closed" && (
+            <label>
+              {t("federation.blocklist")}
+              <textarea
+                rows={3}
+                spellCheck={false}
+                value={blocklist}
+                placeholder="spam.example.net"
+                onChange={(e) => setBlocklist(e.target.value)}
+              />
+            </label>
+          )}
+          <p className="muted small">{t(federation === "closed" ? "federation.closedHint" : "federation.listHint")}</p>
+        </fieldset>
+      ) : (
+        <p className="muted small">{t("federation.lan")}</p>
+      )}
       <label className="inline">
         <input type="checkbox" checked={voice} disabled={!info.status.voice_available} onChange={(e) => setVoice(e.target.checked)} />
         {t("settings.voice")}

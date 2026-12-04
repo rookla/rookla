@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { api, errorText, type AppInfo, type Registration } from "./api";
+import { api, errorText, type AppInfo, type Federation, type Registration } from "./api";
 import { Icon } from "./icons";
 
 const TOTAL = 4;
@@ -27,6 +27,7 @@ export function Setup({
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [registration, setRegistration] = useState<Registration>("invite");
+  const [federation, setFederation] = useState<Federation>("open");
   const [voice, setVoice] = useState(info.status.voice_available);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +57,7 @@ export function Setup({
         admin: admin.trim(),
         password,
         registration,
+        federation: mode === "internet" ? federation : undefined,
         voice,
       });
       onBusy(false);
@@ -233,6 +235,18 @@ export function Setup({
               </label>
             ))}
           </fieldset>
+          {mode === "internet" && (
+            <fieldset>
+              <legend>{t("federation.title")}</legend>
+              {(["open", "closed"] as const).map((f) => (
+                <label key={f} className="inline">
+                  <input type="radio" name="federation" checked={federation === f} onChange={() => setFederation(f)} />
+                  {t(`federation.mode_${f}`)}
+                </label>
+              ))}
+              <p className="muted small">{t("federation.setupHint")}</p>
+            </fieldset>
+          )}
           <label className="inline">
             <input
               type="checkbox"

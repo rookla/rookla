@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Mode {
     /// Reachable from the internet under the user's own domain, with a
-    /// certificate from Let's Encrypt. Federation is on.
+    /// certificate from Let's Encrypt. Federation as configured.
     Internet {
         /// The domain pointing at this computer (DynDNS or own domain).
         domain: String,
@@ -48,6 +48,61 @@ impl Registration {
             Self::Closed => "closed",
         }
     }
+}
+
+/// Which other Rookla servers this one talks to (`ROOKLA_FEDERATION`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FederationMode {
+    /// Every server not on the blocklist.
+    #[default]
+    Open,
+    /// Only servers on the allowlist.
+    Allowlist,
+    /// None: users of other servers can't join, and local users can't
+    /// join communities on other servers.
+    Closed,
+}
+
+impl FederationMode {
+    pub fn as_env(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Allowlist => "allowlist",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// Federation policy (internet mode only; LAN mode never federates).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederationSettings {
+    pub mode: FederationMode,
+    /// Server names (`chat.example.org` or `host:port`) for `allowlist`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+    /// Server names never federated with, in every mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocklist: Vec<String>,
+}
+
+/// Parses a list of server names separated by commas, spaces or line
+/// breaks: lowercased, deduplicated, each one checked.
+pub fn parse_server_list(raw: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for name in raw
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        if rookla_proto::user_id::validate_server_name(&name).is_err() {
+            anyhow::bail!("{name:?} is not a server name (like chat.example.org)");
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// Ports. Only `https` and the two voice ports are reachable from
@@ -129,6 +184,9 @@ pub struct Settings {
     /// Username of the operator (`ROOKLA_ADMINS`).
     pub admin: String,
     pub registration: Registration,
+    /// Federation with other servers (ignored in LAN mode).
+    #[serde(default)]
+    pub federation: FederationSettings,
     /// Voice and video channels (LiveKit).
     pub voice: bool,
     /// Open the ports on the router with UPnP.
@@ -157,6 +215,7 @@ impl Settings {
             mode,
             admin: admin.to_owned(),
             registration: Registration::Invite,
+            federation: FederationSettings::default(),
             voice: true,
             upnp,
             upnp_gateway: None,
@@ -204,6 +263,13 @@ impl Settings {
                     "{host:?} is neither an IP address nor a host name"
                 );
             }
+        }
+        let fed = &self.federation;
+        for name in fed.allowlist.iter().chain(&fed.blocklist) {
+            anyhow::ensure!(
+                parse_server_list(name)?.len() == 1,
+                "{name:?} is not a server name"
+            );
         }
         let p = &self.ports;
         let all = [
@@ -258,6 +324,15 @@ impl Settings {
 
     pub fn is_lan(&self) -> bool {
         matches!(self.mode, Mode::Lan { .. })
+    }
+
+    /// The federation mode the server runs with: always closed in LAN mode.
+    pub fn federation_mode(&self) -> FederationMode {
+        if self.is_lan() {
+            FederationMode::Closed
+        } else {
+            self.federation.mode
+        }
     }
 
     /// Whether voice can run (enabled and LiveKit bundled).
@@ -350,6 +425,49 @@ mod tests {
         s.admin = "admin".into();
         s.ports.server = s.ports.https;
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn federation() {
+        assert_eq!(
+            parse_server_list(" Chat.Example.org, friends.net:8443\nchat.example.org. ").unwrap(),
+            ["chat.example.org", "friends.net:8443"]
+        );
+        assert!(parse_server_list("").unwrap().is_empty());
+        assert!(parse_server_list("https://evil.org").is_err());
+        assert!(parse_server_list("bad_name.org").is_err());
+
+        let mut s = Settings::new(
+            Mode::Internet {
+                domain: "chat.example.org".into(),
+                acme_email: None,
+                acme_staging: false,
+            },
+            "admin",
+        )
+        .unwrap();
+        assert_eq!(s.federation_mode(), FederationMode::Open);
+        s.federation.mode = FederationMode::Allowlist;
+        s.federation.allowlist = vec!["friends.net".into()];
+        s.validate().unwrap();
+        assert_eq!(s.federation_mode(), FederationMode::Allowlist);
+        s.federation.blocklist = vec!["not a name".into()];
+        assert!(s.validate().is_err());
+        s.federation.blocklist.clear();
+        s.mode = Mode::Lan {
+            host: "10.0.0.2".into(),
+        };
+        assert_eq!(
+            s.federation_mode(),
+            FederationMode::Closed,
+            "LAN never federates"
+        );
+
+        // Settings written before federation was configurable load as open.
+        let mut json = serde_json::to_value(&s).unwrap();
+        json.as_object_mut().unwrap().remove("federation");
+        let old: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(old.federation, FederationSettings::default());
     }
 
     #[test]

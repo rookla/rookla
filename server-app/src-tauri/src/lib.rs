@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use rookla_host::backup::BackupInfo;
 use rookla_host::logs::LogLine;
 use rookla_host::selftest::Check;
-use rookla_host::settings::{Mode, Registration, Settings};
+use rookla_host::settings::{parse_server_list, FederationMode, Mode, Registration, Settings};
 use rookla_host::{Binaries, Host, Layout, Status};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
@@ -59,6 +59,9 @@ struct SettingsView {
     lan_host: Option<String>,
     admin: String,
     registration: Registration,
+    federation: FederationMode,
+    federation_allowlist: Vec<String>,
+    federation_blocklist: Vec<String>,
     voice: bool,
     upnp: bool,
     /// Router address entered by the operator.
@@ -86,6 +89,9 @@ impl From<&Settings> for SettingsView {
             lan_host,
             admin: s.admin.clone(),
             registration: s.registration,
+            federation: s.federation_mode(),
+            federation_allowlist: s.federation.allowlist.clone(),
+            federation_blocklist: s.federation.blocklist.clone(),
             voice: s.voice,
             upnp: s.upnp,
             upnp_gateway: s.upnp_gateway.map(|ip| ip.to_string()),
@@ -136,6 +142,9 @@ struct SetupRequest {
     admin: String,
     password: String,
     registration: Registration,
+    /// Internet mode only; defaults to open.
+    #[serde(default)]
+    federation: FederationMode,
     voice: bool,
 }
 
@@ -173,6 +182,7 @@ async fn setup(app: AppHandle, host: State<'_, Host>, req: SetupRequest) -> CmdR
         None => Settings::new(mode, &admin)?,
     };
     settings.registration = req.registration;
+    settings.federation.mode = req.federation;
     settings.voice = req.voice;
     settings.upnp = !settings.is_lan();
     if let Some(port) = req.https_port {
@@ -268,6 +278,10 @@ async fn recover_account(
 #[derive(Debug, Deserialize)]
 struct SettingsUpdate {
     registration: Registration,
+    federation: FederationMode,
+    /// Server names separated by commas, spaces or line breaks.
+    federation_allowlist: String,
+    federation_blocklist: String,
     voice: bool,
     upnp: bool,
     upnp_gateway: Option<String>,
@@ -283,6 +297,13 @@ async fn update_settings(host: State<'_, Host>, update: SettingsUpdate) -> CmdRe
         .settings()?
         .ok_or_else(|| CmdError::new("failed", "not set up"))?;
     settings.registration = update.registration;
+    if !settings.is_lan() {
+        settings.federation.mode = update.federation;
+        settings.federation.allowlist = parse_server_list(&update.federation_allowlist)
+            .map_err(|e| CmdError::new("invalid_server_list", format!("{e:#}")))?;
+        settings.federation.blocklist = parse_server_list(&update.federation_blocklist)
+            .map_err(|e| CmdError::new("invalid_server_list", format!("{e:#}")))?;
+    }
     settings.voice = update.voice;
     settings.upnp = update.upnp && !settings.is_lan();
     settings.upnp_gateway = parse_gateway(update.upnp_gateway)?;

@@ -3850,6 +3850,7 @@ dependencies = [
  "igd-next",
  "rcgen 0.14.10",
  "reqwest 0.12.28",
+ "rookla-proto",
  "rustls",
  "rustls-acme",
  "serde",
@@ -3866,6 +3867,15 @@ dependencies = [
  "url",
  "win32job",
  "xmltree 0.12.0",
+]
+
+[[package]]
+name = "rookla-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "time",
 ]
 
 [[package]]

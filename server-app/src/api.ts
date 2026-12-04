@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { TFunction } from "i18next";
 
 export type Registration = "open" | "invite" | "closed";
+export type Federation = "open" | "allowlist" | "closed";
 export type Phase = "not_configured" | "stopped" | "starting" | "running" | "stopping" | "error";
 
 export interface SettingsView {
@@ -13,6 +14,9 @@ export interface SettingsView {
   lan_host: string | null;
   admin: string;
   registration: Registration;
+  federation: Federation;
+  federation_allowlist: string[];
+  federation_blocklist: string[];
   voice: boolean;
   upnp: boolean;
   upnp_gateway: string | null;
@@ -93,11 +97,16 @@ export interface SetupRequest {
   admin: string;
   password: string;
   registration: Registration;
+  federation?: Federation;
   voice: boolean;
 }
 
 export interface SettingsUpdate {
   registration: Registration;
+  federation: Federation;
+  /** Server names separated by commas, spaces or line breaks. */
+  federation_allowlist: string;
+  federation_blocklist: string;
   voice: boolean;
   upnp: boolean;
   upnp_gateway: string | null;

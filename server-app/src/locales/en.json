@@ -166,6 +166,18 @@
     "routerCheck": "Check router",
     "routerChecking": "Checking router…"
   },
+  "federation": {
+    "title": "Connection to other Rookla servers",
+    "mode_open": "With all servers (recommended)",
+    "mode_allowlist": "Only with the servers listed below",
+    "mode_closed": "None: this server stays on its own",
+    "setupHint": "With other servers, your users can join communities there and people from there can join yours. You can change this later in the settings.",
+    "allowlist": "Allowed servers",
+    "blocklist": "Blocked servers (never connected)",
+    "listHint": "One server name per line, like chat.example.org or chat.example.org:8443.",
+    "closedHint": "Users from other servers can't join, and your users can't join communities on other servers. Existing connections stop working.",
+    "lan": "In the local network, the server doesn't connect to other Rookla servers."
+  },
   "logs": {
     "all": "All",
     "openFolder": "Open log folder",
@@ -180,7 +192,8 @@
     "username_taken": "This username is already taken.",
     "invalid_backup": "This file is not a Rookla backup: {{message}}",
     "invalid_gateway": "\"{{message}}\" is not an IP address.",
-    "unknown_user": "There is no account with this username on this server."
+    "unknown_user": "There is no account with this username on this server.",
+    "invalid_server_list": "Please check the server lists: {{message}}"
   },
   "recovery": {
     "title": "Can't log in?",

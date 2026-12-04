@@ -11,16 +11,18 @@
 //! ```
 //!
 //! Options for `setup`: `--https-port <n>`, `--no-voice`, `--no-upnp`,
-//! `--registration open|invite|closed`. `--bin` is the sidecar directory
+//! `--registration open|invite|closed`, `--federation open|allowlist|closed`,
+//! `--federation-allow <names>`, `--federation-block <names>` (comma-separated).
+//! `--bin` is the sidecar directory
 //! (`postgres/`, `livekit/`, `rookla-server`, `web/`).
 
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
-use rookla_host::settings::{Mode, Registration, Settings};
+use rookla_host::settings::{parse_server_list, FederationMode, Mode, Registration, Settings};
 use rookla_host::{Binaries, Host, Layout};
 
-const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed]
+const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed] [--federation open|allowlist|closed] [--federation-allow <names>] [--federation-block <names>]
        rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
        rookla-host --data <dir> --bin <dir> backup
        rookla-host --data <dir> --bin <dir> reset-password <username> [--disable-2fa]
@@ -41,6 +43,9 @@ async fn main() -> Result<()> {
     let email = take("--email");
     let https_port = take("--https-port");
     let registration = take("--registration");
+    let federation = take("--federation");
+    let federation_allow = take("--federation-allow");
+    let federation_block = take("--federation-block");
     let password = take("--admin-password");
     let gateway = take("--gateway");
     let flag = |args: &mut Vec<String>, f: &str| -> bool {
@@ -111,6 +116,20 @@ async fn main() -> Result<()> {
                     "closed" => Registration::Closed,
                     _ => bail!("--registration must be open, invite or closed"),
                 };
+            }
+            if let Some(f) = federation {
+                settings.federation.mode = match f.as_str() {
+                    "open" => FederationMode::Open,
+                    "allowlist" => FederationMode::Allowlist,
+                    "closed" => FederationMode::Closed,
+                    _ => bail!("--federation must be open, allowlist or closed"),
+                };
+            }
+            if let Some(list) = federation_allow {
+                settings.federation.allowlist = parse_server_list(&list)?;
+            }
+            if let Some(list) = federation_block {
+                settings.federation.blocklist = parse_server_list(&list)?;
             }
             settings.voice = !no_voice;
             if no_upnp {

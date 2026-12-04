@@ -3283,6 +3283,7 @@ dependencies = [
  "igd-next",
  "rcgen 0.14.10",
  "reqwest",
+ "rookla-proto",
  "rustls",
  "rustls-acme",
  "serde",

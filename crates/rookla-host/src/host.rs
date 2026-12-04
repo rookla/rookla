@@ -370,9 +370,15 @@ impl Host {
             .env("ROOKLA_REGISTRATION", settings.registration.as_env())
             .env("ROOKLA_ADMINS", &settings.admin)
             .env("ROOKLA_TRUSTED_PROXY", "127.0.0.1");
-        if settings.is_lan() {
-            cmd.env("ROOKLA_FEDERATION", "closed");
-        }
+        cmd.env("ROOKLA_FEDERATION", settings.federation_mode().as_env())
+            .env(
+                "ROOKLA_FEDERATION_ALLOWLIST",
+                settings.federation.allowlist.join(","),
+            )
+            .env(
+                "ROOKLA_FEDERATION_BLOCKLIST",
+                settings.federation.blocklist.join(","),
+            );
         if settings.voice_enabled(self.voice_available()) {
             cmd.env(
                 "ROOKLA_LIVEKIT_URL",

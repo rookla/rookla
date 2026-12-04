@@ -183,17 +183,23 @@ fieldset {
 
 input,
 select,
+textarea,
 button {
   font: inherit;
   color: inherit;
 }
 
 input:not([type="radio"]):not([type="checkbox"]),
-select {
+select,
+textarea {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
+}
+
+textarea {
+  resize: vertical;
 }
 
 input.narrow {
@@ -202,6 +208,7 @@ input.narrow {
 
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 button:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--accent);
