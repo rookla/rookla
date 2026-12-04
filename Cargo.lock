@@ -3251,7 +3251,7 @@ dependencies = [
 name = "rookla-e2ee"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chacha20poly1305 0.11.0",
  "ed25519-dalek 3.0.0",
  "getrandom 0.2.17",
@@ -3274,7 +3274,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "getrandom 0.2.17",
  "hyper",
@@ -3320,7 +3320,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek 3.0.0",
  "futures-util",
  "getrandom 0.2.17",
