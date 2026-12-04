@@ -381,16 +381,19 @@ pub async fn send(
         };
         super::attachments::check_sendable(&state, me, channel_id, &encrypted.attachments, true)
             .await?;
+        let mut tx = state.db.begin().await?;
         let id = super::e2ee::store_application_message(
             &state,
+            &mut tx,
             channel_id,
             me,
             encrypted,
             row.kind == super::KIND_DM,
         )
         .await?;
-        super::attachments::link(&state, id, &encrypted.attachments).await?;
-        super::read_states::mark_read(&state, me, channel_id, id).await?;
+        super::attachments::link(&mut tx, id, &encrypted.attachments).await?;
+        super::read_states::mark_read(&mut *tx, me, channel_id, id).await?;
+        tx.commit().await?;
         let row = fetch_message(&state, channel_id, id).await?;
         let message = complete(&state, row, req.nonce).await?;
         publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
@@ -411,6 +414,9 @@ pub async fn send(
     };
 
     let id = state.ids.next();
+    // All or nothing: a failed step must not leave a message that the
+    // sender sees as failed (and resends) but others find in the history.
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "INSERT INTO messages (id, channel_id, author_id, content) VALUES ($1, $2, $3, $4)",
     )
@@ -418,12 +424,14 @@ pub async fn send(
     .bind(db_id(channel_id))
     .bind(db_id(me))
     .bind(&content)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
-    super::attachments::link(&state, id, &req.attachments).await?;
-    super::read_states::store_mentions(&state, &access, channel_id, id, me, &content).await?;
+    super::attachments::link(&mut tx, id, &req.attachments).await?;
+    super::read_states::store_mentions(&state, &mut tx, &access, channel_id, id, me, &content)
+        .await?;
     // Writing in a channel means having read it.
-    super::read_states::mark_read(&state, me, channel_id, id).await?;
+    super::read_states::mark_read(&mut *tx, me, channel_id, id).await?;
+    tx.commit().await?;
     let row = fetch_message(&state, channel_id, id).await?;
     let message = complete(&state, row, req.nonce).await?;
     publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
@@ -449,13 +457,17 @@ pub async fn edit(
         ));
     }
     let content = validate_content(&req.content)?;
+    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE messages SET content = $2, edited_at = now() WHERE id = $1")
         .bind(db_id(message_id))
         .bind(&content)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    super::read_states::store_mentions(&state, &access, channel_id, message_id, me, &content)
-        .await?;
+    super::read_states::store_mentions(
+        &state, &mut tx, &access, channel_id, message_id, me, &content,
+    )
+    .await?;
+    tx.commit().await?;
     let row = fetch_message(&state, channel_id, message_id).await?;
     let message = complete(&state, row, None).await?;
     publish(&state, &access, ServerEvent::MessageUpdate(message.clone()));

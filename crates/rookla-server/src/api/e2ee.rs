@@ -1173,6 +1173,7 @@ async fn commit(
 /// the normal send endpoint for encrypted channels.
 pub async fn store_application_message(
     state: &AppState,
+    tx: &mut sqlx::PgConnection,
     channel_id: Snowflake,
     me: Snowflake,
     message: &rookla_proto::api::EncryptedMessageRequest,
@@ -1204,7 +1205,6 @@ pub async fn store_application_message(
     if framing.group_id != group_id(&state.config.server_name, channel_id, dm) {
         return Err(bad("invalid_message", "message for another group"));
     }
-    let mut tx = state.db.begin().await?;
     let current: i64 =
         sqlx::query_scalar("SELECT epoch FROM mls_groups WHERE channel_id = $1 FOR UPDATE")
             .bind(db_id(channel_id))
@@ -1232,7 +1232,6 @@ pub async fn store_application_message(
     .bind(franking_tag)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
     Ok(id)
 }
 

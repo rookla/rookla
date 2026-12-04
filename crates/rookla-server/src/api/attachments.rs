@@ -233,18 +233,33 @@ pub async fn check_sendable(
 }
 
 /// Attaches checked uploads to a message.
-pub async fn link(state: &AppState, message_id: Snowflake, ids: &[Snowflake]) -> ApiResult<()> {
+///
+/// Runs in the transaction storing the message. Fails if one of the files
+/// was linked by a concurrent send since [`check_sendable`], so the caller
+/// rolls back instead of storing a message without it.
+pub async fn link(
+    conn: &mut sqlx::PgConnection,
+    message_id: Snowflake,
+    ids: &[Snowflake],
+) -> ApiResult<()> {
     if ids.is_empty() {
         return Ok(());
     }
     let ids: Vec<i64> = ids.iter().copied().map(db_id).collect();
-    sqlx::query(
+    let linked = sqlx::query(
         "UPDATE attachments SET message_id = $1, linked = true WHERE id = ANY($2) AND NOT linked",
     )
     .bind(db_id(message_id))
     .bind(&ids)
-    .execute(&state.db)
-    .await?;
+    .execute(conn)
+    .await?
+    .rows_affected();
+    if linked != ids.len() as u64 {
+        return Err(bad(
+            "invalid_attachment",
+            "unknown or already sent attachment",
+        ));
+    }
     Ok(())
 }
 

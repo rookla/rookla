@@ -160,6 +160,7 @@ pub fn parse_mentions(content: &str) -> Mentions {
 /// records: every message there counts for the other participant.
 pub async fn store_mentions(
     state: &AppState,
+    conn: &mut sqlx::PgConnection,
     access: &ChannelAccess,
     channel_id: Snowflake,
     message_id: Snowflake,
@@ -183,7 +184,7 @@ pub async fn store_mentions(
         .bind(guild)
         .bind(&parsed.roles)
         .bind(privileged)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *conn)
         .await?
     };
     let everyone = parsed.everyone && privileged;
@@ -207,11 +208,11 @@ pub async fn store_mentions(
     .bind(everyone)
     .bind(here)
     .bind(&roles)
-    .execute(&state.db)
+    .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM message_mentions WHERE message_id = $1")
         .bind(db_id(message_id))
-        .execute(&state.db)
+        .execute(&mut *conn)
         .await?;
     if parsed.users.is_empty() && roles.is_empty() && !everyone && !here {
         return Ok(());
@@ -236,7 +237,7 @@ pub async fn store_mentions(
     .bind(&parsed.users)
     .bind(&online)
     .bind(&roles)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *conn)
     .await?;
     if candidates.is_empty() {
         return Ok(());
@@ -259,7 +260,7 @@ pub async fn store_mentions(
     .bind(db_id(message_id))
     .bind(channel)
     .bind(&users)
-    .execute(&state.db)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -289,7 +290,7 @@ pub async fn mark_guild_read<'e, E: sqlx::PgExecutor<'e>>(
 
 /// Moves the user's read position forward (never back).
 pub async fn mark_read(
-    state: &AppState,
+    db: impl sqlx::PgExecutor<'_>,
     user: Snowflake,
     channel_id: Snowflake,
     message_id: Snowflake,
@@ -302,7 +303,7 @@ pub async fn mark_read(
     .bind(db_id(user))
     .bind(db_id(channel_id))
     .bind(db_id(message_id))
-    .execute(&state.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -316,7 +317,7 @@ pub async fn ack(
     Json(req): Json<AckRequest>,
 ) -> ApiResult<StatusCode> {
     channel_access(&state, channel_id, me).await?;
-    mark_read(&state, me, channel_id, req.message_id).await?;
+    mark_read(&state.db, me, channel_id, req.message_id).await?;
     state.bus.publish(
         Topic::User(me),
         ServerEvent::MessageAck {
