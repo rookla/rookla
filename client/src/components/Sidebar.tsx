@@ -1,9 +1,10 @@
-import { useState, type DragEvent } from "react";
+import { useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type Channel, type ChannelCategory, type User } from "../api/types";
 import {
   channelPrefs,
+  isUnread,
   keyOf,
   serverOf,
   unreadView,
@@ -22,12 +23,40 @@ import { ChannelSettings } from "./settings/ChannelSettings";
 import { AccountModal, type AccountTab } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
-import { VoiceChannelItem, VoicePanel } from "./voice/Voice";
+import { useJoinVoice, VoiceChannelItem, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
 import { MyAvatar, PresenceAvatar, StatusDot } from "./Presence";
 import { effectiveStatus, MY_STATUSES, usePresence } from "../store/presence";
-import { ContextMenu, contextMenuPoint, useMenu } from "./Menu";
+import { ContextMenuHost, contextMenuPoint, MenuItem, useContextMenu, useMenu, useMenuHost, type Point } from "./Menu";
 import { Icon } from "./icons";
+import { ackChannel } from "../store/notifications";
+import { NotificationSettingsModal, setMuted } from "./NotificationSettings";
+import { UserMenuItems } from "./UserMenu";
+import { useVoice } from "../store/voice";
+
+/** Mark as read, mute and notification settings of a text channel or DM. */
+function ConversationItems({ channelKey }: { channelKey: Key }) {
+  const { t } = useTranslation();
+  const host = useMenuHost();
+  const unread = useChat((s) => isUnread(s.readStates[channelKey]) || unreadView(s, channelKey).mentions > 0);
+  const muted = useChat((s) => !!s.notificationSettings[channelKey]?.muted);
+  const fail = (err: unknown) => void alertDialog(t("common.error"), errorText(t, err));
+  return (
+    <>
+      <MenuItem disabled={!unread} onSelect={() => ackChannel(channelKey)}>
+        {t("contextMenu.markRead")}
+      </MenuItem>
+      <MenuItem onSelect={() => void setMuted(channelKey, !muted).catch(fail)}>
+        {muted ? t("contextMenu.unmute") : t("notifications.mute")}
+      </MenuItem>
+      <MenuItem
+        onSelect={() => host?.openDialog((done) => <NotificationSettingsModal targetKey={channelKey} onClose={done} />)}
+      >
+        {t("notifications.settings")}
+      </MenuItem>
+    </>
+  );
+}
 
 /** Unread flag and mention count of one channel. */
 /** Unread flag (unless muted), mention count and muted flag of a channel. */
@@ -110,6 +139,29 @@ function DmButton({
   );
 }
 
+/** A DM in the list; right click opens the person's and the conversation's menu. */
+function DmRow({ channelKey, title, peer, children }: { channelKey: Key; title: string; peer?: User; children: ReactNode }) {
+  const { t } = useTranslation();
+  const menu = useContextMenu();
+  return (
+    <li onContextMenu={menu.onContextMenu}>
+      {children}
+      {menu.at && (
+        <ContextMenuHost at={menu.at} label={t("contextMenu.channel", { name: title })} onDone={menu.close}>
+          {peer ? (
+            <UserMenuItems user={peer}>
+              <hr />
+              <ConversationItems channelKey={channelKey} />
+            </UserMenuItems>
+          ) : (
+            <ConversationItems channelKey={channelKey} />
+          )}
+        </ContextMenuHost>
+      )}
+    </li>
+  );
+}
+
 /** The other participant(s) of a DM, as seen by `me` (compared by handle,
  * because user ids differ between servers). */
 export function dmTitle(channel: Channel, me: User | null): string {
@@ -158,7 +210,10 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const [modal, setModal] = useState<GuildModal | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<ChannelCategory | null>(null);
-  const [categoryMenu, setCategoryMenu] = useState<{ category: ChannelCategory; x: number; y: number } | null>(null);
+  const [categoryMenu, setCategoryMenu] = useState<(Point & { category: ChannelCategory | null }) | null>(null);
+  const [channelMenu, setChannelMenu] = useState<(Point & { channel: ChannelEntry }) | null>(null);
+  const voiceChannel = useVoice((s) => s.channelKey);
+  const join = useJoinVoice(guild);
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [dragging, setDragging] = useState<Dragging>(null);
   const [mark, setMark] = useState<DropMark>(null);
@@ -300,40 +355,98 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
     };
   };
 
-  function categoryMenuItems(category: ChannelCategory) {
+  async function deleteChannel(channel: ChannelEntry) {
+    const ok = await confirmDialog({
+      title: t("settings.channel.delete"),
+      message: t("settings.channel.confirmDelete", { name: channel.name }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    await attempt(async () => {
+      await api.deleteChannel(channel.id);
+      useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: guild.id } }, guild.server);
+    });
+  }
+
+  /** `null` is the group of channels without a category. */
+  function categoryMenuItems(category: ChannelCategory | null) {
     const ids = sortCategories(categories).map((x) => x.id);
-    const index = ids.indexOf(category.id);
-    const item = (label: string, onClick: () => void, opts: { danger?: boolean; disabled?: boolean } = {}) => (
-      <button
-        type="button"
-        role="menuitem"
-        className={opts.danger ? "danger" : undefined}
-        disabled={opts.disabled}
-        onClick={() => {
-          setCategoryMenu(null);
-          onClick();
-        }}
-      >
-        {label}
-      </button>
-    );
+    const index = category ? ids.indexOf(category.id) : -1;
+    const groupKey = category ? keyOf(guild.server, category.id) : null;
     return (
       <>
-        {item(t("sidebar.createChannel"), () =>
-          setModal({ kind: "channel", channelKind: "text", categoryId: category.id }),
+        {groupKey && (
+          <MenuItem onSelect={() => toggleCollapsed(groupKey)}>
+            {collapsed.has(groupKey) ? t("contextMenu.expand") : t("contextMenu.collapse")}
+          </MenuItem>
         )}
-        {item(t("sidebar.category.rename"), () => setRenaming(category))}
-        {item(t("sidebar.category.moveUp"), () => void moveCategory(category.id, ids[index - 1] ?? null), {
-          disabled: index <= 0,
-        })}
-        {item(t("sidebar.category.moveDown"), () => void moveCategory(category.id, ids[index + 2] ?? null), {
-          disabled: index >= ids.length - 1,
-        })}
-        <hr />
-        {item(t("sidebar.category.delete"), () => void deleteCategory(category), { danger: true })}
+        {canManageChannels && (
+          <>
+            {groupKey && <hr />}
+            <MenuItem onSelect={() => setModal({ kind: "channel", channelKind: "text", categoryId: category?.id ?? null })}>
+              {t("sidebar.createChannel")}
+            </MenuItem>
+            {!category && <MenuItem onSelect={() => setModal({ kind: "category" })}>{t("sidebar.createCategory")}</MenuItem>}
+          </>
+        )}
+        {canManageChannels && category && (
+          <>
+            <MenuItem onSelect={() => setRenaming(category)}>{t("sidebar.category.rename")}</MenuItem>
+            <MenuItem disabled={index <= 0} onSelect={() => void moveCategory(category.id, ids[index - 1] ?? null)}>
+              {t("sidebar.category.moveUp")}
+            </MenuItem>
+            <MenuItem
+              disabled={index >= ids.length - 1}
+              onSelect={() => void moveCategory(category.id, ids[index + 2] ?? null)}
+            >
+              {t("sidebar.category.moveDown")}
+            </MenuItem>
+            <hr />
+            <MenuItem danger onSelect={() => void deleteCategory(category)}>
+              {t("sidebar.category.delete")}
+            </MenuItem>
+          </>
+        )}
       </>
     );
   }
+
+  function channelMenuItems(c: ChannelEntry) {
+    const voice = c.kind === "voice";
+    const here = voiceChannel === c.key;
+    const editable = canEditChannel(c);
+    const deletable = canMoveChannel(c);
+    return (
+      <>
+        {!voice && <ConversationItems channelKey={c.key} />}
+        {voice && !here && (
+          <MenuItem disabled={!canConnectTo(c)} onSelect={() => void join(c)}>
+            {t("voice.join")}
+          </MenuItem>
+        )}
+        {voice && here && (
+          <MenuItem onSelect={() => void useVoice.getState().leave()}>{t("voice.leave")}</MenuItem>
+        )}
+        {(editable || deletable) && <hr />}
+        {editable && <MenuItem onSelect={() => setChannelSettings(c.key)}>{t("contextMenu.editChannel")}</MenuItem>}
+        {deletable && (
+          <MenuItem danger onSelect={() => void deleteChannel(c)}>
+            {t("settings.channel.delete")}
+          </MenuItem>
+        )}
+      </>
+    );
+  }
+
+  const canConnectTo = (c: Channel) => hasPermission(c.my_permissions ?? guild.my_permissions, Permission.CONNECT);
+
+  /** Right click on a channel row (not on portals rendered inside it). */
+  const onChannelMenu = (c: ChannelEntry) => (e: MouseEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target as Node)) return;
+    e.preventDefault();
+    setChannelMenu({ channel: c, ...contextMenuPoint(e) });
+  };
 
   return (
     <>
@@ -369,7 +482,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 onDragOver={header.onDragOver}
                 onDrop={header.onDrop}
                 onContextMenu={(e) => {
-                  if (!category || !canManageChannels) return;
+                  if (!category && !canManageChannels) return;
                   e.preventDefault();
                   setCategoryMenu({ category, ...contextMenuPoint(e) });
                 }}
@@ -426,12 +539,16 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                         guild={guild}
                         channel={c}
                         gear={gear(c)}
-                        itemProps={{ ...dnd, className: `${dnd.className}${first ? " kind-break" : ""}` }}
+                        itemProps={{
+                          ...dnd,
+                          className: `${dnd.className}${first ? " kind-break" : ""}`,
+                          onContextMenu: onChannelMenu(c),
+                        }}
                       />
                     );
                   }
                   return (
-                    <li key={c.key} {...dnd} className={`channel-item ${dnd.className}`}>
+                    <li key={c.key} {...dnd} className={`channel-item ${dnd.className}`} onContextMenu={onChannelMenu(c)}>
                       <TextChannelButton
                         channelKey={c.key}
                         name={c.name ?? ""}
@@ -448,14 +565,24 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         })}
       </div>
       {categoryMenu && (
-        <ContextMenu
-          x={categoryMenu.x}
-          y={categoryMenu.y}
-          label={t("sidebar.category.menu", { name: categoryMenu.category.name })}
-          onClose={() => setCategoryMenu(null)}
+        <ContextMenuHost
+          key={`${categoryMenu.x},${categoryMenu.y}`}
+          at={categoryMenu}
+          label={t("sidebar.category.menu", { name: categoryMenu.category?.name ?? t("sidebar.channels") })}
+          onDone={() => setCategoryMenu(null)}
         >
           {categoryMenuItems(categoryMenu.category)}
-        </ContextMenu>
+        </ContextMenuHost>
+      )}
+      {channelMenu && (
+        <ContextMenuHost
+          key={`${channelMenu.x},${channelMenu.y}`}
+          at={channelMenu}
+          label={t("contextMenu.channel", { name: channelMenu.channel.name })}
+          onDone={() => setChannelMenu(null)}
+        >
+          {channelMenuItems(channelMenu.channel)}
+        </ContextMenuHost>
       )}
       <GuildModals guild={guild} modal={modal} onClose={() => setModal(null)} />
       {renaming && <CreateCategoryModal guild={guild} category={renaming} onClose={() => setRenaming(null)} />}
@@ -500,16 +627,17 @@ function DirectMessages() {
         <ul className="channel-list">
           {list.map((c) => {
             const title = dmTitle(c, me);
+            const others = (c.recipients ?? []).filter((u) => u.handle !== me?.handle);
             return (
-              <li key={c.key}>
+              <DmRow key={c.key} channelKey={c.key} title={title} peer={others.length === 1 ? others[0] : undefined}>
                 <DmButton
                   channelKey={c.key}
                   title={title}
-                  peer={c.recipients?.find((u) => u.handle !== me?.handle)}
+                  peer={others[0]}
                   active={c.key === selected}
                   onSelect={() => select("@me", c.key)}
                 />
-              </li>
+              </DmRow>
             );
           })}
           {pending.map((d) => (

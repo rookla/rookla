@@ -1,7 +1,10 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -9,6 +12,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+
+import { openExternal } from "../external";
 
 // Also controls like sliders marked `data-menu-item`.
 const ITEMS = '[role="menuitem"]:not([disabled]), [data-menu-item]:not([disabled])';
@@ -77,6 +83,12 @@ export function useMenu() {
       "aria-expanded": open,
       onClick: () => setOpen((o) => !o),
       onKeyDown: onTriggerKey,
+      // A right click on the button opens the same menu.
+      onContextMenu: (e: ReactMouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(true);
+      },
     },
     menuProps: { ref: menu, role: "menu", onKeyDown: onMenuKey },
   };
@@ -180,5 +192,191 @@ export function ContextMenu({
       {children}
     </div>,
     document.body,
+  );
+}
+
+// ------------------------------------------------------ right-click menus
+
+export type Point = { x: number; y: number };
+
+/**
+ * Right-click state of one element: spread `onContextMenu` on it and render
+ * the menu while `at` is set. Events from portals rendered inside the
+ * element (its own menu or dialogs) are left alone.
+ */
+export function useContextMenu() {
+  const [at, setAt] = useState<Point | null>(null);
+  const onContextMenu = useCallback((e: ReactMouseEvent) => {
+    if (!(e.currentTarget as Node).contains(e.target as Node)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setAt(contextMenuPoint(e));
+  }, []);
+  const close = useCallback(() => setAt(null), []);
+  return { at, onContextMenu, close };
+}
+
+type HostActions = {
+  /** Closes the menu (the host stays until a dialog it opened closes). */
+  close: () => void;
+  /** Shows a dialog after the menu closed; `done` ends the host. */
+  openDialog: (render: (done: () => void) => ReactNode) => void;
+};
+
+const HostContext = createContext<HostActions | null>(null);
+
+/** The menu's actions, inside a `ContextMenuHost`. */
+export function useMenuHost(): HostActions | null {
+  return useContext(HostContext);
+}
+
+/**
+ * A right-click menu whose items may open a dialog that outlives the menu.
+ * Calls `onDone` once the menu and any dialog from it are closed.
+ */
+export function ContextMenuHost({
+  at,
+  label,
+  onDone,
+  children,
+}: {
+  at: Point;
+  label: string;
+  onDone: () => void;
+  children: ReactNode;
+}) {
+  const [menuOpen, setMenuOpen] = useState(true);
+  const [dialog, setDialog] = useState<((done: () => void) => ReactNode) | null>(null);
+  const actions = useMemo<HostActions>(
+    () => ({
+      close: () => setMenuOpen(false),
+      openDialog: (render) => setDialog(() => render),
+    }),
+    [],
+  );
+  return (
+    <HostContext.Provider value={actions}>
+      {menuOpen && (
+        <ContextMenu x={at.x} y={at.y} label={label} onClose={onDone}>
+          {children}
+        </ContextMenu>
+      )}
+      {dialog?.(onDone)}
+      {!menuOpen && !dialog && <DoneWhenIdle onDone={onDone} />}
+    </HostContext.Provider>
+  );
+}
+
+/** Ends the host once the chosen action needs no dialog. */
+function DoneWhenIdle({ onDone }: { onDone: () => void }) {
+  useEffect(() => onDone(), [onDone]);
+  return null;
+}
+
+/** One entry of a `ContextMenuHost`: closes the menu, then runs `onSelect`. */
+export function MenuItem({
+  onSelect,
+  danger,
+  disabled,
+  children,
+}: {
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  const host = useMenuHost();
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className={danger ? "danger" : undefined}
+      disabled={disabled}
+      onClick={() => {
+        host?.close();
+        onSelect();
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function copyText(text: string): void {
+  void navigator.clipboard?.writeText(text).catch(() => {});
+}
+
+/** What was right-clicked besides the app's own elements: a link, selected text. */
+export type NativeTarget = { link: HTMLAnchorElement | null; selection: string };
+
+export function nativeTarget(target: EventTarget | null): NativeTarget {
+  const el = target instanceof Element ? target : null;
+  const anchor = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
+  const link = anchor && /^https?:/i.test(anchor.href) ? anchor : null;
+  const sel = window.getSelection();
+  let selection = "";
+  if (sel && !sel.isCollapsed && sel.rangeCount && el && sel.getRangeAt(0).intersectsNode(el)) {
+    selection = sel.toString();
+  }
+  return { link, selection };
+}
+
+/** Copy (selected text), open and copy link, for any context menu. */
+export function NativeItems({ target, separator }: { target: NativeTarget; separator?: boolean }) {
+  const { t } = useTranslation();
+  const { link, selection } = target;
+  if (!link && !selection) return null;
+  return (
+    <>
+      {selection && <MenuItem onSelect={() => copyText(selection)}>{t("common.copy")}</MenuItem>}
+      {link && (
+        <MenuItem
+          onSelect={() => {
+            // Through the link itself, so masked links still ask first.
+            if (link.isConnected) link.click();
+            else openExternal(link.href);
+          }}
+        >
+          {t("contextMenu.openLink")}
+        </MenuItem>
+      )}
+      {link && <MenuItem onSelect={() => copyText(link.href)}>{t("contextMenu.copyLink")}</MenuItem>}
+      {separator && <hr />}
+    </>
+  );
+}
+
+/** Text fields keep the browser's menu (paste, spelling suggestions). */
+function isTextField(el: Element | null): boolean {
+  const field = el?.closest("input, textarea, [contenteditable]");
+  if (!field) return false;
+  if (field instanceof HTMLInputElement) {
+    return ["text", "search", "email", "password", "url", "tel", "number"].includes(field.type);
+  }
+  return field instanceof HTMLTextAreaElement || (field as HTMLElement).isContentEditable;
+}
+
+/**
+ * The browser's context menu never shows outside text fields: right clicks
+ * the app doesn't handle get a menu for links and selected text, or none.
+ */
+export function GlobalContextMenu() {
+  const { t } = useTranslation();
+  const [menu, setMenu] = useState<(Point & { target: NativeTarget }) | null>(null);
+  useEffect(() => {
+    const onMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented || isTextField(e.target instanceof Element ? e.target : null)) return;
+      e.preventDefault();
+      const target = nativeTarget(e.target);
+      setMenu(target.link || target.selection ? { x: e.clientX, y: e.clientY, target } : null);
+    };
+    document.addEventListener("contextmenu", onMenu);
+    return () => document.removeEventListener("contextmenu", onMenu);
+  }, []);
+  if (!menu) return null;
+  return (
+    <ContextMenuHost key={`${menu.x},${menu.y}`} at={menu} label={t("contextMenu.label")} onDone={() => setMenu(null)}>
+      <NativeItems target={menu.target} />
+    </ContextMenuHost>
   );
 }

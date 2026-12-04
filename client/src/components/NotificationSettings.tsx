@@ -9,6 +9,25 @@ import { useAction } from "./useAction";
 
 const LEVELS: NotificationLevel[] = ["all", "mentions", "nothing"];
 
+/** Saves a guild's, channel's or DM's notification setting on its server. */
+export async function saveNotificationSetting(
+  targetKey: Key,
+  next: { level: NotificationLevel | null; muted: boolean },
+): Promise<void> {
+  const server = serverOf(targetKey);
+  const { clients, api } = useSession.getState();
+  const client = clients[server] ?? (api?.serverName === server ? api : undefined);
+  if (!client) throw new Error("not connected");
+  const updated = await client.setNotificationSetting(targetKey.slice(server.length + 1), next.level, next.muted);
+  useChat.getState().apply({ t: "NOTIFICATION_SETTING_UPDATE", d: updated }, server);
+}
+
+/** Mutes or unmutes, keeping the level. */
+export function setMuted(targetKey: Key, muted: boolean): Promise<void> {
+  const level = useChat.getState().notificationSettings[targetKey]?.level ?? null;
+  return saveNotificationSetting(targetKey, { level, muted });
+}
+
 /**
  * Notification level and mute for a guild, a guild channel or a DM (by
  * store key). Saved on the server hosting it, so all devices share it.
@@ -26,8 +45,6 @@ export function NotificationSettingsModal({ targetKey, onClose }: { targetKey: K
 
   const level = setting?.level ?? null;
   const muted = !!setting?.muted;
-  const server = serverOf(targetKey);
-  const targetId = targetKey.slice(server.length + 1);
 
   const title = guild
     ? t("notifications.forGuild", { name: guild.name })
@@ -41,13 +58,7 @@ export function NotificationSettingsModal({ targetKey, onClose }: { targetKey: K
     : t("notifications.levels.default", { level: t(`notifications.levels.${fallback}`) });
 
   const save = (next: { level: NotificationLevel | null; muted: boolean }) =>
-    void run(async () => {
-      const { clients, api } = useSession.getState();
-      const client = clients[server] ?? (api?.serverName === server ? api : undefined);
-      if (!client) throw new Error("not connected");
-      const updated = await client.setNotificationSetting(targetId, next.level, next.muted);
-      useChat.getState().apply({ t: "NOTIFICATION_SETTING_UPDATE", d: updated }, server);
-    });
+    void run(() => saveNotificationSetting(targetKey, next));
 
   const options: (NotificationLevel | null)[] = [null, ...LEVELS];
   return (

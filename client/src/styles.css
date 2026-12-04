@@ -459,7 +459,7 @@ button.full {
   text-align: left;
 }
 
-.menu button:hover {
+.menu button:hover:not(:disabled) {
   background: var(--active);
 }
 

@@ -6,6 +6,7 @@ import { ChatView } from "./components/ChatView";
 import { DialogHost } from "./components/dialogs";
 import { OwnDeviceAlert } from "./components/e2ee/OwnDeviceAlert";
 import { GuildRail } from "./components/GuildRail";
+import { GlobalContextMenu } from "./components/Menu";
 import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
 import { IncomingCalls, VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
@@ -106,6 +107,7 @@ export function App() {
     <>
       {api ? <Shell /> : <AuthScreen />}
       <DialogHost />
+      <GlobalContextMenu />
     </>
   );
 }

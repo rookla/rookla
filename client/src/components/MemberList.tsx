@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import { hasPermission, Permission, type User } from "../api/types";
+import type { User } from "../api/types";
 import { useChat } from "../store/chat";
 import { memberColor } from "../roles";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
@@ -13,6 +13,19 @@ import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
 import { Icon } from "./icons";
+import { useContextMenu } from "./Menu";
+import { moderation, UserMenu } from "./UserMenu";
+
+/** A member row; right click opens the person's menu. */
+function MemberRow({ guildKey, user, className, children }: { guildKey: string; user: User; className: string; children: ReactNode }) {
+  const menu = useContextMenu();
+  return (
+    <li title={user.handle} className={className} onContextMenu={menu.onContextMenu}>
+      {children}
+      {menu.at && <UserMenu user={user} guildKey={guildKey} at={menu.at} onDone={menu.close} />}
+    </li>
+  );
+}
 
 export function MemberList({ guildId }: { guildId: string }) {
   const { t } = useTranslation();
@@ -33,10 +46,9 @@ export function MemberList({ guildId }: { guildId: string }) {
   useEnsureMembers(guild ? guildId : null, onlineIds);
 
   if (!guild) return null;
-  const canKick = hasPermission(guild.my_permissions, Permission.KICK_MEMBERS);
-  const canBan = hasPermission(guild.my_permissions, Permission.BAN_MEMBERS);
+  const { canKick, canBan } = moderation(guild, myId, { id: "" });
   // The server enforces the role hierarchy; here we only hide hopeless cases.
-  const moderatable = (user: User) => (canKick || canBan) && user.id !== myId && user.id !== guild.owner_id;
+  const moderatable = (user: User) => moderation(guild, myId, user).allowed;
   const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
   const total = Math.max(guild.member_count ?? 0, sorted.length);
   const isOnline = (userId: string) => !!statuses[keyOf(guild.server, userId)];
@@ -65,7 +77,7 @@ export function MemberList({ guildId }: { guildId: string }) {
               const roles = m.roles.map(roleName).filter(Boolean).join(", ");
               const remote = remoteServer(m.user.handle);
               return (
-                <li key={m.user.id} title={m.user.handle} className={isOnline(m.user.id) ? "" : "member-offline"}>
+                <MemberRow key={m.user.id} guildKey={guildId} user={m.user} className={isOnline(m.user.id) ? "" : "member-offline"}>
                   <button type="button" className="member-open" onClick={() => setCard(m.user)}>
                     <PresenceAvatar server={guild.server} name={m.user.display_name} user={m.user} size={28} />
                     <div>
@@ -89,7 +101,7 @@ export function MemberList({ guildId }: { guildId: string }) {
                       <Icon name="more" size={16} />
                     </button>
                   )}
-                </li>
+                </MemberRow>
               );
             })}
           </ul>

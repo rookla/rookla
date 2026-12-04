@@ -1,7 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { Message } from "../api/types";
+import type { Message, User } from "../api/types";
 import { shortcutMarker, toggleMarker } from "../formatting";
 import type { Block } from "../markdown";
 import {
@@ -16,6 +16,8 @@ import { useMemberSearch } from "../store/members";
 import { Avatar } from "./common";
 import { Markdown, type MentionRenderer } from "./Markdown";
 import { Icon } from "./icons";
+import { useContextMenu } from "./Menu";
+import { UserMenu } from "./UserMenu";
 
 type TextareaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange">;
 
@@ -185,20 +187,24 @@ export function MessageText({
   context,
   myId,
   myRoles,
+  guildKey,
 }: {
   blocks: Block[];
   message: Message;
   context: MentionContext;
   myId: string | undefined;
   myRoles: string[] | undefined;
+  /** The guild the message is in, for the mentioned people's menus. */
+  guildKey?: string;
 }) {
   const { t } = useTranslation();
   const mention: MentionRenderer = (node, key) => {
     if (node.t === "user") {
       const user = context.users.find((u) => u.id === node.id);
+      if (user) return <UserMention key={key} user={user} me={node.id === myId} guildKey={guildKey} />;
       return (
-        <span key={key} className={`mention ${node.id === myId ? "me" : ""}`} title={user?.handle}>
-          @{user?.display_name ?? t("chat.unknownUser")}
+        <span key={key} className="mention">
+          @{t("chat.unknownUser")}
         </span>
       );
     }
@@ -223,4 +229,15 @@ export function MessageText({
     );
   };
   return <Markdown blocks={blocks} mention={mention} />;
+}
+
+/** A mentioned person; right click opens their menu. */
+function UserMention({ user, me, guildKey }: { user: User; me: boolean; guildKey?: string }) {
+  const menu = useContextMenu();
+  return (
+    <span className={`mention ${me ? "me" : ""}`} title={user.handle} onContextMenu={menu.onContextMenu}>
+      @{user.display_name}
+      {menu.at && <UserMenu user={user} guildKey={guildKey} at={menu.at} onDone={menu.close} />}
+    </span>
+  );
 }

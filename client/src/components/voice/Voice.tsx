@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "react-i18next";
 import type { Track } from "livekit-client";
 
-import { hasPermission, Permission, type VoiceState } from "../../api/types";
+import { hasPermission, Permission, type User, type VoiceState } from "../../api/types";
 import type { ApiClient } from "../../api/client";
 import { channelPrefs, serverOf, useChat, type ChannelEntry, type GuildEntry, type Key } from "../../store/chat";
 import { notifyCall } from "../../store/notifications";
@@ -20,7 +20,8 @@ import {
 } from "../../store/voice";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
-import { useMenu } from "../Menu";
+import { useContextMenu, useMenu, useMenuHost, type Point } from "../Menu";
+import { UserMenu } from "../UserMenu";
 import { dmTitle } from "../Sidebar";
 import { useRing } from "../../ringtone";
 import { Icon } from "../icons";
@@ -197,31 +198,17 @@ function isFull(channel: ChannelEntry, guild: GuildEntry, present: number): bool
 
 // ------------------------------------------------------- member actions
 
-/**
- * Menu for someone in a voice channel: their volume (just for me) and,
- * with the permissions, server mute, moving to another channel and
- * disconnecting. `guild` is absent in DM calls.
- */
-function VoiceMemberMenu({
-  identity,
-  name,
-  state,
-  guild,
-  channel,
-  className,
-}: {
+type VoiceMemberProps = {
   identity: string;
-  name: string;
   state: VoiceState | undefined;
+  /** Absent in DM calls. */
   guild?: GuildEntry;
   channel: ChannelEntry;
-  className: string;
-}) {
-  const { t } = useTranslation();
-  const api = useApiFor(channel.server);
-  const menu = useMenu();
+};
+
+/** What I may do with someone in a voice channel; `has` is false if nothing. */
+function useVoiceMemberAbilities({ identity, guild, channel }: VoiceMemberProps) {
   const myId = useChat((s) => s.meByServer[channel.server]?.id);
-  const volume = useVoice((s) => s.volumeOf(channel.server, identity));
   const inRoom = useVoice((s) => s.channelKey === channel.key);
   const perms = channel.my_permissions ?? guild?.my_permissions;
   const canMute = !!guild && hasPermission(guild.my_permissions, Permission.MUTE_MEMBERS);
@@ -230,10 +217,23 @@ function VoiceMemberMenu({
   const targets = canMove
     ? (guild?.channels ?? []).filter((c) => c.kind === "voice" && c.key !== channel.key && canConnect(c, guild!))
     : [];
-  if (me || (!inRoom && !canMute && !canMove)) return null;
+  return { inRoom, canMute, canMove, targets, has: !me && (inRoom || canMute || canMove) };
+}
+
+/**
+ * Someone's volume (just for me) and, with the permissions, server mute,
+ * moving to another channel and disconnecting. `close` runs before an action.
+ */
+function VoiceMemberItems({ close, ...props }: VoiceMemberProps & { close: () => void }) {
+  const { t } = useTranslation();
+  const { identity, state, guild, channel } = props;
+  const api = useApiFor(channel.server);
+  const volume = useVoice((s) => s.volumeOf(channel.server, identity));
+  const { inRoom, canMute, canMove, targets, has } = useVoiceMemberAbilities(props);
+  if (!has) return null;
 
   async function act(fn: () => Promise<void>) {
-    menu.close(false);
+    close();
     try {
       await fn();
     } catch (err) {
@@ -243,17 +243,7 @@ function VoiceMemberMenu({
 
   return (
     <>
-      <button
-        type="button"
-        className={`icon-button ${className}`}
-        {...menu.triggerProps}
-        aria-label={t("voice.moderate", { name })}
-      >
-        <Icon name="more" size={16} />
-      </button>
-      {menu.open && (
-        <div className="menu voice-menu" {...menu.menuProps}>
-          {!me && inRoom && (
+          {inRoom && (
             <label className="voice-volume">
               <span>{t("voice.volume", { value: Math.round(volume * 100) })}</span>
               <input
@@ -267,7 +257,7 @@ function VoiceMemberMenu({
               />
             </label>
           )}
-          {!me && canMute && (
+          {canMute && (
             <button
               type="button"
               role="menuitem"
@@ -291,7 +281,7 @@ function VoiceMemberMenu({
               ))}
             </div>
           )}
-          {!me && canMove && (
+          {canMove && (
             <button
               type="button"
               role="menuitem"
@@ -301,9 +291,68 @@ function VoiceMemberMenu({
               {t("voice.disconnect")}
             </button>
           )}
+    </>
+  );
+}
+
+/** The "…" button with `VoiceMemberItems`. */
+function VoiceMemberMenu({ name, className, ...props }: VoiceMemberProps & { name: string; className: string }) {
+  const { t } = useTranslation();
+  const menu = useMenu();
+  const { has } = useVoiceMemberAbilities(props);
+  if (!has) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className={`icon-button ${className}`}
+        {...menu.triggerProps}
+        aria-label={t("voice.moderate", { name })}
+      >
+        <Icon name="more" size={16} />
+      </button>
+      {menu.open && (
+        <div className="menu voice-menu" {...menu.menuProps}>
+          <VoiceMemberItems {...props} close={() => menu.close(false)} />
         </div>
       )}
     </>
+  );
+}
+
+/** Right-click menu of someone in voice: their person menu plus the voice actions. */
+function VoiceUserMenu({ user, at, onDone, ...props }: VoiceMemberProps & { user: User; at: Point; onDone: () => void }) {
+  return (
+    <UserMenu user={user} guildKey={props.guild?.key} at={at} onDone={onDone}>
+      <VoiceHostItems {...props} />
+    </UserMenu>
+  );
+}
+
+function VoiceHostItems(props: VoiceMemberProps) {
+  const host = useMenuHost();
+  const { has } = useVoiceMemberAbilities(props);
+  if (!has) return null;
+  return (
+    <>
+      <hr />
+      <VoiceMemberItems {...props} close={() => host?.close()} />
+    </>
+  );
+}
+
+/** A list row of someone in voice; right click opens `VoiceUserMenu`. */
+function VoiceUserRow({
+  className,
+  children,
+  ...props
+}: VoiceMemberProps & { user: User; className?: string; children: ReactNode }) {
+  const menu = useContextMenu();
+  return (
+    <li className={className} onContextMenu={menu.onContextMenu}>
+      {children}
+      {menu.at && <VoiceUserMenu {...props} at={menu.at} onDone={menu.close} />}
+    </li>
   );
 }
 
@@ -365,9 +414,14 @@ export function VoiceChannelItem({
       {present.length > 0 && (
         <ul className="voice-members">
           {present.map((v) => (
-            <li
+            <VoiceUserRow
               key={v.user.id}
               className={myChannel === c.key && speaking.has(v.user.id) ? "speaking" : ""}
+              user={v.user}
+              identity={v.user.id}
+              state={v}
+              guild={guild}
+              channel={c}
             >
               <Avatar name={v.user.display_name} user={v.user} size={20} />
               <span className="voice-member-name">{v.user.display_name}</span>
@@ -380,7 +434,7 @@ export function VoiceChannelItem({
                 channel={c}
                 className="voice-member-menu"
               />
-            </li>
+            </VoiceUserRow>
           ))}
         </ul>
       )}
@@ -538,11 +592,26 @@ function Tile({
   screen?: boolean;
 }) {
   const { t } = useTranslation();
+  const menu = useContextMenu();
   const track = screen ? participant.screen : participant.camera;
   const name = state?.user.display_name ?? participant.name;
 
   return (
-    <div className={`voice-tile${participant.speaking && !screen ? " speaking" : ""}${screen ? " screen" : ""}`}>
+    <div
+      className={`voice-tile${participant.speaking && !screen ? " speaking" : ""}${screen ? " screen" : ""}`}
+      onContextMenu={state ? menu.onContextMenu : undefined}
+    >
+      {menu.at && state && (
+        <VoiceUserMenu
+          user={state.user}
+          identity={participant.identity}
+          state={state}
+          guild={guild}
+          channel={channel}
+          at={menu.at}
+          onDone={menu.close}
+        />
+      )}
       {track ? (
         <VideoTrack track={track} mirror={participant.isLocal && !screen} />
       ) : (
@@ -615,10 +684,10 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
           {present.length > 0 ? (
             <ul className="voice-lobby-list">
               {present.map((v) => (
-                <li key={v.user.id}>
+                <VoiceUserRow key={v.user.id} user={v.user} identity={v.user.id} state={v} guild={guild} channel={channel}>
                   <Avatar name={v.user.display_name} user={v.user} size={48} />
                   <span>{v.user.display_name}</span>
-                </li>
+                </VoiceUserRow>
               ))}
             </ul>
           ) : (

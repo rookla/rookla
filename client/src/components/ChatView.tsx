@@ -55,6 +55,8 @@ import { dmTitle } from "./Sidebar";
 import { CallButton, DmCall } from "./voice/Voice";
 import { toggleBlock, UserCard } from "./UserCard";
 import { Icon } from "./icons";
+import { ContextMenuHost, copyText, MenuItem, NativeItems, nativeTarget, useContextMenu, type NativeTarget, type Point } from "./Menu";
+import { UserMenu } from "./UserMenu";
 
 const PAGE_SIZE = 50;
 /** Files per message (server limit). */
@@ -161,6 +163,9 @@ function MessageItem({
   const [reporting, setReporting] = useState(false);
   const [card, setCard] = useState(false);
   const [reveal, setReveal] = useState(false);
+  const authorMenu = useContextMenu();
+  const [menu, setMenu] = useState<(Point & { target: NativeTarget }) | null>(null);
+  const guildKey = channel.guild_id ? keyOf(server, channel.guild_id) : undefined;
   const [draft, setDraft] = useState("");
   const own = me?.handle === message.author.handle;
   const authorColor = useChat((s) => {
@@ -257,8 +262,14 @@ function MessageItem({
       className={`message ${grouped ? "grouped" : ""} ${
         !own && !hidden && mentioned ? "mentioned" : ""
       } ${highlighted ? "jump-highlight" : ""}`}
+      onContextMenu={(e) => {
+        // Not for portals rendered inside (menus, dialogs) or while editing.
+        if (editing || !e.currentTarget.contains(e.target as Node)) return;
+        e.preventDefault();
+        setMenu({ x: e.clientX, y: e.clientY, target: nativeTarget(e.target) });
+      }}
     >
-      <div className="message-gutter">
+      <div className="message-gutter" onContextMenu={grouped ? undefined : authorMenu.onContextMenu}>
         {!grouped && <Avatar name={message.author.display_name} user={message.author} />}
       </div>
       <div className="message-body">
@@ -270,6 +281,7 @@ function MessageItem({
               title={message.author.handle}
               style={{ color: authorColor }}
               onClick={() => setCard(true)}
+              onContextMenu={authorMenu.onContextMenu}
             >
               {message.author.display_name}
             </button>
@@ -307,7 +319,7 @@ function MessageItem({
           </div>
         ) : (
           <div className="content">
-            <MessageText blocks={blocks} message={message} context={context} myId={myId} myRoles={myRoles} />
+            <MessageText blocks={blocks} message={message} context={context} myId={myId} myRoles={myRoles} guildKey={guildKey} />
             {display.edited && <span className="muted small edited-mark">{t("chat.edited")}</span>}
             {previewsOn && <LinkPreviews urls={previewUrls} />}
             <MessageAttachments api={api} message={message} files={display.files} />
@@ -334,6 +346,29 @@ function MessageItem({
         </div>
       )}
       {card && <UserCard user={message.author} onClose={() => setCard(false)} />}
+      {authorMenu.at && (
+        <UserMenu user={message.author} guildKey={guildKey} at={authorMenu.at} onDone={authorMenu.close} />
+      )}
+      {menu && (
+        <ContextMenuHost at={menu} label={t("contextMenu.message")} onDone={() => setMenu(null)}>
+          <NativeItems target={menu.target} separator />
+          {display.body !== null && !hidden && (
+            <MenuItem onSelect={() => copyText(fromWire(display.body ?? "", context))}>{t("contextMenu.copyText")}</MenuItem>
+          )}
+          {own && display.body !== null && <MenuItem onSelect={startEdit}>{t("common.edit")}</MenuItem>}
+          {!own && display.body !== null && (
+            <MenuItem onSelect={() => setReporting(true)}>{t("reports.action")}</MenuItem>
+          )}
+          {(own || canModerate) && (
+            <>
+              <hr />
+              <MenuItem danger onSelect={() => void remove()}>
+                {t("common.delete")}
+              </MenuItem>
+            </>
+          )}
+        </ContextMenuHost>
+      )}
       {reporting && (
         <ReportModal
           message={message}

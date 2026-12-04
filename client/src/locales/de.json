@@ -1077,5 +1077,21 @@
     "codesTitle": "Wiederherstellungscodes",
     "codesIntro": "Falls du dein Handy verlierst, kannst du dich mit jedem dieser Codes einmal statt mit einem Code aus der App anmelden. Bewahre sie sicher auf, zum Beispiel in einem Passwortmanager. Sie werden nur jetzt angezeigt.",
     "codesSaved": "Ich habe die Wiederherstellungscodes gespeichert"
+  },
+  "contextMenu": {
+    "label": "Optionen",
+    "user": "Optionen für {{name}}",
+    "message": "Nachrichtenoptionen",
+    "channel": "Optionen für {{name}}",
+    "profile": "Profil ansehen",
+    "copyHandle": "Adresse kopieren",
+    "copyText": "Text kopieren",
+    "openLink": "Link öffnen",
+    "copyLink": "Link kopieren",
+    "markRead": "Als gelesen markieren",
+    "unmute": "Stummschaltung aufheben",
+    "editChannel": "Kanal bearbeiten",
+    "collapse": "Kategorie einklappen",
+    "expand": "Kategorie ausklappen"
   }
 }

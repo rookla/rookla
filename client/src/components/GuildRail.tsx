@@ -1,36 +1,33 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
 import { guildPrefs, unreadView, useChat, type GuildEntry, type Key } from "../store/chat";
 import { GuildIcon } from "./GuildIcon";
-import { GuildMenuItems, GuildModals, type GuildModal } from "./GuildMenu";
-import { ContextMenu, contextMenuPoint } from "./Menu";
+import { GuildMenuItems, GuildModals } from "./GuildMenu";
+import { ContextMenuHost, contextMenuPoint, useMenuHost, type Point } from "./Menu";
 import { CreateGuildModal, JoinGuildModal } from "./modals/GuildModals";
 import { Icon } from "./icons";
 
 /** The right-click menu of a guild and the dialog chosen from it. */
-function GuildContextMenu({ guild, at, onDone }: { guild: GuildEntry; at: { x: number; y: number }; onDone: () => void }) {
+function GuildContextMenu({ guild, at, onDone }: { guild: GuildEntry; at: Point; onDone: () => void }) {
   const { t } = useTranslation();
-  const [menuOpen, setMenuOpen] = useState(true);
-  const [modal, setModal] = useState<GuildModal | null>(null);
   return (
-    <>
-      {menuOpen && (
-        <ContextMenu x={at.x} y={at.y} label={t("rail.guildMenu", { name: guild.name })} onClose={onDone}>
-          <GuildMenuItems guild={guild} close={() => setMenuOpen(false)} open={setModal} />
-        </ContextMenu>
-      )}
-      <GuildModals guild={guild} modal={modal} onClose={onDone} />
-      {!menuOpen && !modal && <DoneWhenIdle onDone={onDone} />}
-    </>
+    <ContextMenuHost at={at} label={t("rail.guildMenu", { name: guild.name })} onDone={onDone}>
+      <GuildItems guild={guild} />
+    </ContextMenuHost>
   );
 }
 
-/** Unmounts the menu host once the chosen action needs no dialog. */
-function DoneWhenIdle({ onDone }: { onDone: () => void }) {
-  useEffect(() => onDone(), [onDone]);
-  return null;
+function GuildItems({ guild }: { guild: GuildEntry }) {
+  const host = useMenuHost();
+  return (
+    <GuildMenuItems
+      guild={guild}
+      close={() => host?.close()}
+      open={(modal) => host?.openDialog((done) => <GuildModals guild={guild} modal={modal} onClose={done} />)}
+    />
+  );
 }
 
 /** Unread state summed over channels. */

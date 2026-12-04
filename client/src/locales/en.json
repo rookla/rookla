@@ -1077,5 +1077,21 @@
     "codesTitle": "Recovery codes",
     "codesIntro": "If you lose your phone, each of these codes lets you log in once instead of a code from the app. Store them somewhere safe, for example in a password manager. They are shown only now.",
     "codesSaved": "I have stored the recovery codes"
+  },
+  "contextMenu": {
+    "label": "Options",
+    "user": "Options for {{name}}",
+    "message": "Message options",
+    "channel": "Options for {{name}}",
+    "profile": "View profile",
+    "copyHandle": "Copy address",
+    "copyText": "Copy text",
+    "openLink": "Open link",
+    "copyLink": "Copy link",
+    "markRead": "Mark as read",
+    "unmute": "Unmute",
+    "editChannel": "Edit channel",
+    "collapse": "Collapse category",
+    "expand": "Expand category"
   }
 }
