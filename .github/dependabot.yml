@@ -34,6 +34,9 @@ updates:
       - dependency-name: typescript
         update-types: [version-update:semver-major]
 
+  # Workflows pin every action to a full commit SHA with the version as a
+  # comment; Dependabot bumps both. dtolnay/rust-toolchain has no releases
+  # (it is pinned to a master commit), so update that one by hand.
   - package-ecosystem: github-actions
     directory: /
     schedule:
