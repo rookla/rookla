@@ -1,15 +1,17 @@
 //! Retries for S2S notifications whose destination was unreachable.
 //!
-//! [`deliver`] sends right away and queues the notification on failure; a
-//! background task ([`spawn_background`]) retries due entries with
-//! exponential backoff. A newer notification with the same dedupe key
-//! replaces a queued one, so the latest state wins (e.g. block, then
-//! unblock while the other server is down sends only "unblocked").
+//! [`deliver`] stores the notification and sends it right away; on failure
+//! it stays queued and a background task ([`spawn_background`]) retries due
+//! entries with exponential backoff. A newer notification with the same
+//! dedupe key replaces a queued one, so the latest state wins (e.g. block,
+//! then unblock while the other server is down sends only "unblocked").
 //!
-//! While a worker is sending a queued row (`claimed_until` in the future),
-//! a newer notification for the same key is not sent directly, because it
-//! could arrive before the older in-flight one. It replaces the row's body
-//! instead and goes out once the worker is done.
+//! Only whoever holds a row's claim (`claimed_until` in the future) sends
+//! it, a [`deliver`] call or a worker. A newer notification for the same key
+//! is never sent in parallel, because it could arrive before the older
+//! in-flight one; it replaces the row's body instead and goes out once the
+//! claim holder is done. A row is deleted only if its body is still the one
+//! that was sent.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,6 +33,9 @@ const CLAIM_SECS: i64 = 300;
 /// A worker stops sending after this long and releases the rest of its
 /// batch, so it never runs past its claim.
 const BATCH_DEADLINE: Duration = Duration::from_secs(CLAIM_SECS as u64 / 2);
+/// How many bodies one [`deliver`] call sends before leaving the rest to
+/// the worker.
+const DIRECT_ROUNDS: usize = 4;
 
 /// Seconds to wait after the `attempts`-th failure: 1 min doubling up to 6 h.
 pub fn backoff_secs(attempts: i32) -> i64 {
@@ -51,7 +56,12 @@ async fn post(state: &AppState, destination: &str, path: &str, body: &str) -> Ap
 }
 
 /// Sends a signed notification now; queues it for retries if that fails.
-/// Any queued older notification with the same key is dropped.
+/// It replaces any queued older notification with the same key.
+///
+/// The body is stored before it is sent, and only the holder of the row's
+/// claim sends it, so notifications for one key never race each other: if
+/// another call or a worker is already sending, the new body waits in the
+/// row and the claim holder sends it next.
 pub async fn deliver(
     state: &AppState,
     destination: &str,
@@ -60,63 +70,87 @@ pub async fn deliver(
     body: String,
 ) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
-    // Locking the row keeps a worker from claiming it in between.
-    let in_flight: Option<bool> = sqlx::query_scalar(
-        "SELECT coalesce(claimed_until > now(), false) FROM federation_outbox
-         WHERE destination = $1 AND dedupe_key = $2 FOR UPDATE",
-    )
-    .bind(destination)
-    .bind(dedupe_key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if in_flight == Some(true) {
-        // Queue behind the older body a worker is sending right now.
-        sqlx::query(
-            "UPDATE federation_outbox SET path = $3, body = $4, attempts = 1,
+    // The upsert locks the row (a concurrent insert waits for this
+    // transaction), so the claim below is decided by one call at a time.
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO federation_outbox
+             (id, destination, path, dedupe_key, body, attempts, next_attempt_at)
+         VALUES ($1, $2, $3, $4, $5, 1, now())
+         ON CONFLICT (destination, dedupe_key) DO UPDATE
+             SET path = EXCLUDED.path, body = EXCLUDED.body, attempts = 1,
                  next_attempt_at = now()
-             WHERE destination = $1 AND dedupe_key = $2",
-        )
-        .bind(destination)
-        .bind(dedupe_key)
-        .bind(path)
-        .bind(&body)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
+         RETURNING id",
+    )
+    .bind(db_id(state.ids.next()))
+    .bind(destination)
+    .bind(path)
+    .bind(dedupe_key)
+    .bind(&body)
+    .fetch_one(&mut *tx)
+    .await?;
+    let claimed = sqlx::query(
+        "UPDATE federation_outbox SET claimed_until = now() + make_interval(secs => $2)
+         WHERE id = $1 AND (claimed_until IS NULL OR claimed_until <= now())",
+    )
+    .bind(id)
+    .bind(CLAIM_SECS as f64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    tx.commit().await?;
+    if !claimed {
+        // Someone is sending an older body right now; ours goes out next.
         return Ok(());
     }
-    sqlx::query("DELETE FROM federation_outbox WHERE destination = $1 AND dedupe_key = $2")
-        .bind(destination)
-        .bind(dedupe_key)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    match post(state, destination, path, &body).await {
-        Ok(_) => Ok(()),
-        Err(err) if permanent(err.status) => {
-            tracing::info!(%destination, path, code = err.code, "S2S notification refused");
-            Ok(())
+
+    let mut path = path.to_owned();
+    let mut body = body;
+    // Bounded, so a burst of changes can't keep one request busy; the
+    // worker picks up whatever is left.
+    for _ in 0..DIRECT_ROUNDS {
+        match post(state, destination, &path, &body).await {
+            Ok(_) => {}
+            Err(err) if permanent(err.status) => {
+                tracing::info!(%destination, path, code = err.code, "S2S notification refused");
+            }
+            Err(err) => {
+                tracing::warn!(%destination, path, code = err.code, "S2S notification queued for retry");
+                // A newer body (if one replaced ours) stays due right away.
+                sqlx::query(
+                    "UPDATE federation_outbox SET next_attempt_at = now() + make_interval(secs => $3)
+                     WHERE id = $1 AND body = $2",
+                )
+                .bind(id)
+                .bind(&body)
+                .bind(backoff_secs(1) as f64)
+                .execute(&state.db)
+                .await?;
+                break;
+            }
         }
-        Err(err) => {
-            tracing::warn!(%destination, path, code = err.code, "S2S notification queued for retry");
-            // If a row appeared meanwhile, it is newer than this body.
-            sqlx::query(
-                "INSERT INTO federation_outbox
-                     (id, destination, path, dedupe_key, body, attempts, next_attempt_at)
-                 VALUES ($1, $2, $3, $4, $5, 1, now() + make_interval(secs => $6))
-                 ON CONFLICT (destination, dedupe_key) DO NOTHING",
-            )
-            .bind(db_id(state.ids.next()))
-            .bind(destination)
-            .bind(path)
-            .bind(dedupe_key)
+        let done = sqlx::query("DELETE FROM federation_outbox WHERE id = $1 AND body = $2")
+            .bind(id)
             .bind(&body)
-            .bind(backoff_secs(1) as f64)
             .execute(&state.db)
-            .await?;
-            Ok(())
+            .await?
+            .rows_affected()
+            == 1;
+        if done {
+            return Ok(());
         }
+        // A newer body arrived while we were sending: send it too.
+        let Some((next_path, next_body)) =
+            sqlx::query_as("SELECT path, body FROM federation_outbox WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?
+        else {
+            return Ok(());
+        };
+        (path, body) = (next_path, next_body);
     }
+    release(state, id).await
 }
 
 /// Retries due notifications once. Returns how many were delivered.

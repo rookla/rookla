@@ -289,6 +289,11 @@ async fn federated_privacy_and_blocking(db: PgPool) {
     assert_eq!(s, StatusCode::OK);
     let (s, _) = say(&a, &alice, &dm_id).await;
     assert_eq!(s, StatusCode::CREATED, "unblock reopens the DM");
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM federation_outbox")
+        .fetch_one(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0, "delivered notifications leave no queue entry");
 
     // Privacy settings live at the home server only.
     let (s, _) = a
@@ -359,6 +364,18 @@ async fn dm_blocks_are_retried(db: PgPool) {
     .unwrap();
     assert!(body.contains("\"blocked\":false"), "{body}");
     assert!(due, "goes out right after the in-flight one");
+    // The same holds when the claim holder is another direct send: the
+    // claim is not taken over, so nothing goes out in parallel.
+    block(Method::PUT).await;
+    let (body, still_claimed): (String, bool) = sqlx::query_as(
+        "SELECT body, claimed_until > now() + interval '4 minutes' FROM federation_outbox",
+    )
+    .fetch_one(&b.state.db)
+    .await
+    .unwrap();
+    assert!(body.contains("\"blocked\":true"), "{body}");
+    assert!(still_claimed);
+    block(Method::DELETE).await;
     sqlx::query("UPDATE federation_outbox SET claimed_until = NULL")
         .execute(&b.state.db)
         .await
