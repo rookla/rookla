@@ -256,7 +256,8 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
         {open && (
           <>
             <QuotaEditor user={user} onChange={onChange} />
-            {!remote && !user.deleted && user.user.id !== myId && <AccountAccess user={user} onChange={onChange} />}
+            {!remote && !user.deleted && user.user.id !== myId && !user.is_admin && <AccountAccess user={user} onChange={onChange} />}
+            {user.is_admin && user.user.id !== myId && <p className="muted small">{t("admin.operatorRecoveryHint")}</p>}
             {!user.is_admin && (
               <div className="chips">
                 {user.suspended ? (

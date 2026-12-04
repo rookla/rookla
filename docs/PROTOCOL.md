@@ -105,7 +105,10 @@ existence is not revealed.
   two-factor authentication answers 401 `two_factor_required` until
   `two_factor_code` is sent (401 `invalid_two_factor_code` if wrong). The
   password change is checked first so a TOTP code isn't spent on a failing
-  request. Codes are rate limited per account.
+  request. After five wrong codes (TOTP or recovery) an account's codes are
+  refused with 429 `rate_limited` for 15 minutes, doubling with each
+  further lockout up to 24 hours, until a correct code resets it. This is
+  stored with the account, so it also holds with `ROOKLA_RATE_LIMITS=off`.
 - Two-factor authentication: TOTP (RFC 6238, HMAC-SHA1, 30 s, 6 digits,
   ±1 step) or one of ten single-use recovery codes (`xxxxx-xxxxx`, stored
   as SHA-256; case, spaces and dashes ignored). A TOTP time step is
@@ -493,6 +496,10 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | POST   | `/admin/users/{u}/password-reset` | `{token, expires_at}`: single-use reset token (24 h) for `/auth/password-reset`, replaces an earlier one |
 | PUT    | `/admin/users/{u}/password` `{password}` | temporary password the user must replace at the next login; revokes every session and open reset token |
 | DELETE | `/admin/users/{u}/two-factor` | turn off 2FA of a user who lost the authenticator |
+
+The three account actions above refuse other operators (400
+`invalid_target`), like suspensions do; a locked-out operator recovers
+with the command-line `rookla-server reset-password`.
 | DELETE | `/admin/guilds/{id}` | delete a guild hosted here |
 
 A suspended account cannot log in or refresh (403 `account_suspended`,
@@ -503,11 +510,16 @@ its access tokens rejected and its gateway connections closed.
 
 Token buckets (`<count>/<seconds>`: `count` requests at once, refilled
 evenly over `seconds`). Exceeding one returns **429** with
-`{"code":"rate_limited"}` and a `Retry-After` header (seconds).
+`{"code":"rate_limited"}` and a `Retry-After` header (seconds). Client IP
+buckets key IPv6 clients by their /64 prefix and IPv4-mapped addresses as
+IPv4; behind `ROOKLA_TRUSTED_PROXY` only the right-most `X-Forwarded-For`
+entry counts (`ip`, `ip:port` or `[ipv6]:port`, otherwise the proxy's
+address).
 
 | Bucket | Key | Default |
 |--------|-----|---------|
-| register, login, refresh | client IP | 10/60 |
+| register, login, refresh, password reset | client IP | 10/60 |
+| login | username (also unknown ones) | 10/600 |
 | password change | user | 10/60 |
 | send message | user | 10/10 |
 | create invite | user | 10/300 |

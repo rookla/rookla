@@ -476,6 +476,7 @@ pub async fn suspend(
         .bind(&reason)
         .execute(&mut *tx)
         .await?;
+    super::account::lock_sessions(&mut tx, user_id).await?;
     sqlx::query("DELETE FROM refresh_tokens WHERE user_id = $1")
         .bind(db_id(user_id))
         .execute(&mut *tx)
@@ -537,17 +538,20 @@ pub async fn unsuspend(
 
 /// The account a password or two-factor action targets: a local, not
 /// deleted account other than the operator's own (that one is managed in
-/// the account settings, with the current password).
+/// the account settings, with the current password). Other operators are
+/// refused too, like for suspensions, so one compromised operator account
+/// can't take over the others; they recover with the command-line
+/// `reset-password`, which needs access to the server itself.
 async fn account_target(
     state: &AppState,
     me: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<AdminUser> {
     let target = fetch_admin_user(state, user_id).await?;
-    if user_id == me || target.remote || target.deleted {
+    if user_id == me || target.remote || target.deleted || target.is_admin {
         return Err(ApiError::bad_request(
             "invalid_target",
-            "only other local accounts can be reset here",
+            "only other local accounts that aren't operators can be reset here",
         ));
     }
     Ok(target)

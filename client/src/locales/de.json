@@ -505,6 +505,7 @@
     "searchPlaceholder": "Benutzername oder Name…",
     "noUsers": "Keine Benutzer gefunden.",
     "operator": "Betreiber",
+    "operatorRecoveryHint": "Betreiber-Konten lassen sich hier nicht zurücksetzen. Ein ausgesperrter Betreiber stellt sein Konto über die Kommandozeile des Servers (reset-password) oder die Server-App wieder her.",
     "suspended": "Gesperrt",
     "suspend": "Konto sperren",
     "unsuspend": "Kontosperre aufheben",

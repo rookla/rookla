@@ -11,7 +11,7 @@ use rookla_server::auth::totp;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
-use common::{spawn, Session, TestServer};
+use common::{spawn, spawn_with, Session, TestServer};
 
 const PASSWORD: &str = "hunter2hunter2";
 
@@ -554,4 +554,153 @@ async fn command_line_recovery(db: PgPool) {
     assert!(entries
         .iter()
         .all(|e| e["actor"].is_null() && e["details"]["via"] == "command line"));
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn wrong_codes_lock_two_factor(db: PgPool) {
+    // The lockout lives in the database, so it holds with rate limiting off.
+    let srv = spawn_with(db.clone(), |c| c.limits.enabled = false).await;
+    let alice = srv.register("alice").await;
+    let (secret, _) = enable(&srv, &db, &alice).await;
+    let wrong = format!(
+        "{:06}",
+        (totp::code_at(&secret, now_step() + 1) + 1) % 1_000_000
+    );
+    let attempt = |code: String| {
+        login(
+            &srv,
+            json!({ "username": "alice", "password": PASSWORD, "two_factor_code": code }),
+        )
+    };
+    for _ in 0..5 {
+        let (s, b) = attempt(wrong.clone()).await;
+        assert_eq!(
+            (s, code_of(&b)),
+            (StatusCode::UNAUTHORIZED, Some("invalid_two_factor_code"))
+        );
+    }
+    // Locked now: even the right code is refused, for about 15 minutes.
+    let (s, b) = attempt(code(&secret, now_step() + 1)).await;
+    assert_eq!(
+        (s, code_of(&b)),
+        (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited"))
+    );
+    let wait: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM two_factor_locked_until - now())::BIGINT
+         FROM users WHERE username = 'alice'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!((14 * 60..=15 * 60).contains(&wait), "{wait}");
+    // A recovery code doesn't get around it either.
+    let (s, _) = attempt("aaaaa-aaaaa".to_owned()).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+
+    // Once it ran out, five more tries lock for twice as long.
+    let expire = "UPDATE users SET two_factor_locked_until = now() WHERE username = 'alice'";
+    sqlx::query(expire).execute(&db).await.unwrap();
+    for _ in 0..5 {
+        attempt(wrong.clone()).await;
+    }
+    let wait: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM two_factor_locked_until - now())::BIGINT
+         FROM users WHERE username = 'alice'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!((29 * 60..=30 * 60).contains(&wait), "{wait}");
+
+    // A correct code after the lock resets the count.
+    sqlx::query(expire).execute(&db).await.unwrap();
+    let (s, b) = attempt(code(&secret, now_step() + 1)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (failures, lockouts): (i32, i32) = sqlx::query_as(
+        "SELECT two_factor_failures, two_factor_lockouts FROM users WHERE username = 'alice'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!((failures, lockouts), (0, 0));
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn login_is_limited_per_account(db: PgPool) {
+    let srv = spawn_with(db, |c| {
+        c.limits.login = rookla_server::ratelimit::Rule::new(3, 600);
+    })
+    .await;
+    srv.register("alice").await;
+    srv.register("bob").await;
+    let attempt = |user: &'static str, password: &'static str| {
+        login(&srv, json!({ "username": user, "password": password }))
+    };
+    for _ in 0..3 {
+        let (s, _) = attempt("alice", "wrongwrong").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    // Every address shares the account's limit, the right password included.
+    let (s, b) = attempt("alice", PASSWORD).await;
+    assert_eq!(
+        (s, code_of(&b)),
+        (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited"))
+    );
+    // Other accounts aren't affected.
+    let (s, _) = attempt("bob", PASSWORD).await;
+    assert_eq!(s, StatusCode::OK);
+    // Unknown names are limited the same way, so the limit reveals nothing.
+    for _ in 0..3 {
+        let (s, _) = attempt("nobody", "wrongwrong").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    let (s, _) = attempt("nobody", "wrongwrong").await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operators_cannot_reset_other_operators(db: PgPool) {
+    let srv = spawn_with(db.clone(), |c| {
+        c.admins = vec!["admin".to_owned(), "admin2".to_owned()];
+    })
+    .await;
+    let admin = srv.register("admin").await;
+    let other = srv.register("admin2").await;
+    enable(&srv, &db, &other).await;
+    let id = &other.id;
+    for (method, path, body) in [
+        (
+            Method::POST,
+            format!("/admin/users/{id}/password-reset"),
+            None,
+        ),
+        (
+            Method::PUT,
+            format!("/admin/users/{id}/password"),
+            Some(json!({ "password": "temporary1" })),
+        ),
+        (
+            Method::DELETE,
+            format!("/admin/users/{id}/two-factor"),
+            None,
+        ),
+    ] {
+        let (s, b) = srv.call(method, &path, Some(&admin.token), body).await;
+        assert_eq!(
+            (s, code_of(&b)),
+            (StatusCode::BAD_REQUEST, Some("invalid_target")),
+            "{path}"
+        );
+    }
+    // Their session and two-factor authentication are untouched.
+    let account: Account = srv
+        .ok(
+            Method::GET,
+            "/users/@me/account",
+            &other.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(account.two_factor);
 }

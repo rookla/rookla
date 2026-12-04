@@ -242,6 +242,7 @@ pub async fn erase(
     let id = db_id(me);
     crate::voice::disconnect_everywhere(state, me).await;
     let mut tx = state.db.begin().await?;
+    super::account::lock_sessions(&mut tx, me).await?;
     let guilds: Vec<i64> =
         sqlx::query_scalar("DELETE FROM members WHERE user_id = $1 RETURNING guild_id")
             .bind(id)

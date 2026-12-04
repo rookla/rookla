@@ -505,6 +505,7 @@
     "searchPlaceholder": "Username or name…",
     "noUsers": "No users found.",
     "operator": "Operator",
+    "operatorRecoveryHint": "Operator accounts can't be reset here. A locked-out operator recovers with the server's command line (reset-password) or the server app.",
     "suspended": "Suspended",
     "suspend": "Suspend",
     "unsuspend": "Lift suspension",

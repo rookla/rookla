@@ -421,7 +421,14 @@ impl Host {
                 .trim();
             anyhow::bail!("{reason}");
         }
-        let link = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        // The link is the last line; anything else on stdout isn't part of it.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let link = stdout
+            .lines()
+            .map(str::trim)
+            .rfind(|l| l.contains("?reset="))
+            .context("rookla-server printed no reset link")?
+            .to_owned();
         self.logs.push(
             "host",
             format!(

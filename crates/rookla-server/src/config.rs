@@ -160,7 +160,7 @@ impl Config {
     /// | `ROOKLA_ADMINS`      | empty (comma separated usernames) |
     /// | `ROOKLA_TRUSTED_PROXY` | none (IP of a reverse proxy) |
     /// | `ROOKLA_RATE_LIMITS` | `on` or `off`            |
-    /// | `ROOKLA_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION, GATEWAY |
+    /// | `ROOKLA_RATE_LIMIT_<KIND>` | `<count>/<seconds>`, kinds: AUTH, LOGIN, MESSAGES, INVITES, GUILDS, DMS, REPORTS, FEDERATION, GATEWAY |
     /// | `ROOKLA_RATE_LIMIT_VOICE` | voice join tokens per user |
     /// | `ROOKLA_MAX_GATEWAY_CONNECTIONS` | `10` per user |
     /// | `ROOKLA_LIVEKIT_URL` | none: voice disabled (`wss://` URL clients connect to) |
@@ -273,6 +273,7 @@ fn limits_from_env() -> Result<RateLimits> {
         }
     };
     limits.auth = rule("AUTH", limits.auth)?;
+    limits.login = rule("LOGIN", limits.login)?;
     limits.messages = rule("MESSAGES", limits.messages)?;
     limits.invites = rule("INVITES", limits.invites)?;
     limits.guilds = rule("GUILDS", limits.guilds)?;

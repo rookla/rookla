@@ -108,6 +108,22 @@ pub(crate) async fn check_password(
     Ok(())
 }
 
+/// Serializes changes to a user's sessions: refresh-token rotation and the
+/// deletion of sessions both take this lock first. Otherwise a deletion
+/// running while a refresh holds the old token could miss the successor the
+/// refresh inserts, and the revoked session would live on. `NO KEY UPDATE`
+/// doesn't block rows that merely reference the user.
+pub(crate) async fn lock_sessions(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Snowflake,
+) -> ApiResult<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(db_id(user))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Deletes the refresh tokens of every session but `keep` and returns the
 /// revoked session ids, for [`crate::guard::Guard::revoke_sessions`] after
 /// the commit.
@@ -116,6 +132,7 @@ pub(crate) async fn delete_other_sessions(
     user: Snowflake,
     keep: Option<Snowflake>,
 ) -> ApiResult<Vec<i64>> {
+    lock_sessions(tx, user).await?;
     let mut revoked: Vec<i64> = sqlx::query_scalar(
         "DELETE FROM refresh_tokens WHERE user_id = $1 AND family_id IS DISTINCT FROM $2
          RETURNING family_id",

@@ -55,6 +55,7 @@ pub async fn spawn_full(
     let server_name = format!("127.0.0.1:{}", addr.port());
     let limits = RateLimits {
         auth: Rule::new(1000, 60),
+        login: Rule::new(1000, 60),
         ..RateLimits::default()
     };
     let mut config = Config {

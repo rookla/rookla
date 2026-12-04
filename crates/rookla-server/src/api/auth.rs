@@ -185,12 +185,19 @@ pub async fn login(
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
     state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
+    // Also per account name, whether it exists or not (so the limit
+    // doesn't reveal that), against guessing from many addresses.
+    let username = req.username.trim();
+    if username.is_empty() || username.len() > 64 {
+        return Err(invalid_credentials());
+    }
+    state.rate_limit(&format!("login:{username}"), state.config.limits.login)?;
     let row: Option<LoginRow> = sqlx::query_as(
         "SELECT id, password_hash, suspended_at IS NOT NULL AS suspended,
                 totp_secret IS NOT NULL AS two_factor, must_change_password
          FROM users WHERE username = $1 AND home_server IS NULL",
     )
-    .bind(req.username.trim())
+    .bind(username)
     .fetch_optional(&state.db)
     .await?;
 
@@ -323,6 +330,17 @@ pub async fn refresh(
     state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
     let hash = hash_refresh_token(&req.refresh_token);
     let mut tx = state.db.begin().await?;
+    // The user's session lock comes before the token's row lock, in the
+    // same order as session deletions (see `account::lock_sessions`).
+    let owner: Option<i64> =
+        sqlx::query_scalar("SELECT user_id FROM refresh_tokens WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(owner) = owner else {
+        return Err(invalid_refresh_token());
+    };
+    super::account::lock_sessions(&mut tx, sf(owner)).await?;
     let row: Option<RefreshRow> = sqlx::query_as(
         "SELECT user_id, family_id, expires_at, used_at FROM refresh_tokens
              WHERE token_hash = $1 FOR UPDATE",
@@ -372,14 +390,26 @@ pub async fn logout(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RefreshRequest>,
 ) -> ApiResult<StatusCode> {
+    let hash = hash_refresh_token(&req.refresh_token);
+    let mut tx = state.db.begin().await?;
+    let owner: Option<i64> =
+        sqlx::query_scalar("SELECT user_id FROM refresh_tokens WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(owner) = owner else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    super::account::lock_sessions(&mut tx, sf(owner)).await?;
     let revoked: Vec<(i64, i64)> = sqlx::query_as(
         "DELETE FROM refresh_tokens WHERE family_id =
             (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)
          RETURNING user_id, family_id",
     )
-    .bind(hash_refresh_token(&req.refresh_token))
-    .fetch_all(&state.db)
+    .bind(&hash)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     // Reject the session's access tokens and close its gateway connections.
     if let Some((user_id, family_id)) = revoked.first() {
         state.guard.revoke_session(sf(*user_id), sf(*family_id));

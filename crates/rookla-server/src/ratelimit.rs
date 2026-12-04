@@ -61,6 +61,9 @@ pub struct RateLimits {
     pub enabled: bool,
     /// Per client IP for register, login and refresh.
     pub auth: Rule,
+    /// Per username for login attempts, so guessing one account's password
+    /// from many addresses is bounded too.
+    pub login: Rule,
     /// Per user for sending messages.
     pub messages: Rule,
     /// Per user for creating invites.
@@ -94,6 +97,7 @@ impl Default for RateLimits {
         Self {
             enabled: true,
             auth: Rule::new(10, 60),
+            login: Rule::new(10, 600),
             messages: Rule::new(10, 10),
             invites: Rule::new(10, 300),
             guilds: Rule::new(10, 3600),
@@ -118,40 +122,88 @@ pub trait RateLimiter: Send + Sync {
 struct Bucket {
     tokens: f64,
     updated: Instant,
+    /// When the bucket is full again and can be forgotten.
+    full_at: Instant,
 }
 
 /// In-process token buckets.
-#[derive(Default)]
 pub struct MemoryLimiter {
-    buckets: Mutex<HashMap<String, Bucket>>,
+    state: Mutex<Buckets>,
+    prune_above: usize,
+    max_buckets: usize,
 }
 
-/// Buckets idle this long are full again and can be dropped.
-const IDLE_EVICT: Duration = Duration::from_secs(3600);
+struct Buckets {
+    map: HashMap<String, Bucket>,
+    next_prune: Instant,
+}
+
+impl Default for MemoryLimiter {
+    fn default() -> Self {
+        Self::with_capacity(PRUNE_ABOVE, MAX_BUCKETS)
+    }
+}
+
+/// Above this many buckets, full ones are dropped (at most once per
+/// [`PRUNE_EVERY`], so the scan doesn't run on every request).
 const PRUNE_ABOVE: usize = 50_000;
+const PRUNE_EVERY: Duration = Duration::from_secs(1);
+/// Hard cap on remembered buckets. Beyond it new keys are not tracked
+/// (they get a fresh bucket each time) while existing buckets keep their
+/// limits; reaching it needs far more distinct clients than one attacker
+/// has, since IPv6 clients are keyed by their /64.
+const MAX_BUCKETS: usize = 1_000_000;
+
+impl MemoryLimiter {
+    fn with_capacity(prune_above: usize, max_buckets: usize) -> Self {
+        Self {
+            state: Mutex::new(Buckets {
+                map: HashMap::new(),
+                next_prune: Instant::now(),
+            }),
+            prune_above,
+            max_buckets,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.state.lock().unwrap().map.len()
+    }
+}
 
 impl RateLimiter for MemoryLimiter {
     fn check(&self, key: &str, rule: Rule) -> Result<(), Duration> {
         let now = Instant::now();
-        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        if buckets.len() > PRUNE_ABOVE {
-            buckets.retain(|_, b| now.duration_since(b.updated) < IDLE_EVICT);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.map.len() > self.prune_above && now >= state.next_prune {
+            state.map.retain(|_, b| b.full_at > now);
+            state.next_prune = now + PRUNE_EVERY;
         }
         let burst = f64::from(rule.burst);
         let rate = burst / rule.per.as_secs_f64();
-        let bucket = buckets.entry(key.to_owned()).or_insert(Bucket {
+        let tracked = state.map.contains_key(key) || state.map.len() < self.max_buckets;
+        let mut fresh = Bucket {
             tokens: burst,
             updated: now,
-        });
+            full_at: now,
+        };
+        let bucket = if tracked {
+            state.map.entry(key.to_owned()).or_insert(fresh)
+        } else {
+            &mut fresh
+        };
         let elapsed = now.duration_since(bucket.updated).as_secs_f64();
         bucket.tokens = (bucket.tokens + elapsed * rate).min(burst);
         bucket.updated = now;
-        if bucket.tokens >= 1.0 {
+        let result = if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
             Ok(())
         } else {
             Err(Duration::from_secs_f64((1.0 - bucket.tokens) / rate))
-        }
+        };
+        bucket.full_at = now + Duration::from_secs_f64((burst - bucket.tokens) / rate);
+        result
     }
 }
 
@@ -186,5 +238,33 @@ mod tests {
         let wait = limiter.check("a", rule).unwrap_err();
         assert!(wait > Duration::from_secs(15) && wait <= Duration::from_secs(20));
         assert!(limiter.check("b", rule).is_ok(), "keys are independent");
+    }
+
+    #[test]
+    fn full_buckets_are_pruned_and_the_map_is_capped() {
+        let limiter = MemoryLimiter::with_capacity(2, 4);
+        // Refills within a millisecond, so the buckets are full right away.
+        let quick = Rule {
+            burst: 1,
+            per: Duration::from_millis(1),
+        };
+        for key in ["a", "b", "c"] {
+            assert!(limiter.check(key, quick).is_ok());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(limiter.check("d", quick).is_ok());
+        assert_eq!(limiter.len(), 1, "full buckets were dropped");
+
+        // At the cap, existing buckets keep their limits and new keys are
+        // not remembered.
+        let slow = Rule::new(1, 60);
+        for key in ["s1", "s2", "s3"] {
+            assert!(limiter.check(key, slow).is_ok());
+        }
+        assert_eq!(limiter.len(), 4);
+        assert!(limiter.check("new", slow).is_ok());
+        assert!(limiter.check("new", slow).is_ok());
+        assert_eq!(limiter.len(), 4);
+        assert!(limiter.check("s1", slow).is_err());
     }
 }

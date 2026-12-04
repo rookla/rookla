@@ -28,14 +28,77 @@ fn now_step() -> i64 {
     totp::step_at(OffsetDateTime::now_utc().unix_timestamp())
 }
 
+/// Wrong codes allowed before the account's codes are locked.
+pub(crate) const MAX_FAILURES: i32 = 5;
+
+/// Takes one attempt from the user's allowance before a code is checked,
+/// so parallel requests can't exceed it. The attempt that uses up the
+/// allowance locks further codes for 15 minutes, doubling with each
+/// lockout up to a day, until a correct code resets it. Kept in the
+/// database, so it holds across restarts and with rate limiting off.
+async fn take_attempt(state: &AppState, user: Snowflake) -> ApiResult<()> {
+    let taken = sqlx::query(
+        "UPDATE users SET
+             two_factor_failures = CASE WHEN two_factor_failures + 1 >= $2 THEN 0
+                                        ELSE two_factor_failures + 1 END,
+             two_factor_lockouts = two_factor_lockouts
+                 + CASE WHEN two_factor_failures + 1 >= $2 THEN 1 ELSE 0 END,
+             two_factor_locked_until = CASE WHEN two_factor_failures + 1 >= $2
+                 THEN now() + LEAST(interval '15 minutes'
+                                    * power(2, LEAST(two_factor_lockouts, 7)),
+                                    interval '24 hours')
+                 ELSE two_factor_locked_until END
+         WHERE id = $1
+           AND (two_factor_locked_until IS NULL OR two_factor_locked_until <= now())",
+    )
+    .bind(db_id(user))
+    .bind(MAX_FAILURES)
+    .execute(&state.db)
+    .await?;
+    if taken.rows_affected() > 0 {
+        return Ok(());
+    }
+    let until: Option<OffsetDateTime> =
+        sqlx::query_scalar("SELECT two_factor_locked_until FROM users WHERE id = $1")
+            .bind(db_id(user))
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let wait = until
+        .map(|u| (u - OffsetDateTime::now_utc()).whole_seconds().max(1))
+        .unwrap_or(1);
+    Err(ApiError::rate_limited(std::time::Duration::from_secs(
+        wait.unsigned_abs(),
+    )))
+}
+
+/// A correct code restores the full allowance.
+async fn reset_attempts(state: &AppState, user: Snowflake) -> ApiResult<()> {
+    sqlx::query(
+        "UPDATE users SET two_factor_failures = 0, two_factor_lockouts = 0,
+                two_factor_locked_until = NULL
+         WHERE id = $1",
+    )
+    .bind(db_id(user))
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
 /// Checks a TOTP or recovery code of a user with two-factor authentication
-/// and uses it up. Rate limited per user, since a code has only six digits.
+/// and uses it up. A code has only six digits, so wrong ones lock the
+/// account's codes (see [`take_attempt`]).
 pub(crate) async fn verify_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<()> {
-    state.rate_limit(&format!("2fa:{user}"), state.config.limits.auth)?;
     let code = code.trim();
     if code.is_empty() || code.len() > 64 {
         return Err(invalid_code());
     }
+    take_attempt(state, user).await?;
+    check_code(state, user, code).await?;
+    reset_attempts(state, user).await
+}
+
+async fn check_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<()> {
     if totp::is_totp_format(code) {
         let row: Option<(Option<Vec<u8>>, Option<i64>)> =
             sqlx::query_as("SELECT totp_secret, totp_last_step FROM users WHERE id = $1")
@@ -88,7 +151,9 @@ pub(crate) async fn is_enabled(state: &AppState, user: Snowflake) -> ApiResult<b
 /// Turns two-factor authentication off and forgets its secrets.
 pub(crate) async fn clear(tx: &mut Transaction<'_, Postgres>, user: Snowflake) -> ApiResult<()> {
     sqlx::query(
-        "UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL
+        "UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL,
+                two_factor_failures = 0, two_factor_lockouts = 0,
+                two_factor_locked_until = NULL
          WHERE id = $1",
     )
     .bind(db_id(user))

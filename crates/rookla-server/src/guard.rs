@@ -3,7 +3,7 @@
 //! Access tokens are stateless, so revocation needs a fast side channel:
 //! - suspended users are kept in memory (loaded from the database on start),
 //! - revoked sessions (refresh token families) are remembered until every
-//!   access token issued for them has expired,
+//!   access and media token issued for them has expired,
 //! - [`Control`] signals tell gateway connections to close.
 //!
 //! This state is per process. A multi-node deployment must propagate it
@@ -11,12 +11,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rookla_proto::Snowflake;
 use tokio::sync::broadcast;
 
-use crate::auth::tokens::ACCESS_TOKEN_TTL;
+use crate::auth::tokens::{ACCESS_TOKEN_TTL, MEDIA_TOKEN_TTL};
+
+/// How long a revoked session is remembered: until every token that
+/// carries it (access and media tokens) has expired.
+const REVOKED_FOR: Duration = if MEDIA_TOKEN_TTL.as_secs() > ACCESS_TOKEN_TTL.as_secs() {
+    MEDIA_TOKEN_TTL
+} else {
+    ACCESS_TOKEN_TTL
+};
 
 /// Signals for live gateway connections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +132,7 @@ impl Guard {
     }
 
     fn remember_revoked(&self, sessions: impl IntoIterator<Item = Snowflake>) {
-        let until = Instant::now() + ACCESS_TOKEN_TTL;
+        let until = Instant::now() + REVOKED_FOR;
         let mut revoked = self.revoked.lock().unwrap_or_else(|e| e.into_inner());
         for s in sessions {
             revoked.insert(s, until);
@@ -201,6 +209,12 @@ mod tests {
         assert!(!guard.is_allowed(u, None));
         guard.set_suspended(u, false);
         assert!(guard.is_allowed(u, Some(s2)));
+    }
+
+    #[test]
+    fn revocation_outlives_media_tokens() {
+        assert!(REVOKED_FOR >= MEDIA_TOKEN_TTL);
+        assert!(REVOKED_FOR >= ACCESS_TOKEN_TTL);
     }
 
     #[test]
