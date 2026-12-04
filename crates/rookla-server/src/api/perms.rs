@@ -48,6 +48,41 @@ impl From<&OverwriteRow> for PermissionOverwrite {
 
 pub const OVERWRITE_COLUMNS: &str = "channel_id, target_id, target_kind, allow, deny";
 
+/// Guild-level access from a member's roles: the single definition used by
+/// both [`super::guild_access`] (REST) and [`GuildSnapshot`] (gateway).
+///
+/// `roles` are `(role id, permissions, position)` of the member's roles; the
+/// `@everyone` role (id = guild id) may be included and only adds its
+/// permissions. The owner always has everything and ranks above all roles.
+pub fn compute_access(
+    guild_id: Snowflake,
+    owner_id: Snowflake,
+    user_id: Snowflake,
+    roles: impl IntoIterator<Item = (i64, u64, i32)>,
+) -> GuildAccess {
+    if owner_id == user_id {
+        return GuildAccess {
+            owner_id,
+            permissions: Permissions::ALL,
+            top_position: i32::MAX,
+        };
+    }
+    let everyone = db_id(guild_id);
+    let mut permissions = 0;
+    let mut top_position = 0;
+    for (id, perms, position) in roles {
+        permissions |= perms;
+        if id != everyone {
+            top_position = top_position.max(position);
+        }
+    }
+    GuildAccess {
+        owner_id,
+        permissions: Permissions(permissions).truncate(),
+        top_position,
+    }
+}
+
 /// The facts about a member needed to evaluate overwrites.
 pub struct MemberContext {
     pub guild_id: i64,
@@ -196,30 +231,13 @@ impl GuildSnapshot {
         })
     }
 
-    /// The member's guild-level access, as [`super::guild_access`] computes it.
+    /// The member's guild-level access (see [`compute_access`]).
     pub fn access(&self, user_id: Snowflake, role_ids: &[i64]) -> GuildAccess {
-        let owner_id = sf(self.owner_id);
-        if owner_id == user_id {
-            return GuildAccess {
-                owner_id,
-                permissions: Permissions::ALL,
-                top_position: i32::MAX,
-            };
-        }
-        let everyone = self.roles.get(&db_id(self.guild_id)).map_or(0, |r| r.0);
-        let mut permissions = everyone;
-        let mut top_position = 0;
-        for id in role_ids {
-            if let Some((p, pos)) = self.roles.get(id) {
-                permissions |= p;
-                top_position = top_position.max(*pos);
-            }
-        }
-        GuildAccess {
-            owner_id,
-            permissions: Permissions(permissions).truncate(),
-            top_position,
-        }
+        let everyone = db_id(self.guild_id);
+        let roles = std::iter::once(&everyone)
+            .chain(role_ids.iter().filter(|id| **id != everyone))
+            .filter_map(|id| self.roles.get(id).map(|(p, pos)| (*id, *p, *pos)));
+        compute_access(self.guild_id, sf(self.owner_id), user_id, roles)
     }
 
     /// Whether the member can see one channel of this guild.
@@ -247,6 +265,11 @@ impl GuildSnapshot {
             access: self.access(user_id, &role_ids),
             role_ids,
         };
+        self.channels_for(&ctx)
+    }
+
+    /// Channels visible to an already loaded member context.
+    pub fn channels_for(&self, ctx: &MemberContext) -> Vec<rookla_proto::api::Channel> {
         let empty = Vec::new();
         self.channels
             .iter()

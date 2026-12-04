@@ -312,6 +312,207 @@ async fn overwrites_cannot_escalate(db: PgPool) {
     assert_eq!(everyone.allow, Permissions::NONE);
 }
 
+/// Gaps found in review: role assignment, member targets, channel-level
+/// permissions and replaced overwrites must all respect no-escalation.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn overwrites_and_assignments_respect_hierarchy(db: PgPool) {
+    let Setup {
+        srv,
+        alice,
+        bob,
+        gid,
+        ..
+    } = setup(db).await;
+    let carol = srv.register("carol").await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let create_role = |name: &'static str, perms: Permissions| {
+        let (srv, token, gid) = (&srv, alice.token.clone(), gid.clone());
+        async move {
+            let role: Role = srv
+                .ok(
+                    Method::POST,
+                    &format!("/guilds/{gid}/roles"),
+                    &token,
+                    Some(json!({"name": name, "permissions": perms.to_string()})),
+                    StatusCode::CREATED,
+                )
+                .await;
+            role
+        }
+    };
+    // New roles go to the bottom: helper > boss > fan.
+    let helper = create_role(
+        "helper",
+        Permissions::MANAGE_ROLES | Permissions::VIEW_CHANNELS | Permissions::SEND_MESSAGES,
+    )
+    .await;
+    let boss = create_role("boss", Permissions::BAN_MEMBERS).await;
+    let fan = create_role("fan", Permissions::NONE).await;
+    let assign = |user: String, role: String, token: String| {
+        let (srv, gid) = (&srv, gid.clone());
+        async move {
+            srv.call(
+                Method::PUT,
+                &format!("/guilds/{gid}/members/{user}/roles/{role}"),
+                Some(&token),
+                None,
+            )
+            .await
+            .0
+        }
+    };
+    let (bob_id, carol_id) = (bob.id.to_string(), carol.id.to_string());
+    assert_eq!(
+        assign(bob_id.clone(), helper.id.to_string(), alice.token.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+
+    // A lower role with bits Bob lacks cannot be handed out, even to himself.
+    assert_eq!(
+        assign(bob_id.clone(), boss.id.to_string(), bob.token.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        assign(carol_id.clone(), fan.id.to_string(), bob.token.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let general = {
+        let d: GuildDetail = srv
+            .ok(
+                Method::GET,
+                &format!("/guilds/{gid}"),
+                &bob.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        d.channels
+            .into_iter()
+            .find(|c| c.name.as_deref() == Some("general"))
+            .unwrap()
+    };
+    let put = |target: String, body: Value, token: String| {
+        let (srv, channel) = (&srv, general.id.to_string());
+        async move {
+            srv.call(
+                Method::PUT,
+                &format!("/channels/{channel}/overwrites/{target}"),
+                Some(&token),
+                Some(body),
+            )
+            .await
+            .0
+        }
+    };
+    let view = Permissions::VIEW_CHANNELS.to_string();
+    let send = Permissions::SEND_MESSAGES.to_string();
+
+    // Member overwrites only below one's own rank: not on himself, not on
+    // the owner, but on Carol (whose top role is below his).
+    for target in [bob_id.clone(), alice.id.to_string()] {
+        assert_eq!(
+            put(
+                target,
+                json!({"kind":"member","deny": view}),
+                bob.token.clone()
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        put(
+            carol_id.clone(),
+            json!({"kind":"member","allow": view}),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // Once the owner denies SEND_MESSAGES to his role here, Bob cannot hand
+    // it out in this channel, although he still has it guild-wide.
+    assert_eq!(
+        put(
+            helper.id.to_string(),
+            json!({"kind":"role","deny": send}),
+            alice.token.clone()
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put(
+            carol_id.clone(),
+            json!({"kind":"member","allow": send}),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Replacing an overwrite counts the bits it removes: Bob cannot wipe a
+    // MANAGE_MESSAGES deny with an empty PUT, just as he cannot delete it.
+    let manage = Permissions::MANAGE_MESSAGES.to_string();
+    assert_eq!(
+        put(
+            fan.id.to_string(),
+            json!({"kind":"role","deny": manage}),
+            alice.token.clone()
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put(
+            fan.id.to_string(),
+            json!({"kind":"role"}),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Hiding a channel from oneself succeeds and says so instead of 404.
+    let lobby: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &alice.token,
+            Some(json!({"name":"lobby"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let hidden: Channel = srv
+        .ok(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{gid}", lobby.id),
+            &bob.token,
+            Some(json!({"kind":"role","deny": view})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(hidden.my_permissions, None);
+}
+
 async fn connect(srv: &TestServer, token: &str) -> Socket {
     let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
         .await

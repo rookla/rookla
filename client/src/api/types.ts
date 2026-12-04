@@ -89,8 +89,9 @@ export interface Channel {
   position: number;
   recipients?: User[];
   overwrites?: PermissionOverwrite[];
-  /** My permissions in this guild channel (set by the server). */
-  my_permissions?: string;
+  /** My permissions in this guild channel (set by the server; null when an
+   * edit I just made hid the channel from me). */
+  my_permissions?: string | null;
   /** End-to-end encrypted (MLS): messages carry only ciphertext. */
   encrypted?: boolean;
   /** Voice channels: most users connected at once (absent = no limit). */

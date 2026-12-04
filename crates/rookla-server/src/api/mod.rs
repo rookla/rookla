@@ -32,7 +32,7 @@ use rookla_proto::api::{
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgExecutor};
 
-use self::perms::{channel_overwrites, guild_overwrites, MemberContext, OverwriteRow};
+use self::perms::{channel_overwrites, MemberContext, OverwriteRow};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
@@ -267,40 +267,32 @@ pub async fn guild_access(
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<GuildAccess> {
-    let row: Option<(i64, i64, i32)> = sqlx::query_as(
-        "SELECT g.owner_id,
-                COALESCE((SELECT bit_or(r.permissions) FROM roles r
-                          WHERE r.guild_id = g.id
-                            AND (r.id = g.id OR r.id IN (
-                                SELECT mr.role_id FROM member_roles mr
-                                WHERE mr.guild_id = g.id AND mr.user_id = $2))), 0)::BIGINT,
-                COALESCE((SELECT max(r.position) FROM roles r
-                          JOIN member_roles mr ON mr.role_id = r.id
-                          WHERE mr.guild_id = g.id AND mr.user_id = $2), 0)::INT
+    // One row per role (@everyone + the member's), or a single row with
+    // NULL role columns; no rows at all if not a member.
+    type AccessRow = (i64, Option<i64>, Option<i64>, Option<i32>);
+    let rows: Vec<AccessRow> = sqlx::query_as(
+        "SELECT g.owner_id, r.id, r.permissions, r.position
          FROM guilds g
          JOIN members m ON m.guild_id = g.id AND m.user_id = $2
+         LEFT JOIN roles r ON r.guild_id = g.id
+              AND (r.id = g.id OR r.id IN (
+                  SELECT mr.role_id FROM member_roles mr
+                  WHERE mr.guild_id = g.id AND mr.user_id = $2))
          WHERE g.id = $1",
     )
     .bind(db_id(guild_id))
     .bind(db_id(user_id))
-    .fetch_optional(db)
+    .fetch_all(db)
     .await?;
 
-    let (owner_id, perms, top_position) = row.ok_or_else(|| ApiError::not_found("guild"))?;
-    let owner_id = sf(owner_id);
-    Ok(if owner_id == user_id {
-        GuildAccess {
-            owner_id,
-            permissions: Permissions::ALL,
-            top_position: i32::MAX,
-        }
-    } else {
-        GuildAccess {
-            owner_id,
-            permissions: Permissions(perms as u64).truncate(),
-            top_position,
-        }
-    })
+    let owner_id = rows
+        .first()
+        .map(|r| sf(r.0))
+        .ok_or_else(|| ApiError::not_found("guild"))?;
+    let roles = rows
+        .into_iter()
+        .filter_map(|(_, id, perms, position)| Some((id?, perms? as u64, position?)));
+    Ok(perms::compute_access(guild_id, owner_id, user_id, roles))
 }
 
 // ---------------------------------------------------------- channel access
@@ -463,23 +455,9 @@ pub async fn visible_channels(
     access: GuildAccess,
 ) -> ApiResult<Vec<Channel>> {
     let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
-    let mut overwrites = guild_overwrites(&state.db, guild_id).await?;
-    let rows: Vec<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE guild_id = $1 ORDER BY position, id"
-    )))
-    .bind(db_id(guild_id))
-    .fetch_all(&state.db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let ows = overwrites.remove(&row.id).unwrap_or_default();
-            let perms = ctx.channel_permissions(&ows);
-            perms
-                .has(Permissions::VIEW_CHANNELS)
-                .then(|| channel_from_row(row, Vec::new(), &ows, Some(perms)))
-        })
-        .collect())
+    // Same code path as the gateway's per-event recomputation.
+    let snapshot = perms::GuildSnapshot::load(&state.db, guild_id).await?;
+    Ok(snapshot.channels_for(&ctx))
 }
 
 #[derive(sqlx::FromRow)]

@@ -350,6 +350,10 @@ async fn change_assignment(
     }
     let role = fetch_role(state, guild_id, role_id).await?;
     check_below(&access, &role)?;
+    if add {
+        // Handing out a role grants its permissions.
+        check_grantable(&access, Permissions(role.permissions as u64))?;
+    }
     // Ensures the target is a member (404 otherwise).
     load_member(state, guild_id, user_id).await?;
 

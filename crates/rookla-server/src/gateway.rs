@@ -34,6 +34,9 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// Connections without a heartbeat for this long are closed.
 const HEARTBEAT_GRACE: Duration = Duration::from_secs(45);
 const MAX_CLIENT_MESSAGE: usize = 16 * 1024;
+/// A peer that stops reading fills the TCP buffer and blocks sends; without
+/// a bound, the heartbeat and revocation checks in the same loop never run.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Close codes in the application range (4000-4999).
 pub mod codes {
@@ -69,18 +72,23 @@ pub async fn upgrade(
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let _ = socket
-        .send(WsMessage::Close(Some(CloseFrame {
-            code,
-            reason: Utf8Bytes::from_static(reason),
-        })))
-        .await;
+    let frame = WsMessage::Close(Some(CloseFrame {
+        code,
+        reason: Utf8Bytes::from_static(reason),
+    }));
+    let _ = timeout(SEND_TIMEOUT, socket.send(frame)).await;
+}
+
+async fn send(socket: &mut WebSocket, msg: WsMessage) -> anyhow::Result<()> {
+    timeout(SEND_TIMEOUT, socket.send(msg))
+        .await
+        .map_err(|_| anyhow::anyhow!("send timed out"))??;
+    Ok(())
 }
 
 async fn send_event(socket: &mut WebSocket, event: &ServerEvent) -> anyhow::Result<()> {
     let json = serde_json::to_string(event)?;
-    socket.send(WsMessage::Text(json.into())).await?;
-    Ok(())
+    send(socket, WsMessage::Text(json.into())).await
 }
 
 fn parse_op(msg: &WsMessage) -> Option<ClientOp> {
@@ -193,13 +201,17 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                 match session.route(&state, &envelope).await {
                     Route::Skip => {}
                     Route::Forward => {
-                        socket.send(WsMessage::Text(envelope.json.clone().into())).await?;
+                        send(&mut socket, WsMessage::Text(envelope.json.clone().into())).await?;
                     }
                     Route::Replace(event) => send_event(&mut socket, &event).await?,
                     Route::ReplaceMany(events) => {
                         for event in &events {
                             send_event(&mut socket, event).await?;
                         }
+                    }
+                    Route::Resync => {
+                        close(&mut socket, codes::RESYNC, "state reload failed, reconnect").await;
+                        break;
                     }
                 }
             }
@@ -240,6 +252,8 @@ enum Route {
     Replace(Box<ServerEvent>),
     /// Send several connection-specific events instead.
     ReplaceMany(Vec<ServerEvent>),
+    /// The view could not be recomputed: close so the client reloads.
+    Resync,
 }
 
 /// Per-connection view: subscribed topics and visible guild channels.
@@ -253,6 +267,10 @@ struct Session {
     topics: HashSet<Topic>,
     /// Visible guild channel -> (guild, my permissions in it).
     channels: HashMap<Snowflake, (Snowflake, Permissions)>,
+    /// My role ids per guild, loaded on demand. Role assignments always
+    /// publish my MEMBER_UPDATE, which drops the entry, so role and channel
+    /// events need no per-connection query.
+    roles: HashMap<Snowflake, Vec<i64>>,
 }
 
 impl Session {
@@ -274,12 +292,34 @@ impl Session {
     fn drop_guild(&mut self, guild_id: Snowflake) {
         self.topics.remove(&Topic::Guild(guild_id));
         self.channels.retain(|_, (g, _)| *g != guild_id);
+        self.roles.remove(&guild_id);
     }
 
-    /// Recomputes visible channels of a guild after permission changes.
-    /// The guild data is loaded once per event and shared by all
-    /// connections; only the member's own roles are queried here.
-    async fn reload_guild(&mut self, state: &AppState, envelope: &Envelope, guild_id: Snowflake) {
+    /// Recomputes visible channels of a guild after permission changes and
+    /// returns them. The guild data is loaded once per event and shared by
+    /// all connections. `Err` means the database could not be read: the
+    /// caller must resync rather than keep or drop the view silently.
+    async fn reload_guild(
+        &mut self,
+        state: &AppState,
+        envelope: &Envelope,
+        guild_id: Snowflake,
+    ) -> Result<Vec<Channel>, ()> {
+        let roles = match self.roles.get(&guild_id) {
+            Some(roles) => roles.clone(),
+            None => match member_role_ids(&state.db, guild_id, self.user_id).await {
+                Ok(Some(roles)) => {
+                    self.roles.insert(guild_id, roles.clone());
+                    roles
+                }
+                // No longer a member: hide everything.
+                Ok(None) => {
+                    self.channels.retain(|_, (g, _)| *g != guild_id);
+                    return Ok(Vec::new());
+                }
+                Err(_) => return Err(()),
+            },
+        };
         let snapshot = envelope
             .guild_snapshot
             .0
@@ -290,14 +330,23 @@ impl Session {
                     .map(Arc::new)
             })
             .await;
-        let roles = member_role_ids(&state.db, guild_id, self.user_id).await;
-        match (snapshot, roles) {
-            (Some(snapshot), Ok(Some(roles))) => {
-                let channels = snapshot.visible_channels(self.user_id, roles);
-                self.add_guild_channels(guild_id, &channels);
-            }
-            // No longer a member (or a transient error): hide everything.
-            _ => self.channels.retain(|_, (g, _)| *g != guild_id),
+        let Some(snapshot) = snapshot else {
+            return Err(());
+        };
+        let channels = snapshot.visible_channels(self.user_id, roles);
+        self.add_guild_channels(guild_id, &channels);
+        Ok(channels)
+    }
+
+    async fn reload_then_forward(
+        &mut self,
+        state: &AppState,
+        envelope: &Envelope,
+        guild_id: Snowflake,
+    ) -> Route {
+        match self.reload_guild(state, envelope, guild_id).await {
+            Ok(_) => Route::Forward,
+            Err(()) => Route::Resync,
         }
     }
 
@@ -309,9 +358,20 @@ impl Session {
         let guild_topic = matches!(envelope.topic, Topic::Guild(_));
         match &envelope.event {
             ServerEvent::GuildCreate(detail) => {
-                self.topics.insert(Topic::Guild(detail.guild.id));
-                self.add_guild_channels(detail.guild.id, &detail.channels);
-                Route::Forward
+                let guild_id = detail.guild.id;
+                self.topics.insert(Topic::Guild(guild_id));
+                self.roles.remove(&guild_id);
+                // The payload was built before this subscription existed, so
+                // permission changes in between were missed: recompute.
+                match self.reload_guild(state, envelope, guild_id).await {
+                    Ok(channels) if channels == detail.channels => Route::Forward,
+                    Ok(channels) => {
+                        let mut detail = detail.clone();
+                        detail.channels = channels;
+                        Route::Replace(Box::new(ServerEvent::GuildCreate(detail)))
+                    }
+                    Err(()) => Route::Resync,
+                }
             }
             ServerEvent::GuildDelete { id } => {
                 self.drop_guild(*id);
@@ -363,7 +423,9 @@ impl Session {
                     return Route::Skip;
                 };
                 let was_visible = self.can_view(c.id);
-                self.reload_guild(state, envelope, guild_id).await;
+                if self.reload_guild(state, envelope, guild_id).await.is_err() {
+                    return Route::Resync;
+                }
                 match self.channels.get(&c.id) {
                     Some((_, perms)) => {
                         let mut mine = c.clone();
@@ -398,16 +460,18 @@ impl Session {
 
             // Role changes may change what this user can see.
             ServerEvent::RoleUpdate(role) => {
-                self.reload_guild(state, envelope, role.guild_id).await;
-                Route::Forward
+                self.reload_then_forward(state, envelope, role.guild_id)
+                    .await
             }
-            ServerEvent::RoleDelete { guild_id, .. } => {
-                self.reload_guild(state, envelope, *guild_id).await;
-                Route::Forward
+            ServerEvent::RoleDelete { id, guild_id } => {
+                if let Some(roles) = self.roles.get_mut(guild_id) {
+                    roles.retain(|r| *r != db_id(*id));
+                }
+                self.reload_then_forward(state, envelope, *guild_id).await
             }
             ServerEvent::MemberUpdate { guild_id, member } if member.user.id == me => {
-                self.reload_guild(state, envelope, *guild_id).await;
-                Route::Forward
+                self.roles.remove(guild_id);
+                self.reload_then_forward(state, envelope, *guild_id).await
             }
             _ => Route::Forward,
         }
@@ -431,6 +495,7 @@ async fn build_ready(
         user_id,
         topics: HashSet::from([Topic::User(user_id)]),
         channels: HashMap::new(),
+        roles: HashMap::new(),
     };
     let mut guilds = Vec::with_capacity(guild_ids.len());
     for id in guild_ids {

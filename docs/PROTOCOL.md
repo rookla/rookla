@@ -238,7 +238,12 @@ VIDEO) for a role
 3. the member's own overwrite.
 
 Owner and ADMINISTRATOR are never restricted. A bit in both `allow` and
-`deny` counts as denied. The same no-escalation rules as for roles apply.
+`deny` counts as denied. The same no-escalation rules as for roles apply:
+role and member targets must rank below the editor's highest role (so no
+overwrites on oneself), and only bits the editor has *in that channel* can
+be set or cleared, including those of an overwrite being replaced. If an
+edit hides the channel from the editor, the response has
+`my_permissions: null`.
 Guild channels carry their `overwrites` and the receiving user's
 `my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
 
@@ -840,7 +845,7 @@ Close codes:
 | 4005 | session revoked (logout, password change, suspension) | **do not reconnect**; sign out |
 | 4008 | too many concurrent connections for this user | reconnect later |
 | 4009 | heartbeat timeout | reconnect |
-| 4010 | client lagged behind | reconnect and resync |
+| 4010 | client lagged behind, or its view could not be recomputed | reconnect and resync |
 
 ## Federation – *implemented*
 

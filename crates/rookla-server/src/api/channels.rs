@@ -15,8 +15,8 @@ use sqlx::AssertSqlSafe;
 
 use super::perms::{TARGET_MEMBER, TARGET_ROLE};
 use super::{
-    channel_access, guild_access, load_channel, load_member, ChannelAccess, ChannelRow,
-    GuildAccess, CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
+    channel_access, guild_access, load_channel, ChannelAccess, ChannelRow, GuildAccess,
+    CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -218,30 +218,34 @@ pub async fn delete(
 /// Creates or replaces a permission overwrite in a guild channel.
 ///
 /// Requires MANAGE_ROLES. Like role edits, non-owners can only target roles
-/// below their highest role and only allow or deny permissions they have.
+/// and members below their highest role, and can only change permissions
+/// they have in this channel (including bits of the overwrite replaced).
 pub async fn set_overwrite(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
     Json(req): Json<SetOverwriteRequest>,
 ) -> ApiResult<Json<Channel>> {
-    let (row, guild_id, access) = overwrite_access(&state, channel_id, me).await?;
+    let ctx = overwrite_access(&state, channel_id, me).await?;
     let kind = match req.kind {
         OverwriteKind::Role => {
             let position: i32 =
                 sqlx::query_scalar("SELECT position FROM roles WHERE id = $1 AND guild_id = $2")
                     .bind(db_id(target_id))
-                    .bind(db_id(guild_id))
+                    .bind(db_id(ctx.guild_id))
                     .fetch_optional(&state.db)
                     .await?
                     .ok_or_else(|| ApiError::not_found("role"))?;
-            if position >= access.top_position {
+            if position >= ctx.guild.top_position {
                 return Err(ApiError::forbidden());
             }
             TARGET_ROLE
         }
         OverwriteKind::Member => {
-            load_member(&state, guild_id, target_id).await?;
+            let rank = member_rank(&state, ctx.guild_id, target_id)
+                .await?
+                .ok_or_else(|| ApiError::not_found("member"))?;
+            ctx.check_member_rank(me, rank)?;
             TARGET_MEMBER
         }
     };
@@ -249,11 +253,16 @@ pub async fn set_overwrite(
     let deny = req.deny.0 & Permissions::CHANNEL_SCOPED.0;
     // Deny wins if a bit is in both sets.
     let allow = req.allow.0 & Permissions::CHANNEL_SCOPED.0 & !deny;
-    let touched = Permissions(allow | deny);
-    if !access.permissions.has(Permissions::ADMINISTRATOR) && touched.0 & !access.permissions.0 != 0
-    {
-        return Err(ApiError::forbidden());
-    }
+    // Replacing an overwrite also undoes the bits it set.
+    let previous: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT allow, deny FROM channel_overwrites WHERE channel_id = $1 AND target_id = $2",
+    )
+    .bind(db_id(channel_id))
+    .bind(db_id(target_id))
+    .fetch_optional(&state.db)
+    .await?;
+    let previous = previous.map_or(0, |(a, d)| (a | d) as u64);
+    ctx.check_bits(allow | deny | previous)?;
 
     sqlx::query(
         "INSERT INTO channel_overwrites (channel_id, target_id, target_kind, allow, deny)
@@ -272,7 +281,7 @@ pub async fn set_overwrite(
     let (allow_s, deny_s) = (allow.to_string(), deny.to_string());
     crate::audit::record(
         &state,
-        guild_id,
+        ctx.guild_id,
         me,
         crate::audit::action::OVERWRITE_SET,
         Some(target_id),
@@ -283,7 +292,7 @@ pub async fn set_overwrite(
         ],
     )
     .await;
-    respond_with_channel(&state, row, guild_id, me).await
+    respond_with_channel(&state, ctx.row, ctx.guild_id, me).await
 }
 
 pub async fn delete_overwrite(
@@ -291,7 +300,7 @@ pub async fn delete_overwrite(
     AuthUser(me): AuthUser,
     Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
 ) -> ApiResult<Json<Channel>> {
-    let (row, guild_id, access) = overwrite_access(&state, channel_id, me).await?;
+    let ctx = overwrite_access(&state, channel_id, me).await?;
     let existing: Option<(i16, i64, i64)> = sqlx::query_as(
         "SELECT target_kind, allow, deny FROM channel_overwrites WHERE channel_id = $1 AND target_id = $2",
     )
@@ -308,14 +317,14 @@ pub async fn delete_overwrite(
             .bind(db_id(target_id))
             .fetch_optional(&state.db)
             .await?;
-        if position.is_some_and(|p| p >= access.top_position) {
+        if position.is_some_and(|p| p >= ctx.guild.top_position) {
             return Err(ApiError::forbidden());
         }
+    } else if let Some(rank) = member_rank(&state, ctx.guild_id, target_id).await? {
+        // Overwrites of members who left can be cleaned up by anyone allowed.
+        ctx.check_member_rank(me, rank)?;
     }
-    let touched = (allow | deny) as u64;
-    if !access.permissions.has(Permissions::ADMINISTRATOR) && touched & !access.permissions.0 != 0 {
-        return Err(ApiError::forbidden());
-    }
+    ctx.check_bits((allow | deny) as u64)?;
     sqlx::query("DELETE FROM channel_overwrites WHERE channel_id = $1 AND target_id = $2")
         .bind(db_id(channel_id))
         .bind(db_id(target_id))
@@ -323,37 +332,90 @@ pub async fn delete_overwrite(
         .await?;
     crate::audit::record(
         &state,
-        guild_id,
+        ctx.guild_id,
         me,
         crate::audit::action::OVERWRITE_DELETE,
         Some(target_id),
         &[("channel", &channel_id.to_string())],
     )
     .await;
-    respond_with_channel(&state, row, guild_id, me).await
+    respond_with_channel(&state, ctx.row, ctx.guild_id, me).await
 }
 
-/// Checks MANAGE_ROLES in the channel's guild and returns the guild-level
-/// access (overwrites never grant MANAGE_ROLES, so guild level is correct).
+/// The caller's standing for an overwrite edit.
+struct OverwriteContext {
+    row: ChannelRow,
+    guild_id: Snowflake,
+    /// Guild-level access: MANAGE_ROLES and the role hierarchy.
+    guild: GuildAccess,
+    /// Permissions in this channel, after overwrites.
+    channel: Permissions,
+}
+
+impl OverwriteContext {
+    /// No escalation: only bits the caller has in this channel can change.
+    fn check_bits(&self, touched: u64) -> ApiResult<()> {
+        let touched = touched & Permissions::CHANNEL_SCOPED.0;
+        if self.guild.permissions.has(Permissions::ADMINISTRATOR) || touched & !self.channel.0 == 0
+        {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden())
+        }
+    }
+
+    /// Member targets must rank below the caller, which also rules out
+    /// overwrites on oneself. The owner is exempt.
+    fn check_member_rank(&self, me: Snowflake, rank: i32) -> ApiResult<()> {
+        if self.guild.owner_id == me || rank < self.guild.top_position {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden())
+        }
+    }
+}
+
+/// Checks MANAGE_ROLES in the channel's guild (at guild level: overwrites
+/// never grant MANAGE_ROLES) and returns the caller's access.
 async fn overwrite_access(
     state: &AppState,
     channel_id: Snowflake,
     me: Snowflake,
-) -> ApiResult<(ChannelRow, Snowflake, GuildAccess)> {
+) -> ApiResult<OverwriteContext> {
     let (row, access) = channel_access(state, channel_id, me).await?;
-    let ChannelAccess::Guild { guild_id, .. } = access else {
+    let ChannelAccess::Guild { guild_id, access } = access else {
         return Err(ApiError::bad_request(
             "invalid_channel",
             "DM channels have no overwrites",
         ));
     };
-    let access = guild_access(&state.db, guild_id, me)
+    let guild = guild_access(&state.db, guild_id, me)
         .await?
         .require(Permissions::MANAGE_ROLES)?;
-    Ok((row, guild_id, access))
+    Ok(OverwriteContext {
+        row,
+        guild_id,
+        guild,
+        channel: access.permissions,
+    })
 }
 
-/// Publishes CHANNEL_UPDATE and returns the channel as seen by `me`.
+/// A member's highest role position (`i32::MAX` for the owner), or `None`
+/// if the user is not a member.
+async fn member_rank(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Option<i32>> {
+    match guild_access(&state.db, guild_id, user_id).await {
+        Ok(access) => Ok(Some(access.top_position)),
+        Err(err) if err.status == StatusCode::NOT_FOUND => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Publishes CHANNEL_UPDATE and returns the channel as seen by `me`
+/// (`my_permissions` is `None` if the change hid it from them).
 async fn respond_with_channel(
     state: &AppState,
     row: ChannelRow,
@@ -365,10 +427,7 @@ async fn respond_with_channel(
         Topic::Guild(guild_id),
         ServerEvent::ChannelUpdate(channel.clone()),
     );
-    let (_, access) = channel_access(state, channel.id, me).await?;
-    if let ChannelAccess::Guild { access, .. } = access {
-        channel.my_permissions = Some(access.permissions);
-    }
+    channel.my_permissions = my_channel_permissions(state, channel.id, me).await;
     Ok(Json(channel))
 }
 
