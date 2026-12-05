@@ -100,6 +100,26 @@ async function notificationsAllowed(): Promise<boolean> {
   return Notification.permission === "granted";
 }
 
+/**
+ * The plugin rejects with `{message, code}` objects, not Errors; keeps their
+ * text (e.g. Firebase's reason) instead of "[object Object]".
+ */
+export function nativeError(err: unknown): Error {
+  if (err instanceof Error) return err;
+  if (typeof err === "object" && err !== null) {
+    const { message, code } = err as { message?: unknown; code?: unknown };
+    const text = typeof message === "string" && message ? message : null;
+    const tag = typeof code === "string" && code ? code : null;
+    if (text || tag) return new Error(text && tag ? `${tag}: ${text}` : (text ?? tag ?? ""));
+    try {
+      return new Error(JSON.stringify(err));
+    } catch {
+      // Fall through to String().
+    }
+  }
+  return new Error(String(err));
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("timeout")), ms);
@@ -110,7 +130,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       },
       (err: unknown) => {
         clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(nativeError(err));
       },
     );
   });
@@ -150,8 +170,9 @@ export async function choosePush(choice: PushChoice): Promise<void> {
       await announce(await registerNative(choice));
     }
   } catch (err) {
-    usePush.setState({ lastFailure: err instanceof Error ? err.message : String(err) });
-    throw err;
+    const error = nativeError(err);
+    usePush.setState({ lastFailure: error.message });
+    throw error;
   } finally {
     await refreshPushStatus().catch(() => {});
   }
@@ -229,7 +250,7 @@ export function usePushSetup(): void {
     void addPluginListener<{ registration: NativeRegistration | null }>(PLUGIN, "registration", (e) => {
       if (storedMode() === "off" || !homeKinds()) return;
       const run = e.registration ? announce(e.registration) : forget();
-      void run.catch((err: unknown) => usePush.setState({ error: String(err) }));
+      void run.catch((err: unknown) => usePush.setState({ error: nativeError(err).message }));
       void refreshPushStatus().catch(() => {});
     })
       .then((l) => (closed ? void l.unregister() : (listener = l)))
@@ -245,7 +266,7 @@ export function usePushSetup(): void {
     if (!android || !ready || !kinds) return;
     void syncPush(kinds).catch((err: unknown) => {
       console.warn("[push] setup failed", err);
-      usePush.setState({ error: String(err) });
+      usePush.setState({ error: nativeError(err).message });
     });
   }, [android, ready, kinds]);
 
