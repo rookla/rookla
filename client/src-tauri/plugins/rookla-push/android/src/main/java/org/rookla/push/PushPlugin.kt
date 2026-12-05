@@ -15,7 +15,6 @@ import app.tauri.plugin.Plugin
 import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
-import org.unifiedpush.android.connector.keys.DefaultKeyManager
 
 @InvokeArg
 class RegisterArgs {
@@ -185,18 +184,21 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       UnifiedPush.unregister(activity, UNIFIEDPUSH_INSTANCE)
       UnifiedPush.removeDistributor(activity)
     }
-    val keys = DefaultKeyManager(activity)
-    if (!keys.exists(Fcm.KEY_INSTANCE)) keys.generate(Fcm.KEY_INSTANCE)
+    val set =
+      try {
+        FcmKeys.ensure(activity)
+      } catch (e: Exception) {
+        return invoke.reject("could not create the push keys: ${e.message}", "fcm_keys")
+      }
     val messaging = FirebaseMessaging.getInstance()
     messaging.isAutoInitEnabled = true
     messaging.token.addOnCompleteListener { task ->
       val token = if (task.isSuccessful) task.result else null
-      val set = keys.getPublicKeySet(Fcm.KEY_INSTANCE)
-      if (token == null || set == null) {
+      if (token == null) {
         invoke.reject(task.exception?.message ?: "no FCM token", "fcm_failed")
         return@addOnCompleteListener
       }
-      val registration = Registration("fcm", token, set.pubKey, set.auth, null)
+      val registration = Registration("fcm", token, set.p256dh, set.auth, null)
       Store.saveRegistration(activity, registration)
       invoke.resolve(JSObject(registration.toJson().toString()))
     }
@@ -207,7 +209,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       FirebaseMessaging.getInstance().isAutoInitEnabled = false
       FirebaseMessaging.getInstance().deleteToken()
     }
-    DefaultKeyManager(activity).delete(Fcm.KEY_INSTANCE)
+    FcmKeys.delete(activity)
   }
 
   /** Stops receiving pushes on this device. */

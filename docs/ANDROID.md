@@ -29,9 +29,11 @@ The plugin's Kotlin half receives pushes without starting the web view:
    the phone (e.g. ntfy). The first start after login picks one
    automatically (FCM, else the first distributor) and asks for the
    notification permission.
-2. Each registration gets a P-256 key pair and auth secret, kept by the
-   UnifiedPush connector's key manager in the app's private storage (FCM
-   uses its own key instance). The web client sends endpoint and public keys to the home
+2. Each registration gets a P-256 key pair and auth secret in the app's
+   private storage, the private key wrapped by an Android Keystore key.
+   UnifiedPush keys are kept by the connector's key manager; FCM keys by
+   the plugin's `FcmKeys` (the connector's key table only accepts its own
+   registrations). The web client sends endpoint and public keys to the home
    server (`POST /users/@me/push-devices`) on every start, so the device
    follows the current login session, and again when the endpoint changes.
 3. A push (FCM data message `{"p": …}` or a UnifiedPush message) is

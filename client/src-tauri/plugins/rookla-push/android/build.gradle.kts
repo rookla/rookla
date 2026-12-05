@@ -68,6 +68,9 @@ kotlin {
 dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("org.unifiedpush.android:connector:3.3.6")
+    // Web Push decryption for the FCM keys (FcmKeys); the connector bundles
+    // the decrypter but only has Tink at runtime. Keep the versions in step.
+    implementation("com.google.crypto.tink:tink:1.24.0")
     implementation("com.google.firebase:firebase-messaging:26.0.2")
     implementation(project(":tauri-android"))
 }

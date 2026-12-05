@@ -4,7 +4,6 @@ import android.util.Base64
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import org.unifiedpush.android.connector.keys.DefaultKeyManager
 
 /**
  * Receives FCM data messages from the push gateway: `{"p": <RFC 8291
@@ -26,7 +25,7 @@ class FcmService : FirebaseMessagingService() {
       }
     val plaintext =
       try {
-        DefaultKeyManager(this).decrypt(Fcm.KEY_INSTANCE, sealed)
+        FcmKeys.decrypt(this, sealed)
       } catch (e: Exception) {
         Log.w("RooklaPush", "could not decrypt an FCM push")
         null

@@ -6,9 +6,6 @@ import com.google.firebase.FirebaseOptions
 
 /** Firebase, initialized from the build's configuration (see build.gradle.kts). */
 object Fcm {
-  /** Key-manager instance holding the FCM device keys (UnifiedPush uses its own). */
-  const val KEY_INSTANCE = "rookla-fcm"
-
   val configured: Boolean
     get() = BuildConfig.FCM_APP_ID.isNotEmpty()
 
