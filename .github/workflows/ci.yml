@@ -25,6 +25,8 @@ jobs:
           --health-retries 15
     env:
       DATABASE_URL: postgres://rookla:rookla-ci@127.0.0.1:5432/rookla
+      # Full debug info for every test binary fills the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
