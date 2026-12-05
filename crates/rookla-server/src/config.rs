@@ -44,6 +44,8 @@ pub struct Config {
     /// Closed reports are deleted this long after they were resolved
     /// (`ROOKLA_REPORT_RETENTION`, default `365d`; `off` keeps them).
     pub report_retention: Option<std::time::Duration>,
+    /// Push notifications for mobile devices (`ROOKLA_PUSH_*`).
+    pub push: crate::push::PushConfig,
 }
 
 /// Default for [`Config::report_retention`].
@@ -176,6 +178,8 @@ impl Config {
     /// | `ROOKLA_STORAGE_QUOTA_GB` | none |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     /// | `ROOKLA_REPORT_RETENTION` | `365d` (`off` keeps closed reports) |
+    /// | `ROOKLA_PUSH_GATEWAY` | `off` (push gateway URL for FCM, e.g. `https://push.rookla.org`) |
+    /// | `ROOKLA_PUSH_UNIFIEDPUSH` | `on` or `off` |
     pub fn from_env() -> Result<Self> {
         // Federation compares server names lowercased (origins, token
         // issuers, handles), so the own name must be lowercase as well.
@@ -254,6 +258,7 @@ impl Config {
             storage,
             uploads: uploads_from_env()?,
             report_retention: report_retention_from_env()?,
+            push: crate::push::PushConfig::from_env()?,
         })
     }
 }

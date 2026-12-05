@@ -397,7 +397,8 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
     let resets = sqlx::query("DELETE FROM password_resets WHERE expires_at < now()")
         .execute(&state.db)
         .await?;
-    Ok(tokens.rows_affected() + resets.rows_affected())
+    let devices = crate::push::purge_stale(&state.db).await?;
+    Ok(tokens.rows_affected() + resets.rows_affected() + devices)
 }
 
 /// Runs [`purge_expired`] every few hours.

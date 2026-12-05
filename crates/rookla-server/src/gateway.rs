@@ -549,6 +549,11 @@ async fn build_ready(
         None
     };
 
+    let push_kinds = if privacy.is_some() {
+        state.config.push.kinds()
+    } else {
+        Vec::new()
+    };
     Ok((
         ServerEvent::Ready {
             user,
@@ -561,6 +566,7 @@ async fn build_ready(
             presences,
             dm_voice_states,
             voice_available: state.voice.is_some(),
+            push_kinds,
             heartbeat_interval_ms: HEARTBEAT_INTERVAL.as_millis() as u64,
         },
         session,

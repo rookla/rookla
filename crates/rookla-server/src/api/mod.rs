@@ -255,6 +255,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(crate::federation::router())
         .merge(e2ee::router())
         .merge(profiles::router())
+        .merge(crate::push::router())
 }
 
 // ------------------------------------------------------------ guild access

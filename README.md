@@ -27,6 +27,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 | `crates/rookla-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
 | `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
+| `crates/rookla-push`    | Push gateway: forwards encrypted push notifications to FCM, see [docs/PUSH.md](docs/PUSH.md) |
 | `crates/rookla-host`    | Runs a whole instance on one PC (bundled PostgreSQL, LiveKit, HTTPS with Let's Encrypt, UPnP, backups) |
 | `server-app/`           | Server app (Tauri): one-click self-hosting, see [docs/SERVER_APP.md](docs/SERVER_APP.md) |
 | `website/`              | Project website (static, English + German) |
@@ -92,6 +93,8 @@ Server configuration uses environment variables:
 | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` | Storage each user's attachments may use on this server (`off` = unlimited); operators can override it per user |
 | `ROOKLA_STORAGE_QUOTA_GB` | none | Storage all attachments together may use |
 | `ROOKLA_REPORT_RETENTION` | `365d` | Closed reports are deleted this long after the decision (`off` keeps them) |
+| `ROOKLA_PUSH_GATEWAY` | `off` | Push gateway URL for FCM pushes to the Android app, e.g. `https://push.rookla.org` (see [docs/PUSH.md](docs/PUSH.md)) |
+| `ROOKLA_PUSH_UNIFIEDPUSH` | `on` | `off` refuses UnifiedPush devices |
 | `ROOKLA_FEDERATION`  | `open`                 | `open`, `allowlist` or `closed`  |
 | `ROOKLA_FEDERATION_ALLOWLIST` | empty         | Servers allowed in `allowlist` mode |
 | `ROOKLA_FEDERATION_BLOCKLIST` | empty         | Servers never federated with     |
@@ -178,7 +181,7 @@ cd client && npm run lint && npm run typecheck && npm test && npm run build
 
 | Part | License |
 |------|---------|
-| Server (`crates/rookla-server`, `crates/rookla-host`, `server-app`, `migrations`, `deploy`, `docker`) and everything not listed below | [AGPL-3.0-or-later](LICENSE) |
+| Server (`crates/rookla-server`, `crates/rookla-host`, `crates/rookla-push`, `server-app`, `migrations`, `deploy`, `docker`) and everything not listed below | [AGPL-3.0-or-later](LICENSE) |
 | Protocol types (`crates/rookla-proto`) | [MIT](crates/rookla-proto/LICENSE-MIT) or [Apache-2.0](crates/rookla-proto/LICENSE-APACHE), at your option |
 | E2EE library (`crates/rookla-e2ee`) | [MIT](crates/rookla-e2ee/LICENSE-MIT) or [Apache-2.0](crates/rookla-e2ee/LICENSE-APACHE), at your option |
 | Web client and desktop app (`client`) | [MIT](client/LICENSE-MIT) or [Apache-2.0](client/LICENSE-APACHE), at your option |

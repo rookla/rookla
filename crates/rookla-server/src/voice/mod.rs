@@ -645,7 +645,11 @@ pub async fn webhook(
         return Ok(StatusCode::NO_CONTENT); // not one of ours
     };
     match (event.event.as_str(), &event.participant) {
-        ("participant_joined", Some(p)) => on_join(&state, channel_id, p).await?,
+        ("participant_joined", Some(p)) => {
+            if let Some(caller) = on_join(&state, channel_id, p).await? {
+                crate::push::notify::call_started(&state, channel_id, caller);
+            }
+        }
         ("participant_left", Some(p)) => on_leave(&state, channel_id, p).await?,
         ("room_finished", _) => on_room_finished(&state, channel_id).await?,
         _ => {}
@@ -655,9 +659,15 @@ pub async fn webhook(
 
 // ------------------------------------------------------------ state changes
 
-async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -> ApiResult<()> {
+/// Records a participant. Returns the user if they started a DM call (the
+/// first one in, not someone reconnecting).
+async fn on_join(
+    state: &AppState,
+    channel_id: Snowflake,
+    p: &ParticipantInfo,
+) -> ApiResult<Option<Snowflake>> {
     let Ok(user_id) = p.identity.parse::<u64>().map(Snowflake) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some((guild_id, _)) = rights_for(state, channel_id, user_id).await? else {
         // Token was valid but access is gone (or never existed): kick.
@@ -667,7 +677,15 @@ async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -
                 .remove_participant(&room_name(state, channel_id), &p.identity)
                 .await;
         }
-        return Ok(());
+        return Ok(None);
+    };
+    let starts_call = guild_id.is_none() && {
+        let present: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM voice_states WHERE channel_id = $1")
+                .bind(db_id(channel_id))
+                .fetch_one(&state.db)
+                .await?;
+        present == 0
     };
     sqlx::query(
         "INSERT INTO voice_states (channel_id, user_id, guild_id, participant_sid)
@@ -702,7 +720,7 @@ async fn on_join(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -
     for (other, other_guild) in others {
         remove(state, other_guild.map(sf), sf(other), user_id).await;
     }
-    Ok(())
+    Ok(starts_call.then_some(user_id))
 }
 
 async fn on_leave(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -> ApiResult<()> {

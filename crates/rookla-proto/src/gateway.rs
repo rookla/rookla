@@ -88,6 +88,11 @@ pub enum ServerEvent {
         /// voice channels and DM calls can't be joined.
         #[serde(default)]
         voice_available: bool,
+        /// Push notification kinds devices of this server's own users may
+        /// register (empty for users of other servers, who register with
+        /// their home server, and when the operator turned push off).
+        #[serde(default)]
+        push_kinds: Vec<crate::push::PushKind>,
         heartbeat_interval_ms: u64,
     },
     HeartbeatAck,

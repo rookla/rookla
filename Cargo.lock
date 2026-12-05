@@ -3314,6 +3314,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rookla-push"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "reqwest",
+ "ring",
+ "rookla-proto",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rookla-server"
 version = "0.1.0"
 dependencies = [
@@ -3328,6 +3345,7 @@ dependencies = [
  "image",
  "pasetors",
  "reqwest",
+ "ring",
  "rookla-e2ee",
  "rookla-proto",
  "serde",

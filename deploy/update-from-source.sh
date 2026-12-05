@@ -50,4 +50,8 @@ fi
 # install.sh keeps the settings in .env, so switch the version there.
 sed -i 's/^ROOKLA_VERSION=.*/ROOKLA_VERSION=local/' "$DIR/.env"
 sh "$SRC/deploy/install.sh" --yes --no-pull --dir="$DIR"
+# The push gateway, if this install runs one (see deploy/push/install.sh).
+if [ -d "$DIR/push" ]; then
+  ROOKLA_DIR="$DIR" sh "$SRC/deploy/push/install.sh"
+fi
 docker image prune --force --filter "until=168h" > /dev/null

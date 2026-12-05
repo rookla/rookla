@@ -356,6 +356,8 @@ export type ServerEvent =
         dm_voice_states?: VoiceState[];
         /** Whether this server has voice (LiveKit) configured. */
         voice_available?: boolean;
+        /** Push kinds my devices may register (home server only; see rookla-proto push.rs). */
+        push_kinds?: PushKind[];
         heartbeat_interval_ms: number;
       };
     }
@@ -468,3 +470,6 @@ export function hasPermission(perms: string, wanted: bigint): boolean {
   const p = BigInt(perms);
   return (p & Permission.ADMINISTRATOR) !== 0n || (p & wanted) === wanted;
 }
+
+/** How a mobile device receives pushes (`rookla_proto::push::PushKind`). */
+export type PushKind = "fcm" | "unifiedpush";

@@ -35,6 +35,8 @@ for arg in "$@"; do
       echo "Usage: sh install.sh [--yes] [--dir=/opt/rookla]"
       echo "Settings may be given as ROOKLA_DOMAIN, ROOKLA_SERVER_NAME, ACME_EMAIL, ROOKLA_ADMIN, ROOKLA_REGISTRATION,"
       echo "ROOKLA_VOICE (yes/no) and ROOKLA_VERSION; missing ones are asked for."
+      echo "Push notifications for the Android app (not asked): ROOKLA_PUSH_GATEWAY (push gateway URL, default off)"
+      echo "and ROOKLA_PUSH_UNIFIEDPUSH (on/off, default on)."
       exit 0
       ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
@@ -110,6 +112,12 @@ case "$ROOKLA_VOICE" in yes | no) ;; *) die "Answer yes or no for voice." ;; esa
 ask ROOKLA_VERSION "Version to run (latest or e.g. 0.2.0)" "latest"
 case "$ROOKLA_VERSION" in "" | *[!A-Za-z0-9.-]*) die "Not a version: $ROOKLA_VERSION" ;; esac
 
+# Push notifications (see docs/PUSH.md); not asked, kept in .env.
+ROOKLA_PUSH_GATEWAY="${ROOKLA_PUSH_GATEWAY:-}"
+case "$ROOKLA_PUSH_GATEWAY" in "" | off | https://* | http://*) ;; *) die "ROOKLA_PUSH_GATEWAY must be a URL or off." ;; esac
+ROOKLA_PUSH_UNIFIEDPUSH="${ROOKLA_PUSH_UNIFIEDPUSH:-on}"
+case "$ROOKLA_PUSH_UNIFIEDPUSH" in on | off) ;; *) die "ROOKLA_PUSH_UNIFIEDPUSH must be on or off." ;; esac
+
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(secret 24)}"
 LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-rookla}"
 LIVEKIT_API_SECRET="${LIVEKIT_API_SECRET:-$(secret 36)}"
@@ -137,6 +145,10 @@ LIVEKIT_API_KEY=$LIVEKIT_API_KEY
 LIVEKIT_API_SECRET=$LIVEKIT_API_SECRET
 ROOKLA_LIVEKIT_URL=$ROOKLA_LIVEKIT_URL
 COMPOSE_PROFILES=$COMPOSE_PROFILES
+# Push notifications: gateway URL (e.g. https://push.rookla.org) or off;
+# UnifiedPush on/off. See docs/PUSH.md.
+ROOKLA_PUSH_GATEWAY=$ROOKLA_PUSH_GATEWAY
+ROOKLA_PUSH_UNIFIEDPUSH=$ROOKLA_PUSH_UNIFIEDPUSH
 EOF
 umask 022
 
@@ -177,6 +189,8 @@ services:
       ROOKLA_LIVEKIT_API_URL: http://livekit:7880
       ROOKLA_LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       ROOKLA_LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      ROOKLA_PUSH_GATEWAY: ${ROOKLA_PUSH_GATEWAY:-}
+      ROOKLA_PUSH_UNIFIEDPUSH: ${ROOKLA_PUSH_UNIFIEDPUSH:-on}
     volumes:
       - data:/data
     depends_on:

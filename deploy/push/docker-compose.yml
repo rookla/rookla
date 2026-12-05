@@ -1,0 +1,26 @@
+# The push gateway next to an install made with install.sh (copied to
+# $DIR/push by deploy/push/install.sh; settings in .env there). It joins
+# the install's internal network so Caddy can reach it as rookla-push:8090.
+name: rookla-push
+
+services:
+  rookla-push:
+    image: rookla-push:local
+    container_name: rookla-push
+    restart: unless-stopped
+    # The owner of $DIR/push, so the key file can stay private (0600).
+    user: "${PUSH_UID}:${PUSH_GID}"
+    environment:
+      ROOKLA_PUSH_BIND: 0.0.0.0:8090
+      ROOKLA_PUSH_FCM_CREDENTIALS: ${ROOKLA_PUSH_FCM_CREDENTIALS:-}
+      ROOKLA_PUSH_FCM_VALIDATE_ONLY: ${ROOKLA_PUSH_FCM_VALIDATE_ONLY:-off}
+      # Caddy's fixed address in the install's network.
+      ROOKLA_PUSH_TRUSTED_PROXY: 172.31.255.10
+    volumes:
+      - ./secrets:/secrets:ro
+    networks: [rookla]
+
+networks:
+  rookla:
+    name: rookla_internal
+    external: true

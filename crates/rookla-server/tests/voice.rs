@@ -892,3 +892,98 @@ async fn move_members(db: PgPool) {
         .await;
     assert!(log.to_string().contains("voice_move"), "{log}");
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn dm_calls_ring_phones(db: PgPool) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::agreement::{EphemeralPrivateKey, ECDH_P256};
+    use rookla_proto::push::{GatewayPushRequest, PushEvent, PushNotification};
+
+    // A fake push gateway that hands every request to the test.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<GatewayPushRequest>();
+    let gateway = Router::new().route(
+        "/v1/push",
+        post(move |Json(req): Json<GatewayPushRequest>| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(req);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, gateway).await.unwrap() });
+
+    let (_mock, api_url) = Mock::spawn().await;
+    let srv = spawn_with(db, |c| {
+        c.voice = Some(VoiceConfig {
+            url: "ws://livekit.test".into(),
+            api_url,
+            api_key: KEY.into(),
+            api_secret: SECRET.into(),
+        });
+        c.push = rookla_server::push::PushConfig {
+            gateway: Some(gateway_url),
+            unifiedpush: false,
+        };
+    })
+    .await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let (_, ready) = connect(&srv, &bob.token).await;
+    assert_eq!(ready["d"]["push_kinds"], json!(["fcm"]));
+
+    let private =
+        EphemeralPrivateKey::generate(&ECDH_P256, &ring::rand::SystemRandom::new()).unwrap();
+    let public = private.compute_public_key().unwrap();
+    let auth = [3u8; 16];
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            "/users/@me/push-devices",
+            Some(&bob.token),
+            Some(json!({
+                "kind": "fcm",
+                "endpoint": "bob-phone",
+                "p256dh": URL_SAFE_NO_PAD.encode(public.as_ref()),
+                "auth": URL_SAFE_NO_PAD.encode(auth),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+            StatusCode::OK,
+        )
+        .await;
+    let dm_id = dm.id.to_string();
+
+    // Alice starts the call: Bob's phone rings.
+    joined(&srv, &dm_id, &alice.id, "PA_A").await;
+    let req = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("no call push")
+        .unwrap();
+    assert_eq!(req.token, "bob-phone");
+    assert_eq!(req.ttl, 30);
+    let payload = URL_SAFE_NO_PAD.decode(&req.payload).unwrap();
+    let plain = rookla_server::push::webpush::decrypt(private, &auth, &payload).unwrap();
+    let n: PushNotification = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(n.event, PushEvent::Call);
+    assert_eq!(n.channel_id, dm.id);
+    assert_eq!(n.author.id.to_string(), alice.handle);
+
+    // Reconnecting to a running call doesn't ring again.
+    joined(&srv, &dm_id, &alice.id, "PA_B").await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), rx.recv())
+            .await
+            .is_err(),
+        "rang twice"
+    );
+}

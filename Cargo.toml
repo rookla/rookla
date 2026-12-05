@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee", "crates/rookla-host"]
+members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee", "crates/rookla-host", "crates/rookla-push"]
 # The desktop and server apps have their own builds (driven by the Tauri CLI).
 exclude = ["client/src-tauri", "server-app/src-tauri"]
 
@@ -23,6 +23,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 getrandom = "0.4"
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 pasetors = { version = "0.8", default-features = false, features = ["std", "v4"] }
 serde = { version = "1", features = ["derive"] }

@@ -397,6 +397,7 @@ pub async fn send(
         let row = fetch_message(&state, channel_id, id).await?;
         let message = complete(&state, row, req.nonce).await?;
         publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
+        crate::push::notify::message_created(&state, &access, &message);
         return Ok((StatusCode::CREATED, Json(message)));
     }
     if req.encrypted.is_some() {
@@ -435,6 +436,7 @@ pub async fn send(
     let row = fetch_message(&state, channel_id, id).await?;
     let message = complete(&state, row, req.nonce).await?;
     publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
+    crate::push::notify::message_created(&state, &access, &message);
     Ok((StatusCode::CREATED, Json(message)))
 }
 

@@ -83,6 +83,7 @@ pub async fn spawn_full(
         },
         uploads: rookla_server::config::UploadConfig::default(),
         report_retention: Some(rookla_server::config::DEFAULT_REPORT_RETENTION),
+        push: rookla_server::push::PushConfig::default(),
     };
     configure(&mut config);
     let signing_key = ServerKey::generate().unwrap();

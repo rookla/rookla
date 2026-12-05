@@ -452,6 +452,53 @@ payload); `READY` from the home server carries them as `privacy`.
   DM is kept, so a block followed by an unblock sends just the unblock. Hiding a
   blocked user's guild messages is up to the client.
 
+### Push notifications – *implemented*
+
+For the mobile app; background and operator choices in [PUSH.md](PUSH.md).
+Devices register with their home server only (other servers answer 400
+`not_home_server`), bound to the session (refresh token family) that
+registered them: once it ends, the device gets nothing and is removed.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| POST   | `/users/@me/push-devices` `{kind, endpoint, p256dh, auth}` | `kind`: `fcm` (endpoint = FCM registration token, sent through the server's push gateway) or `unifiedpush` (endpoint = https URL the server posts to). `p256dh`: the device's uncompressed P-256 public key, `auth`: 16 random bytes, both base64url. 201 `{id, kind, created_at, current}`; the same endpoint again (from any account) moves to this session → 200. 400 `push_unavailable` if the operator didn't enable that kind (`READY.push_kinds`), `invalid_endpoint`, `invalid_keys`, `too_many_devices` (10), `session_required` |
+| GET    | `/users/@me/push-devices` | the user's devices with a live session; `current` marks the caller's |
+| DELETE | `/users/@me/push-devices/{id}` | 204 |
+
+A push carries one JSON `PushNotification`, encrypted for the device
+with RFC 8291 (`aes128gcm`, one record, as in Web Push):
+
+```json
+{"event":"message","server":"chat.example.org","channel_id":"…",
+ "message_id":"…","guild_id":"…","guild_name":"…","channel_name":"…",
+ "author":{"id":"@alice:example.org","display_name":"Alice"},
+ "body":"hi @Bob","encrypted":false,"mention":true}
+```
+
+`event` is `message` or `call` (someone started a call in a DM);
+`server` hosts the channel. `guild_*`/`channel_name` only for guild
+channels; `body` (≤ 300 characters, mentions resolved to names) is left out
+for encrypted messages, calls and messages with only files.
+
+Who is notified (decided by the hosting server): not the author; for
+DMs the other participants, for guild channels members who can see the
+channel; then the channel's level, else the guild's, else the default
+(DMs `all`, guilds `mentions`; `mentioned` = a recorded mention, see
+above); muted channel or guild = nothing. Encrypted guild messages only
+reach level `all`; edits and MLS commits notify nobody. The home server
+then skips users in Do Not Disturb and users who block the author.
+
+Delivery by the home server:
+
+- `fcm`: `POST <ROOKLA_PUSH_GATEWAY>/v1/push {token, payload, urgency, ttl}`
+  with the encrypted body as base64url `payload` (≤ 2400 bytes);
+  `urgency` `high` for DMs, mentions and calls, else `normal`; `ttl` 30 s
+  for calls, else one day. The gateway sends an FCM data message
+  `{"p": payload}`. 410 `unregistered` = token gone, the device is removed.
+- `unifiedpush`: `POST <endpoint>` (RFC 8030) with the encrypted body and
+  `Content-Encoding: aes128gcm`, `TTL`, `Urgency`, through the same SSRF
+  guards as federation. 404/410 = endpoint gone, the device is removed.
+
 ### Moderation – *implemented*
 
 | Method | Path | Permission |
@@ -814,7 +861,8 @@ WebSocket at `{api_base_url}/gateway`. Frames are JSON text.
    "status"?:"online"}}` within 10 s. The token is never put in the URL, so it does not end up in logs.
 2. Server replies `{"t":"READY","d":{user, guilds, dm_channels,
    remote_dms, privacy?, read_states, notification_settings, presences,
-   dm_voice_states, voice_available, heartbeat_interval_ms}}` (`privacy` only for users of this server;
+   dm_voice_states, voice_available, push_kinds, heartbeat_interval_ms}}` (`privacy` and
+   `push_kinds` only for users of this server;
    `presences` covers DM partners and the user, each guild carries the
    `presences` of its members; offline users are left out).
 3. Client sends `{"op":"heartbeat"}` every `heartbeat_interval_ms`; the
@@ -986,6 +1034,16 @@ messages; the row stays as a "Deleted user" tombstone that later profile
 updates don't revive. Guilds the user owned there go to the remaining
 member with the highest role (earliest joined on ties) or are deleted when
 nobody else is left. DMs stay for the other participants.
+
+Push notifications: when users of B should be notified about something
+in a channel hosted on A, A sends the signed
+`POST /s2s/push {users: ["@bob:B", …], notification}` (at most 1000
+users; `notification` as in "Push notifications" above, with
+`server` = A). B ignores it when push is off, otherwise checks that
+`notification.server` is the origin and keeps only its own users who have
+used A (federation token issued for A or a DM with A, see profile changes
+above), then delivers like for its own channels. Not retried: a late push
+is worthless.
 
 ### Signed S2S requests
 
