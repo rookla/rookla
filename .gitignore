@@ -9,3 +9,6 @@
 # Server app: downloaded/assembled bundled programs
 /server-app/.cache/
 /server-app/src-tauri/sidecars/
+
+# Firebase client config for local Android builds (never commit)
+google-services.json
