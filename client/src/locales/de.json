@@ -9,6 +9,7 @@
     "de": "Deutsch"
   },
   "common": {
+    "back": "Zurück",
     "cancel": "Abbrechen",
     "create": "Erstellen",
     "close": "Schließen",
@@ -1093,5 +1094,23 @@
     "editChannel": "Kanal bearbeiten",
     "collapse": "Kategorie einklappen",
     "expand": "Kategorie ausklappen"
+  },
+  "push": {
+    "title": "Push-Benachrichtigungen",
+    "via": "Pushes empfangen über",
+    "off": "Aus",
+    "fcm": "Google (Firebase Cloud Messaging)",
+    "unifiedPush": "UnifiedPush: {{name}}",
+    "active": "Pushes von {{server}} erreichen dieses Gerät, auch wenn die App geschlossen ist.",
+    "inactive": "Dieses Gerät bekommt Benachrichtigungen nur, solange die App offen ist.",
+    "serverOff": "{{server}} verschickt keine Push-Benachrichtigungen (vom Betreiber abgeschaltet).",
+    "fcmOff": "{{server}} nutzt den Push-Dienst von Google nicht; wähle stattdessen einen UnifiedPush-Verteiler.",
+    "noDistributor": "Für Pushes ohne Google installiere einen UnifiedPush-Verteiler wie ntfy und wähle ihn hier aus.",
+    "hint": "Pushes sind Ende-zu-Ende für dieses Gerät verschlüsselt: Google bzw. der Verteiler sehen nur, dass ein Push ankommt, nicht den Inhalt.",
+    "you": "Du",
+    "messagesChannel": "Nachrichten",
+    "callsChannel": "Anrufe",
+    "denied": "Benachrichtigungen für Rookla sind in den Android-Einstellungen ausgeschaltet.",
+    "timeout": "Der Verteiler hat nicht geantwortet. Öffne ihn einmal und versuche es erneut."
   }
 }

@@ -94,7 +94,38 @@ jobs:
       # tauri::generate_context! embeds the built frontend.
       - run: mkdir -p ../dist && touch ../dist/index.html
       - run: cargo fmt --check
+      - run: cargo fmt --check --manifest-path plugins/rookla-push/Cargo.toml
       - run: cargo clippy --locked -- -D warnings
+
+  # Builds the Android app (debug, arm64) to catch Kotlin and Gradle breakage.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown,aarch64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            client/src-tauri -> target
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: wasm-pack
+      - run: npm ci
+        working-directory: client
+      - working-directory: client
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android build --debug --apk --target aarch64
 
   server-app:
     runs-on: ubuntu-latest

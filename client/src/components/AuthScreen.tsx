@@ -11,13 +11,15 @@ const LAST_SERVER_KEY = "rookla.lastServer";
 /**
  * The server to suggest: the last one used, else the server this page
  * came from (a self-hosted install serves the web client next to the
- * API), else a local development server.
+ * API), else nothing in the apps and a local server in development.
  */
 function lastServer(): string {
-  const fallback =
-    import.meta.env.PROD && /^https?:$/.test(window.location.protocol) && !("__TAURI_INTERNALS__" in window)
-      ? window.location.origin
-      : "http://localhost:8080";
+  const app = "__TAURI_INTERNALS__" in window;
+  const fallback = !import.meta.env.PROD
+    ? "http://localhost:8080"
+    : app || !/^https?:$/.test(window.location.protocol)
+      ? ""
+      : window.location.origin;
   try {
     return localStorage.getItem(LAST_SERVER_KEY) ?? fallback;
   } catch {

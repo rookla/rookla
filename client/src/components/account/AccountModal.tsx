@@ -26,6 +26,8 @@ import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
 import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
+import { PushSettings } from "./PushSettings";
+import { isAndroidApp } from "../../external";
 
 export type AccountTab =
   | "profile"
@@ -477,7 +479,12 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
           {tab === "appearance" && <Appearance />}
           {tab === "password" && <Security />}
           {tab === "privacy" && <Privacy />}
-          {tab === "notifications" && <Notifications />}
+          {tab === "notifications" && (
+            <>
+              {isAndroidApp() && <PushSettings />}
+              <Notifications />
+            </>
+          )}
           {tab === "voice" && (
             <div className="stack">
               <VoiceSettingsFields />

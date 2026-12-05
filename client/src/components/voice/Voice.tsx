@@ -18,6 +18,7 @@ import {
   type VoiceDevices,
   type VoiceParticipant,
 } from "../../store/voice";
+import { BackButton } from "../BackButton";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
 import { useContextMenu, useMenu, useMenuHost, type Point } from "../Menu";
@@ -650,6 +651,7 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
   return (
     <main className="chat voice-view">
       <header className="chat-header">
+        <BackButton />
         <h2>
           <Icon name="speaker" /> {channel.name}
         </h2>

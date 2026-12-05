@@ -9,6 +9,7 @@
     "de": "Deutsch"
   },
   "common": {
+    "back": "Back",
     "cancel": "Cancel",
     "create": "Create",
     "close": "Close",
@@ -1093,5 +1094,23 @@
     "editChannel": "Edit channel",
     "collapse": "Collapse category",
     "expand": "Expand category"
+  },
+  "push": {
+    "title": "Push notifications",
+    "via": "Receive pushes via",
+    "off": "Off",
+    "fcm": "Google (Firebase Cloud Messaging)",
+    "unifiedPush": "UnifiedPush: {{name}}",
+    "active": "Pushes from {{server}} reach this device, also while the app is closed.",
+    "inactive": "This device gets notifications only while the app is open.",
+    "serverOff": "{{server}} doesn't send push notifications (its operator turned them off).",
+    "fcmOff": "{{server}} doesn't use Google's push service; choose a UnifiedPush distributor instead.",
+    "noDistributor": "To get pushes without Google, install a UnifiedPush distributor such as ntfy and choose it here.",
+    "hint": "Pushes are end-to-end encrypted for this device: Google or the distributor only see that a push arrives, not its content.",
+    "you": "You",
+    "messagesChannel": "Messages",
+    "callsChannel": "Calls",
+    "denied": "Notifications are turned off for Rookla in Android's settings.",
+    "timeout": "The distributor didn't answer. Open it once and try again."
   }
 }

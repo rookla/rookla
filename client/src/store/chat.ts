@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import type {
   Channel,
+  PushKind,
   ChannelCategory,
   GuildDetail,
   Id,
@@ -191,11 +192,15 @@ interface ChatState {
   callDeclines: Record<Key, Id[]>;
   /** Whether a server has voice configured, by server name. */
   voiceAvailable: Record<string, boolean>;
+  /** Push kinds a server offers its own users' devices, by server name. */
+  pushKinds: Record<string, PushKind[]>;
   /** DMs hosted on other servers, as announced by the home server. */
   remoteDms: RemoteDm[];
   members: Record<Key, Member[]>;
   messages: Record<Key, ChannelMessages>;
   selection: Selection;
+  /** Counts selections that named a channel (the one-pane layout opens it). */
+  opened: number;
   /** DM policy and blocked handles (from the home server). */
   privacy: PrivacySettings | null;
   /** Read positions of text channels and DMs. */
@@ -234,11 +239,13 @@ const initial = {
   members: {},
   messages: {},
   selection: { guildId: "@me", channelId: null } as Selection,
+  opened: 0,
   privacy: null as PrivacySettings | null,
   /** Who is in a DM call, by DM channel key. */
   dmVoice: {} as Record<Key, VoiceState[]>,
   callDeclines: {} as Record<Key, Id[]>,
   voiceAvailable: {} as Record<string, boolean>,
+  pushKinds: {} as Record<string, PushKind[]>,
   readStates: {} as Record<Key, ChannelRead>,
   notificationSettings: {} as Record<Key, NotificationSetting>,
 };
@@ -325,7 +332,10 @@ export const useChat = create<ChatState>((set, get) => {
           : guildKey === "@me"
             ? null
             : firstChannel(get().guilds[guildKey]);
-      set({ selection: { guildId: guildKey, channelId: target } });
+      set((s) => ({
+        selection: { guildId: guildKey, channelId: target },
+        opened: channelKey ? s.opened + 1 : s.opened,
+      }));
     },
 
     upsertGuild: (guild, server) =>
@@ -470,6 +480,7 @@ export const useChat = create<ChatState>((set, get) => {
             },
             callDeclines: without(s.callDeclines, server),
             voiceAvailable: { ...s.voiceAvailable, [server]: !!event.d.voice_available },
+            pushKinds: { ...s.pushKinds, [server]: event.d.push_kinds ?? [] },
             readStates: {
               ...without(s.readStates, server),
               ...Object.fromEntries((event.d.read_states ?? []).map((r) => [gk(r.channel_id), readEntry(r)])),

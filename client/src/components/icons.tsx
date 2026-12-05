@@ -3,6 +3,7 @@
 // (aria-hidden); the button or element around them carries the label.
 
 import {
+  ArrowLeft,
   AtSign,
   Bell,
   BellOff,
@@ -49,6 +50,7 @@ import {
 
 const ICONS = {
   at: AtSign,
+  back: ArrowLeft,
   audio: Music,
   bell: Bell,
   bellOff: BellOff,

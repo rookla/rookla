@@ -11,7 +11,9 @@ import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
 import { IncomingCalls, VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
+import { showContent, showNav, usePane } from "./store/mobile";
 import { useReadTracking } from "./store/notifications";
+import { usePushSetup } from "./store/push";
 import { useSession } from "./store/session";
 
 /** Shown until the home server's first READY; never a dead end. */
@@ -59,12 +61,23 @@ function Shell() {
   const channelId = useChat((s) => s.selection.channelId);
   const guild = useChat((s) => (guildId === "@me" ? undefined : s.guilds[guildId]));
   const voiceChannel = guild?.channels.find((c) => c.key === channelId && c.kind === "voice");
+  const opened = useChat((s) => s.opened);
+  const pane = usePane((s) => s.pane);
   useVoiceLifecycle();
   useReadTracking();
+  usePushSetup();
+
+  // One-pane layout: opening a channel shows it; losing it shows the list.
+  useEffect(() => {
+    if (opened > 0) showContent();
+  }, [opened]);
+  useEffect(() => {
+    if (!channelId) showNav();
+  }, [channelId]);
 
   if (!ready) return <Splash />;
   return (
-    <div className="shell">
+    <div className={`shell pane-${pane}`}>
       <a
         className="skip-link"
         href="#composer"

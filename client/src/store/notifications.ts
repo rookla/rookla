@@ -12,6 +12,7 @@ import i18n from "../i18n";
 import { mentionedIds, parseMarkdown, toPlainText } from "../markdown";
 import { encryptedMentionsMe, mentionsMe, type MentionContext } from "../mentions";
 import { doNotDisturb } from "./presence";
+import { pushActive } from "./push";
 import {
   channelPrefs,
   guildOfChannel,
@@ -140,6 +141,8 @@ function show(server: string, message: Message, body: string): void {
 /** Tells about an incoming DM call if the user isn't looking. */
 export function notifyCall(key: Key, caller: string): void {
   if (!useNotifications.getState().enabled || currentPermission() !== "granted") return;
+  // The Android app's push notification rings instead.
+  if (pushActive()) return;
   if (doNotDisturb() || looking()) return;
   try {
     const n = new Notification(caller, { body: i18n.t("voice.callingYou"), tag: `rookla:call:${key}` });
@@ -156,6 +159,8 @@ export function notifyCall(key: Key, caller: string): void {
 /** Common checks: notifications on, not mine, author not blocked. */
 function mayNotify(server: string, message: Message): boolean {
   if (!useNotifications.getState().enabled || currentPermission() !== "granted") return false;
+  // The Android app shows the push notification instead.
+  if (pushActive()) return false;
   const chat = useChat.getState();
   const myId = chat.meByServer[server]?.id;
   if (!myId || message.author.id === myId) return false;

@@ -39,6 +39,10 @@ Plaintext previews (sender, channel, first 300 characters with mentions
 resolved) travel inside the encryption; for end-to-end encrypted messages
 there is no preview, the app decrypts the message itself.
 
+How the app receives, decrypts and shows pushes, and how to choose
+between FCM and UnifiedPush on the phone, is described in
+[ANDROID.md](ANDROID.md#push-notifications).
+
 ## For server operators
 
 Push is **off by default** for the push gateway; each operator decides:

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "android",
+  "description": "Android only: push registration and notifications (plugins/rookla-push).",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": ["rookla-push:default"]
+}

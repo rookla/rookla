@@ -1,0 +1,16 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Everything the Rookla client needs: register for pushes, report the open channel, clear or open notifications and listen to the plugin's events."
+permissions = [
+  "allow-status",
+  "allow-register",
+  "allow-unregister",
+  "allow-current",
+  "allow-configure",
+  "allow-focus",
+  "allow-clear",
+  "allow-take-opened",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

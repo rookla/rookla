@@ -26,7 +26,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Open work is tracked in
 | `crates/rookla-proto`  | Shared protocol types                      |
 | `crates/rookla-server` | Server (Rust, axum)                        |
 | `client/`               | Web client (React, Vite), English + German |
-| `client/src-tauri/`     | Desktop app (Tauri) around the web client  |
+| `client/src-tauri/`     | Desktop and Android app (Tauri) around the web client, see [docs/ANDROID.md](docs/ANDROID.md) |
 | `crates/rookla-push`    | Push gateway: forwards encrypted push notifications to FCM, see [docs/PUSH.md](docs/PUSH.md) |
 | `crates/rookla-host`    | Runs a whole instance on one PC (bundled PostgreSQL, LiveKit, HTTPS with Let's Encrypt, UPnP, backups) |
 | `server-app/`           | Server app (Tauri): one-click self-hosting, see [docs/SERVER_APP.md](docs/SERVER_APP.md) |
@@ -61,6 +61,8 @@ cd client
 npm run tauri dev               # development window with hot reload
 npm run tauri build             # installers in src-tauri/target/release/bundle
 ```
+
+Android app: see [docs/ANDROID.md](docs/ANDROID.md).
 
 Tests need Postgres from `docker compose up -d postgres`. Use `127.0.0.1`
 rather than `localhost` in `DATABASE_URL`: on Windows, `localhost` tries IPv6

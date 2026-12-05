@@ -1,0 +1,281 @@
+// Push notifications in the Android app. The native half
+// (src-tauri/plugins/rookla-push) registers with Firebase Cloud Messaging or
+// a UnifiedPush distributor, decrypts pushes and shows them, also while the
+// app is closed. This module registers the resulting endpoint with the home
+// server (the device belongs to this login session), opens tapped
+// notifications and tells the native side which channel is on screen.
+// While pushes reach the device, the web client shows no notifications of
+// its own (they would come twice).
+
+import { addPluginListener, invoke, type PluginListener } from "@tauri-apps/api/core";
+import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { create } from "zustand";
+
+import { deletePushDevice, registerPushDevice, type PushDevice, type PushRegistration } from "../api/push";
+import type { PushKind } from "../api/types";
+import { isAndroidApp } from "../external";
+import { keyOf, serverOf, useChat } from "./chat";
+import { useNarrow, usePane } from "./mobile";
+import { useSession } from "./session";
+
+const PLUGIN = "rookla-push";
+/** The user's choice on this device: "off", "fcm", "unifiedpush"; unset = automatic. */
+const MODE_KEY = "rookla.push";
+/** How long a distributor may take to hand out an endpoint. */
+const REGISTER_TIMEOUT_MS = 30_000;
+
+export interface Distributor {
+  /** Package name of the distributor app. */
+  id: string;
+  name: string;
+}
+
+interface NativeRegistration extends PushRegistration {
+  distributor: string | null;
+}
+
+interface NativeStatus {
+  /** This build has a Firebase project. */
+  fcm: boolean;
+  /** Installed UnifiedPush distributors. */
+  distributors: Distributor[];
+  registration: NativeRegistration | null;
+}
+
+export type PushChoice = { kind: "off" } | { kind: "fcm" } | { kind: "unifiedpush"; distributor: string };
+
+interface PushState {
+  status: NativeStatus | null;
+  /** The device as registered with the home server. */
+  device: PushDevice | null;
+  error: string | null;
+  /** Message of the last failed `choosePush` ("notifications_denied", "timeout", …). */
+  lastFailure: string | null;
+}
+
+export const usePush = create<PushState>(() => ({ status: null, device: null, error: null, lastFailure: null }));
+
+/** Whether pushes reach this device; the web client then doesn't notify itself. */
+export function pushActive(): boolean {
+  return usePush.getState().device !== null;
+}
+
+function plugin<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(`plugin:${PLUGIN}|${command}`, args);
+}
+
+function storedMode(): PushKind | "off" | null {
+  try {
+    const mode = localStorage.getItem(MODE_KEY);
+    return mode === "off" || mode === "fcm" || mode === "unifiedpush" ? mode : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeMode(mode: PushKind | "off"): void {
+  try {
+    localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    // Not persisted; applies until the app restarts.
+  }
+}
+
+/** Push kinds the home server offers (READY), or null before it. */
+function homeKinds(): PushKind[] | null {
+  const chat = useChat.getState();
+  return chat.homeServer ? (chat.pushKinds[chat.homeServer] ?? null) : null;
+}
+
+export async function refreshPushStatus(): Promise<NativeStatus> {
+  const status = await plugin<NativeStatus>("status");
+  usePush.setState({ status });
+  return status;
+}
+
+async function notificationsAllowed(): Promise<boolean> {
+  if (!("Notification" in window)) return false;
+  if (Notification.permission === "default") await Notification.requestPermission();
+  return Notification.permission === "granted";
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+/** Sends the registration to the home server (again: it moves to this session). */
+async function announce(registration: NativeRegistration): Promise<void> {
+  const api = useSession.getState().api;
+  if (!api) return;
+  const previous = usePush.getState().device;
+  const device = await registerPushDevice(api, registration);
+  if (previous && previous.id !== device.id) await deletePushDevice(api, previous.id).catch(() => {});
+  usePush.setState({ device, error: null });
+}
+
+async function forget(): Promise<void> {
+  const api = useSession.getState().api;
+  const device = usePush.getState().device;
+  usePush.setState({ device: null });
+  if (api && device) await deletePushDevice(api, device.id).catch(() => {});
+}
+
+async function registerNative(choice: Exclude<PushChoice, { kind: "off" }>): Promise<NativeRegistration> {
+  return withTimeout(plugin<NativeRegistration>("register", { ...choice }), REGISTER_TIMEOUT_MS);
+}
+
+/** Changes how this device gets pushes (from the settings). */
+export async function choosePush(choice: PushChoice): Promise<void> {
+  storeMode(choice.kind);
+  usePush.setState({ lastFailure: null });
+  try {
+    if (choice.kind === "off") {
+      await forget();
+      await plugin("unregister");
+    } else {
+      if (!(await notificationsAllowed())) throw new Error("notifications_denied");
+      await announce(await registerNative(choice));
+    }
+  } catch (err) {
+    usePush.setState({ lastFailure: err instanceof Error ? err.message : String(err) });
+    throw err;
+  } finally {
+    await refreshPushStatus().catch(() => {});
+  }
+}
+
+/**
+ * On start (after the home server's READY): keeps the server's copy of the
+ * registration current, or sets pushes up automatically the first time.
+ */
+async function syncPush(kinds: PushKind[]): Promise<void> {
+  const mode = storedMode();
+  if (mode === "off") return;
+  const status = await refreshPushStatus();
+  let registration = status.registration;
+  if (registration && !kinds.includes(registration.kind)) registration = null;
+  if (!registration) {
+    const fcm = status.fcm && kinds.includes("fcm");
+    const distributor = kinds.includes("unifiedpush") ? status.distributors[0] : undefined;
+    let choice: PushChoice | null = null;
+    if (fcm && mode !== "unifiedpush") choice = { kind: "fcm" };
+    else if (distributor) choice = { kind: "unifiedpush", distributor: distributor.id };
+    else if (fcm) choice = { kind: "fcm" };
+    if (!choice || !(await notificationsAllowed())) return;
+    registration = await registerNative(choice);
+    storeMode(choice.kind);
+    await refreshPushStatus().catch(() => {});
+  }
+  await announce(registration);
+}
+
+/** Opens the channel of a tapped notification. */
+function openTarget(target: { server: string; channelId: string; guildId?: string }): void {
+  const key = keyOf(target.server, target.channelId);
+  const chat = useChat.getState();
+  if (target.guildId) chat.select(keyOf(target.server, target.guildId), key);
+  else chat.select("@me", key);
+}
+
+interface OpenedEvent {
+  server: string;
+  channelId: string;
+  guildId?: string;
+}
+
+/** Wires the Android push plugin up; does nothing elsewhere. Used once by the shell. */
+export function usePushSetup(): void {
+  const android = isAndroidApp();
+  const { t, i18n } = useTranslation();
+  const ready = useChat((s) => s.me !== null);
+  const kinds = useChat((s) => (s.homeServer ? s.pushKinds[s.homeServer] : undefined));
+  const channelKey = useChat((s) => s.selection.channelId);
+  const pane = usePane((s) => s.pane);
+  const narrow = useNarrow();
+
+  // Notification texts and channel names in the app's language.
+  useEffect(() => {
+    if (!android) return;
+    void plugin("configure", {
+      labels: {
+        encrypted: t("notifications.encryptedMessage"),
+        attachment: t("notifications.attachment"),
+        call: t("voice.callingYou"),
+        you: t("push.you"),
+        messagesChannel: t("push.messagesChannel"),
+        callsChannel: t("push.callsChannel"),
+      },
+    }).catch((err: unknown) => console.warn("[push] configure failed", err));
+  }, [android, t, i18n.resolvedLanguage]);
+
+  // Endpoint changes (new FCM token, new distributor endpoint).
+  useEffect(() => {
+    if (!android) return;
+    let listener: PluginListener | undefined;
+    let closed = false;
+    void addPluginListener<{ registration: NativeRegistration | null }>(PLUGIN, "registration", (e) => {
+      if (storedMode() === "off" || !homeKinds()) return;
+      const run = e.registration ? announce(e.registration) : forget();
+      void run.catch((err: unknown) => usePush.setState({ error: String(err) }));
+      void refreshPushStatus().catch(() => {});
+    })
+      .then((l) => (closed ? void l.unregister() : (listener = l)))
+      .catch((err: unknown) => console.warn("[push] listener failed", err));
+    return () => {
+      closed = true;
+      void listener?.unregister();
+    };
+  }, [android]);
+
+  // Register once the home server said which kinds it offers.
+  useEffect(() => {
+    if (!android || !ready || !kinds) return;
+    void syncPush(kinds).catch((err: unknown) => {
+      console.warn("[push] setup failed", err);
+      usePush.setState({ error: String(err) });
+    });
+  }, [android, ready, kinds]);
+
+  // Tapped notifications: the one the app was started with, then live ones.
+  useEffect(() => {
+    if (!android || !ready) return;
+    let listener: PluginListener | undefined;
+    let closed = false;
+    void plugin<{ target: OpenedEvent | null }>("take_opened")
+      .then(({ target }) => target && openTarget(target))
+      .catch(() => {});
+    void addPluginListener<OpenedEvent>(PLUGIN, "opened", (target) => {
+      openTarget(target);
+      void plugin("take_opened").catch(() => {});
+    })
+      .then((l) => (closed ? void l.unregister() : (listener = l)))
+      .catch((err: unknown) => console.warn("[push] listener failed", err));
+    return () => {
+      closed = true;
+      void listener?.unregister();
+    };
+  }, [android, ready]);
+
+  // The channel on screen gets no notifications (and its old ones go).
+  useEffect(() => {
+    if (!android) return;
+    const visible = channelKey && (!narrow || pane === "content");
+    const args = visible
+      ? { server: serverOf(channelKey), channelId: channelKey.slice(channelKey.lastIndexOf("|") + 1) }
+      : {};
+    void plugin("focus", args).catch(() => {});
+  }, [android, channelKey, pane, narrow]);
+}

@@ -14,6 +14,11 @@ export function isDesktopApp(): boolean {
   return tauri() !== null;
 }
 
+/** Whether this is the Android app (a Tauri app on Android). */
+export function isAndroidApp(): boolean {
+  return tauri() !== null && /android/i.test(navigator.userAgent);
+}
+
 /** Opens an http(s) URL outside the app. */
 export function openExternal(url: string): void {
   const app = tauri();

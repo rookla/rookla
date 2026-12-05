@@ -22,6 +22,8 @@ The tag starts `.github/workflows/release.yml`:
   `.AppImage`). They are attached to a **draft** GitHub release named
   "Rookla 0.2.0". Versions with a suffix (`0.2.0-beta.1`) become
   pre-releases.
+- **Android**: `Rookla_0.2.0_android.apk` (arm64 and armv7), attached to
+  the draft release if signing is configured (see below).
 - **Server image**: `ghcr.io/<owner>/rookla-server:0.2.0` (and `:latest`
   for versions without a suffix) for linux/amd64 and linux/arm64, e.g. a
   Raspberry Pi 4/5. The Dockerfile cross-compiles, so arm64 builds without
@@ -44,6 +46,29 @@ open the app at first: right-click → Open, or run
 certificates (Windows: an OV/EV code-signing certificate or Azure Trusted
 Signing; macOS: an Apple Developer ID and notarization). See the open point
 "Code signing for Windows/macOS installers".
+
+## The Android app
+
+The job `android` builds a universal APK. It is signed with the keystore
+from these repository secrets and only then uploaded to the release:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | the keystore, `base64 -w0 rookla-release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+| `ANDROID_KEY_ALIAS` | the key's alias |
+| `ANDROID_KEY_PASSWORD` | the key's password |
+| `GOOGLE_SERVICES_JSON` | optional: the Firebase project's `google-services.json` (contents); without it the app offers UnifiedPush only |
+
+Create the keystore once and keep a backup outside the repository: every
+update must be signed with the same key, or Android refuses to install it.
+
+```sh
+keytool -genkeypair -keystore rookla-release.jks -alias rookla   -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Rookla"
+```
+
+The version code is derived from the version (Tauri: major × 1 000 000 +
+minor × 1 000 + patch). See [ANDROID.md](ANDROID.md).
 
 ## The server app
 

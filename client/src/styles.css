@@ -49,6 +49,12 @@ body,
   height: 100%;
 }
 
+/* The Android app draws behind the status and navigation bars
+   (viewport-fit=cover); keep the UI out of them. Zero elsewhere. */
+#root {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -1181,29 +1187,48 @@ button.user-info[aria-expanded="true"] {
   }
 }
 
+/* Phones: one pane at a time (store/mobile.ts), the navigation (rail +
+   channel list) or the selected channel. */
 @media (max-width: 600px) {
   .shell,
   .shell:not(:has(.member-list)) {
-    grid-template-columns: 56px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .guild-rail {
-    grid-row: 1 / span 2;
-  }
-
-  .shell {
+    grid-template-columns: 60px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     padding: 6px 6px 6px 0;
     gap: 6px;
   }
 
-  .sidebar {
-    max-height: 40vh;
+  .shell.pane-nav > .chat {
+    display: none;
+  }
+
+  .shell.pane-content,
+  .shell.pane-content:not(:has(.member-list)) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+  }
+
+  .shell.pane-content > .guild-rail,
+  .shell.pane-content > .sidebar {
+    display: none;
+  }
+
+  .shell.pane-content > .chat {
+    border: none;
+    border-radius: 0;
+  }
+
+  .chat-header {
+    padding: 0 8px;
+  }
+
+  .chat-header .topic {
+    display: none;
   }
 
   .rail-item {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
 }
 

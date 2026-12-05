@@ -69,6 +69,17 @@ describe("chat store", () => {
     expect(useChat.getState().me).toEqual(user);
   });
 
+  it("counts only selections that name a channel (one-pane layout)", () => {
+    const { apply, select } = useChat.getState();
+    apply(ready([guild()]));
+    select(keyOf(HOME, "100"));
+    expect(useChat.getState().opened).toBe(0);
+    select(keyOf(HOME, "100"), keyOf(HOME, "11"));
+    expect(useChat.getState().opened).toBe(1);
+    select("@me", null);
+    expect(useChat.getState().opened).toBe(1);
+  });
+
   it("opens the first text channel in sidebar order", () => {
     const { apply, select } = useChat.getState();
     const g = guild();

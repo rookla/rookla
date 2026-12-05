@@ -29,6 +29,7 @@ import {
 } from "../store/e2ee";
 import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
+import { BackButton } from "./BackButton";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
@@ -727,6 +728,7 @@ export function ChatView() {
       }}
     >
       <header className="chat-header">
+        <BackButton />
         <span className="hash" aria-hidden="true">
           <Icon name={isDm ? "at" : "hash"} />
         </span>
