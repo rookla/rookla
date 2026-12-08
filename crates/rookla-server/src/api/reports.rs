@@ -351,23 +351,7 @@ pub async fn resolve_guild(
     Json(req): Json<ResolveReportRequest>,
 ) -> ApiResult<Json<Report>> {
     let row = guild_report(&state, guild_id, report_id, me).await?;
-    let report = resolve(&state, row, me, req).await?;
-    audit::record(
-        &state,
-        guild_id,
-        me,
-        action::REPORT_RESOLVE,
-        Some(report.id),
-        &[(
-            "status",
-            if report.status == ReportStatus::Resolved {
-                "resolved"
-            } else {
-                "dismissed"
-            },
-        )],
-    )
-    .await;
+    let report = resolve(&state, row, me, req, Resolver::Guild(guild_id)).await?;
     Ok(Json(report))
 }
 
@@ -386,13 +370,22 @@ pub async fn escalate_guild(
     Ok(Json(to_report(&state, row)))
 }
 
+/// Who decides a report, and so which audit log records the decision.
+pub enum Resolver {
+    Guild(Snowflake),
+    Operator,
+}
+
 /// Closes an open report, optionally deleting the reported message.
-/// Shared by guild moderators and server operators.
+/// Shared by guild moderators and server operators. The decision, the
+/// deletion and the audit entries are one transaction; of concurrent
+/// decisions only the first succeeds.
 pub async fn resolve(
     state: &AppState,
     row: ReportRow,
     me: Snowflake,
     req: ResolveReportRequest,
+    resolver: Resolver,
 ) -> ApiResult<Report> {
     if req.status == ReportStatus::Open {
         return Err(ApiError::bad_request(
@@ -400,11 +393,10 @@ pub async fn resolve(
             "status must be resolved or dismissed",
         ));
     }
+    let already_resolved =
+        || ApiError::conflict("already_resolved", "this report has already been handled");
     if row.status != STATUS_OPEN {
-        return Err(ApiError::conflict(
-            "already_resolved",
-            "this report has already been handled",
-        ));
+        return Err(already_resolved());
     }
     let resolution = match req.resolution.as_deref() {
         Some(r) if !r.trim().is_empty() => {
@@ -413,64 +405,96 @@ pub async fn resolve(
         _ => None,
     };
 
-    if req.delete_message {
-        delete_reported_message(state, &row, me).await?;
-    }
-    sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let claimed = sqlx::query(
         "UPDATE reports SET status = $2, resolution = $3, resolver_id = $4, resolved_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = $5",
     )
     .bind(row.id)
     .bind(status_code(req.status))
     .bind(&resolution)
     .bind(db_id(me))
-    .execute(&state.db)
+    .bind(STATUS_OPEN)
+    .execute(&mut *tx)
     .await?;
-    let row = fetch_report(state, sf(row.id)).await?;
-    Ok(to_report(state, row))
-}
-
-async fn delete_reported_message(
-    state: &AppState,
-    row: &ReportRow,
-    me: Snowflake,
-) -> ApiResult<()> {
-    let deleted = sqlx::query("DELETE FROM messages WHERE id = $1 AND channel_id = $2")
-        .bind(row.message_id)
-        .bind(row.channel_id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
-    if deleted == 0 {
-        return Ok(()); // already gone
+    if claimed.rows_affected() == 0 {
+        return Err(already_resolved());
     }
-    let event = ServerEvent::MessageDelete {
-        id: sf(row.message_id),
-        channel_id: sf(row.channel_id),
+    let deleted = req.delete_message && {
+        let deleted = sqlx::query("DELETE FROM messages WHERE id = $1 AND channel_id = $2")
+            .bind(row.message_id)
+            .bind(row.channel_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        deleted > 0 // 0: already gone
     };
-    match row.guild_id {
-        Some(guild_id) => {
-            state.bus.publish(Topic::Guild(sf(guild_id)), event);
-            audit::record(
+    if let (true, Some(guild_id)) = (deleted, row.guild_id) {
+        audit::record_in(
+            &mut tx,
+            state,
+            sf(guild_id),
+            me,
+            action::MESSAGE_DELETE,
+            Some(sf(row.message_id)),
+            &[("report", &row.id.to_string())],
+        )
+        .await?;
+    }
+    let status = if req.status == ReportStatus::Resolved {
+        "resolved"
+    } else {
+        "dismissed"
+    };
+    match resolver {
+        Resolver::Guild(guild_id) => {
+            audit::record_in(
+                &mut tx,
                 state,
-                sf(guild_id),
+                guild_id,
                 me,
-                action::MESSAGE_DELETE,
-                Some(sf(row.message_id)),
-                &[("report", &row.id.to_string())],
+                action::REPORT_RESOLVE,
+                Some(sf(row.id)),
+                &[("status", status)],
             )
-            .await;
+            .await?;
         }
-        None => {
-            let participants: Vec<i64> =
-                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
-                    .bind(row.channel_id)
-                    .fetch_all(&state.db)
-                    .await?;
-            for user in participants {
-                state.bus.publish(Topic::User(sf(user)), event.clone());
+        Resolver::Operator => {
+            audit::record_operator_in(
+                &mut tx,
+                state,
+                me,
+                audit::operator::REPORT_RESOLVE,
+                Some(sf(row.id)),
+                &[("status", status)],
+            )
+            .await?;
+        }
+    }
+    let participants: Vec<i64> = if deleted && row.guild_id.is_none() {
+        sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
+            .bind(row.channel_id)
+            .fetch_all(&mut *tx)
+            .await?
+    } else {
+        Vec::new()
+    };
+    tx.commit().await?;
+
+    if deleted {
+        let event = ServerEvent::MessageDelete {
+            id: sf(row.message_id),
+            channel_id: sf(row.channel_id),
+        };
+        match row.guild_id {
+            Some(guild_id) => state.bus.publish(Topic::Guild(sf(guild_id)), event),
+            None => {
+                for user in participants {
+                    state.bus.publish(Topic::User(sf(user)), event.clone());
+                }
             }
         }
     }
-    Ok(())
+    let row = fetch_report(state, sf(row.id)).await?;
+    Ok(to_report(state, row))
 }

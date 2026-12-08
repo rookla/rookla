@@ -1441,3 +1441,49 @@ async fn closed_registration(db: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "registration_closed");
 }
+
+/// Concurrent decisions on one report: only one wins, and the message
+/// deletion and both audit entries belong to that one decision.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn concurrent_report_decisions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let bad = send(&srv, &alice, &g.general, "offensive text").await;
+    let report: Report = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/messages/{}/report", g.general, bad.id),
+            &bob.token,
+            Some(json!({"category":"harassment"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let path = format!("/guilds/{}/reports/{}/resolve", g.id, report.id);
+    let decide = |status: &'static str| {
+        srv.call(
+            Method::POST,
+            &path,
+            Some(&alice.token),
+            Some(json!({"status": status, "delete_message": true})),
+        )
+    };
+    let ((a, _), (b, _)) = tokio::join!(decide("resolved"), decide("dismissed"));
+    let mut statuses = [a, b];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    let log: Vec<AuditLogEntry> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/audit-log", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let count = |action: &str| log.iter().filter(|e| e.action == action).count();
+    assert_eq!(count("report_resolve"), 1);
+    assert_eq!(count("message_delete"), 1);
+}
