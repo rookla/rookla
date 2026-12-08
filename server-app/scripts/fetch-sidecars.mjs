@@ -15,6 +15,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const POSTGRES_VERSION = "18.7.0";
+// The major version bundled before POSTGRES_VERSION's: clusters it created
+// are migrated with pg_upgrade on first start (rookla-host pg_upgrade.rs),
+// which downloads these binaries. When bumping POSTGRES_VERSION to a new
+// major, set this to the release that was bundled until then.
+const PREVIOUS_POSTGRES_VERSION = "17.12.0";
 const LIVEKIT_VERSION = "1.13.11";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -112,7 +117,14 @@ async function postgres() {
       if (unneeded.some((test) => test(dir, f))) rmSync(join(path, f), { recursive: true, force: true });
     }
   }
-  console.log(`PostgreSQL ${POSTGRES_VERSION} → ${dest}`);
+  // Where the host gets the previous major's binaries for pg_upgrade.
+  const previous = `postgresql-${PREVIOUS_POSTGRES_VERSION}-${platform.pg}.tar.gz`;
+  const previousBase = `https://github.com/theseus-rs/postgresql-binaries/releases/download/${PREVIOUS_POSTGRES_VERSION}`;
+  const previousSum = (await text(`${previousBase}/${previous}.sha256`)).trim().split(/\s+/)[0];
+  if (!/^[0-9a-f]{64}$/i.test(previousSum)) throw new Error(`bad checksum for ${previous}`);
+  const upgrade = { version: PREVIOUS_POSTGRES_VERSION, url: `${previousBase}/${previous}`, sha256: previousSum.toLowerCase() };
+  writeFileSync(join(dest, "upgrade.json"), JSON.stringify(upgrade, null, 2) + "\n");
+  console.log(`PostgreSQL ${POSTGRES_VERSION} → ${dest} (upgrades from ${PREVIOUS_POSTGRES_VERSION})`);
 }
 
 async function livekit() {

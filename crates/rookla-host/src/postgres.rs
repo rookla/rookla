@@ -32,7 +32,13 @@ impl Postgres {
     }
 
     fn pg(&self, name: &str) -> tokio::process::Command {
-        let mut cmd = command(&self.bins.pg(name));
+        self.pg_from(&self.bins.pg(name))
+    }
+
+    /// A PostgreSQL program (also one of another version) with a clean
+    /// environment and the password set.
+    pub(crate) fn pg_from(&self, program: &Path) -> tokio::process::Command {
+        let mut cmd = command(program);
         cmd.env("PGPASSWORD", &self.password)
             .env_remove("PGDATA")
             .env_remove("PGHOST")
@@ -51,14 +57,20 @@ impl Postgres {
         if self.is_initialized() {
             return Ok(());
         }
-        let parent = self.data.parent().context("data dir has no parent")?;
+        logs.push("host", "creating the database (first start)");
+        self.initdb_with(&self.data, &[], logs).await
+    }
+
+    /// Creates a cluster in `dir` with the bundled version, the user and
+    /// the password, plus `extra` initdb options.
+    pub(crate) async fn initdb_with(&self, dir: &Path, extra: &[&str], logs: &Logs) -> Result<()> {
+        let parent = dir.parent().context("data dir has no parent")?;
         std::fs::create_dir_all(parent)?;
         let pwfile = parent.join("pg-password.tmp");
         std::fs::write(&pwfile, &self.password)?;
-        logs.push("host", "creating the database (first start)");
         let mut cmd = self.pg("initdb");
         cmd.arg("-D")
-            .arg(&self.data)
+            .arg(dir)
             .args([
                 "-U",
                 USER,
@@ -67,6 +79,7 @@ impl Postgres {
                 "--no-locale",
                 "--auth=scram-sha-256",
             ])
+            .args(extra)
             .arg(format!("--pwfile={}", pwfile.display()));
         let result = run("postgres", cmd, logs).await;
         let _ = std::fs::remove_file(&pwfile);

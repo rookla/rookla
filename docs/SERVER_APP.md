@@ -128,6 +128,14 @@ Release builds check for a new version on start and ask before
 installing it. The server stops cleanly first; database changes are
 applied automatically when it starts again.
 
+When an update brings a new major version of PostgreSQL, the first start
+upgrades the database: the app downloads the previous PostgreSQL version
+(checked against a pinned SHA-256 sum), copies the data into a new
+database with `pg_upgrade` and removes the old copy once the new one runs.
+This needs an internet connection and, for a moment, about twice the
+database's disk space. If it fails, the old database stays as it was and
+the error is shown on the dashboard.
+
 ## Where things are
 
 | What | Where |

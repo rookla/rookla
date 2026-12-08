@@ -13,6 +13,7 @@ pub mod edge;
 pub mod host;
 pub mod logs;
 pub mod paths;
+pub mod pg_upgrade;
 pub mod postgres;
 pub mod process;
 pub mod selftest;

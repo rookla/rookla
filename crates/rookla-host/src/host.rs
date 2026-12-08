@@ -14,6 +14,7 @@ use crate::backup::{self, BackupInfo};
 use crate::edge::{self, Edge, EdgeConfig, TlsSource, TlsStatus};
 use crate::logs::Logs;
 use crate::paths::{Binaries, Layout};
+use crate::pg_upgrade;
 use crate::postgres::{self, Postgres};
 use crate::process::{self, command, Managed};
 use crate::selftest::{self, Check};
@@ -218,8 +219,10 @@ impl Host {
         process::kill_stale(&run_dir, "livekit", "livekit-server", &self.logs).await;
 
         let pg = self.postgres(&settings);
+        pg_upgrade::upgrade_if_needed(&pg, &self.logs).await?;
         pg.init_if_needed(&self.logs).await?;
         pg.start(&self.logs).await?;
+        pg_upgrade::remove_leftovers(&pg, &self.logs);
 
         let result = self.start_services(&settings, pg.clone()).await;
         if result.is_err() {
@@ -627,8 +630,10 @@ impl Host {
                 }
             };
             let pg = self.postgres(&current);
+            pg_upgrade::upgrade_if_needed(&pg, &self.logs).await?;
             pg.init_if_needed(&self.logs).await?;
             pg.start(&self.logs).await?;
+            pg_upgrade::remove_leftovers(&pg, &self.logs);
             let restored = backup::restore(&self.layout, &pg, &current, archive, &self.logs).await;
             let _ = pg.stop(&self.logs).await;
             restored

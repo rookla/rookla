@@ -83,6 +83,15 @@ latest release (written by the job, signed with the same updater key as
 the desktop app). The versions of PostgreSQL and LiveKit are pinned at the
 top of the script.
 
+Minor PostgreSQL updates are drop-in. When `POSTGRES_VERSION` moves to a
+new major version, set `PREVIOUS_POSTGRES_VERSION` to the release that was
+bundled until then: the script pins its download URL and SHA-256 sum in
+`sidecars/postgres/upgrade.json`, and the app migrates existing clusters
+with `pg_upgrade` on first start (`crates/rookla-host/src/pg_upgrade.rs`).
+Installations more than one major version behind have to update through
+an app release in between (or restore a backup into a new setup), so
+don't skip a major version between two releases.
+
 ## Self-update of the desktop app
 
 Release builds check for a newer version on start and ask before
