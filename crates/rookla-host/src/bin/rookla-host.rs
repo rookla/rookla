@@ -135,16 +135,23 @@ async fn main() -> Result<()> {
             if no_upnp {
                 settings.upnp = false;
             }
-            settings.setup_done = true;
+            // Done once `run --admin-password` created the operator.
+            settings.setup_done = settings.admin_ready();
             host.configure(settings).await?;
             println!("saved {}", host.layout().settings().display());
         }
         ["run"] => {
             host.start().await?;
             if let Some(pw) = password {
-                if !host.admin_exists().await? {
-                    host.create_admin(&pw).await?;
+                host.ensure_admin(&pw).await?;
+                if let Some(mut settings) = host.settings()? {
+                    if !settings.setup_done {
+                        settings.setup_done = true;
+                        settings.save(&host.layout().settings())?;
+                    }
                 }
+            } else if host.settings()?.is_some_and(|s| !s.admin_ready()) {
+                println!("no operator account yet: run again with --admin-password");
             }
             let status = host.status().await;
             println!("running at {}", status.public_url.unwrap_or_default());

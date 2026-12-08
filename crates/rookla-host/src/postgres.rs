@@ -151,25 +151,99 @@ impl Postgres {
         run("postgres", cmd, logs).await
     }
 
-    /// Replaces the Rookla database with a dump. The server must be stopped.
-    pub async fn restore(&self, file: &Path, logs: &Logs) -> Result<()> {
+    /// Imports a dump into a side database ([`RESTORE_DATABASE`]); the
+    /// live database stays untouched. Swap it in with [`Self::swap_in`].
+    pub async fn restore_side(&self, file: &Path, logs: &Logs) -> Result<()> {
         {
             let mut conn = PgConnection::connect(&self.url("postgres")).await?;
-            sqlx::query(AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)"
-            )))
-            .execute(&mut conn)
-            .await?;
-            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
+            drop_database(&mut conn, RESTORE_DATABASE).await?;
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {RESTORE_DATABASE}")))
                 .execute(&mut conn)
                 .await?;
         }
         let mut cmd = self.pg("pg_restore");
         cmd.args(["-h", "127.0.0.1", "-p", &self.port.to_string(), "-U", USER])
-            .args(["--no-owner", "--exit-on-error", "-d", DATABASE])
+            .args(["--no-owner", "--exit-on-error", "-d", RESTORE_DATABASE])
             .arg(file);
-        run("postgres", cmd, logs).await
+        let result = run("postgres", cmd, logs).await;
+        if result.is_err() {
+            if let Ok(mut conn) = PgConnection::connect(&self.url("postgres")).await {
+                let _ = drop_database(&mut conn, RESTORE_DATABASE).await;
+            }
+        }
+        result
     }
+
+    /// Makes the restored side database the live one; the previous live
+    /// database is kept as [`PREVIOUS_DATABASE`] until
+    /// [`Self::drop_previous`] (or [`Self::swap_back`] on failure). The
+    /// server must be stopped.
+    pub async fn swap_in(&self) -> Result<()> {
+        let mut conn = PgConnection::connect(&self.url("postgres")).await?;
+        drop_database(&mut conn, PREVIOUS_DATABASE).await?;
+        if database_exists(&mut conn, DATABASE).await? {
+            rename_database(&mut conn, DATABASE, PREVIOUS_DATABASE).await?;
+        }
+        if let Err(e) = rename_database(&mut conn, RESTORE_DATABASE, DATABASE).await {
+            if database_exists(&mut conn, PREVIOUS_DATABASE).await? {
+                rename_database(&mut conn, PREVIOUS_DATABASE, DATABASE).await?;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Undoes [`Self::swap_in`]: the previous database becomes the live
+    /// one again and the restored one is dropped.
+    pub async fn swap_back(&self) -> Result<()> {
+        let mut conn = PgConnection::connect(&self.url("postgres")).await?;
+        anyhow::ensure!(
+            database_exists(&mut conn, PREVIOUS_DATABASE).await?,
+            "the previous database is gone"
+        );
+        drop_database(&mut conn, DATABASE).await?;
+        rename_database(&mut conn, PREVIOUS_DATABASE, DATABASE).await
+    }
+
+    /// Drops the database [`Self::swap_in`] kept.
+    pub async fn drop_previous(&self) -> Result<()> {
+        let mut conn = PgConnection::connect(&self.url("postgres")).await?;
+        drop_database(&mut conn, PREVIOUS_DATABASE).await
+    }
+}
+
+/// Where a backup is imported before it replaces the live database.
+pub const RESTORE_DATABASE: &str = "rookla_restore";
+/// The live database while a restore finishes.
+pub const PREVIOUS_DATABASE: &str = "rookla_before_restore";
+
+async fn database_exists(conn: &mut PgConnection, name: &str) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+            .bind(name)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+// The names are the constants above, never user input.
+async fn drop_database(conn: &mut PgConnection, name: &str) -> Result<()> {
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn rename_database(conn: &mut PgConnection, from: &str, to: &str) -> Result<()> {
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER DATABASE {from} RENAME TO {to}"
+    )))
+    .execute(conn)
+    .await
+    .with_context(|| format!("renaming database {from} to {to}"))?;
+    Ok(())
 }
 
 /// The last `n` lines of a text file.

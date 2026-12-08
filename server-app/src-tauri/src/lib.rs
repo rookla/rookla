@@ -195,13 +195,11 @@ async fn setup(app: AppHandle, host: State<'_, Host>, req: SetupRequest) -> CmdR
     host.start()
         .await
         .map_err(|e| CmdError::new("start_failed", format!("{e:#}")))?;
-    if !host.admin_exists().await? {
-        if let Err(e) = host.create_admin(&req.password).await {
-            return Err(match e {
-                rookla_host::host::AdminError::Api(code, msg) => CmdError::new(&code, msg),
-                rookla_host::host::AdminError::Other(msg) => CmdError::new("failed", msg),
-            });
-        }
+    if let Err(e) = host.ensure_admin(&req.password).await {
+        return Err(match e {
+            rookla_host::host::AdminError::Api(code, msg) => CmdError::new(&code, msg),
+            rookla_host::host::AdminError::Other(msg) => CmdError::new("failed", msg),
+        });
     }
     if let Some(mut settings) = host.settings()? {
         settings.setup_done = true;

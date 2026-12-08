@@ -13,6 +13,10 @@ use crate::settings::Settings;
 
 const PREFIX: &str = "rookla-backup-";
 const AUTO_SUFFIX: &str = "-auto";
+/// The server's signing key inside its data directory (`keys.rs`).
+const KEY_FILE: &str = "signing.key";
+/// Format 2 adds the signing key fingerprint.
+const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -21,6 +25,10 @@ pub struct Manifest {
     /// RFC 3339.
     pub created_at: String,
     pub app_version: String,
+    /// SHA-256 of the server's signing key file (hex): restore checks that
+    /// the archive brings back the same server identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,20 +66,24 @@ pub async fn create(
         if automatic { AUTO_SUFFIX } else { "" }
     );
     let target = dir.join(&name);
+    let server_data = layout.server_data();
+    // Without the key a restore would come back as a different server.
+    let signing_key = key_fingerprint(&server_data.join(KEY_FILE))
+        .context("the server has no signing key yet (start it once first)")?;
     let dump = dir.join(format!(".{stamp}.dump"));
     logs.push("host", format!("backup: dumping the database to {name}"));
     pg.dump(&dump, logs).await?;
 
     let manifest = Manifest {
-        format: 1,
+        format: FORMAT,
         server_name: settings.server_name(),
         created_at: now
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_default(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        signing_key: Some(signing_key),
     };
     let settings_json = serde_json::to_vec_pretty(settings)?;
-    let server_data = layout.server_data();
     let partial = dir.join(format!(".{name}.partial"));
     let partial2 = partial.clone();
     let dump2 = dump.clone();
@@ -86,9 +98,7 @@ pub async fn create(
         )?;
         append_bytes(&mut tar, "settings.json", &settings_json)?;
         tar.append_path_with_name(&dump2, "database.dump")?;
-        if server_data.exists() {
-            tar.append_dir_all("server", &server_data)?;
-        }
+        tar.append_dir_all("server", &server_data)?;
         tar.into_inner()?
             .into_inner()
             .map_err(|e| e.into_error())?
@@ -180,9 +190,22 @@ pub fn manifest(archive: &Path) -> Result<Manifest> {
     anyhow::bail!("not a Rookla backup (no manifest)")
 }
 
+/// SHA-256 (hex) of a signing key file.
+fn key_fingerprint(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let key = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let digest = Sha256::digest(key.trim_ascii());
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Restores an archive. The database must run and the server must be
 /// stopped. Returns the restored settings; the database password of the
 /// current installation is kept, since it belongs to this cluster.
+///
+/// Nothing of the current installation changes until the archive is
+/// unpacked, its signing key checked and its dump imported into a side
+/// database. Then the databases and the server files are swapped; a failure
+/// after that puts the previous ones back.
 pub async fn restore(
     layout: &Layout,
     pg: &Postgres,
@@ -192,15 +215,29 @@ pub async fn restore(
 ) -> Result<Settings> {
     let manifest = manifest(archive)?;
     anyhow::ensure!(
-        manifest.format == 1,
+        (1..=FORMAT).contains(&manifest.format),
         "unsupported backup format {}",
         manifest.format
     );
     let staging = layout.root.join(".restore");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
+    let result = restore_staged(layout, pg, current, archive, &manifest, &staging, logs).await;
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+async fn restore_staged(
+    layout: &Layout,
+    pg: &Postgres,
+    current: &Settings,
+    archive: &Path,
+    manifest: &Manifest,
+    staging: &Path,
+    logs: &Logs,
+) -> Result<Settings> {
     let archive = archive.to_owned();
-    let staging2 = staging.clone();
+    let staging2 = staging.to_owned();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let file = std::fs::File::open(&archive)?;
         let mut tar = tar::Archive::new(file);
@@ -211,6 +248,15 @@ pub async fn restore(
     .await
     .context("restore task")??;
 
+    let restored = staging.join("server");
+    let fingerprint = key_fingerprint(&restored.join(KEY_FILE))
+        .context("the backup has no server signing key")?;
+    if let Some(expected) = &manifest.signing_key {
+        anyhow::ensure!(
+            *expected == fingerprint,
+            "the signing key in the backup doesn't match its manifest"
+        );
+    }
     let mut settings: Settings =
         serde_json::from_slice(&std::fs::read(staging.join("settings.json"))?)
             .context("settings in the backup")?;
@@ -221,23 +267,50 @@ pub async fn restore(
         "host",
         format!("restoring the backup of {}", manifest.created_at),
     );
-    pg.restore(&staging.join("database.dump"), logs).await?;
+    pg.restore_side(&staging.join("database.dump"), logs)
+        .await
+        .context("importing the database dump")?;
+    pg.swap_in().await?;
 
     let server_data = layout.server_data();
     let old = layout.root.join(".server-before-restore");
-    let _ = std::fs::remove_dir_all(&old);
-    if server_data.exists() {
-        std::fs::rename(&server_data, &old)?;
+    let swapped = (|| -> Result<()> {
+        let _ = std::fs::remove_dir_all(&old);
+        if server_data.exists() {
+            std::fs::rename(&server_data, &old)?;
+        }
+        if let Err(e) = std::fs::rename(&restored, &server_data) {
+            if old.exists() {
+                std::fs::rename(&old, &server_data)?;
+            }
+            return Err(e.into());
+        }
+        if let Err(e) = settings.save(&layout.settings()) {
+            std::fs::rename(&server_data, &restored)?;
+            if old.exists() {
+                std::fs::rename(&old, &server_data)?;
+            }
+            return Err(e);
+        }
+        Ok(())
+    })();
+    if let Err(e) = swapped {
+        if let Err(back) = pg.swap_back().await {
+            logs.push(
+                "host",
+                format!("restore: putting the previous database back failed: {back:#}"),
+            );
+        }
+        return Err(e.context("replacing the server files"));
     }
-    let restored = staging.join("server");
-    if restored.exists() {
-        std::fs::rename(&restored, &server_data)?;
-    } else {
-        std::fs::create_dir_all(&server_data)?;
+
+    if let Err(e) = pg.drop_previous().await {
+        logs.push(
+            "host",
+            format!("restore: dropping the previous database failed: {e:#}"),
+        );
     }
     let _ = std::fs::remove_dir_all(&old);
-    let _ = std::fs::remove_dir_all(&staging);
-    settings.save(&layout.settings())?;
     logs.push("host", "backup restored");
     Ok(settings)
 }
