@@ -215,6 +215,7 @@
     "device_exists": "This device is already registered.",
     "invalid_key_package": "Invalid encryption key.",
     "e2ee_unavailable": "Encryption is not ready yet.",
+    "e2ee_membership": "Couldn't update who can read this conversation. Please try again.",
     "no_group": "Encryption for this conversation is not set up yet.",
     "backup_version": "The key backup was replaced. Reload the page.",
     "not_connected": "Not connected to the server of this conversation.",

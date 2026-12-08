@@ -215,6 +215,7 @@
     "device_exists": "Dieses Gerät ist bereits registriert.",
     "invalid_key_package": "Ungültiger Verschlüsselungsschlüssel.",
     "e2ee_unavailable": "Die Verschlüsselung ist noch nicht bereit.",
+    "e2ee_membership": "Es konnte nicht aktualisiert werden, wer diese Unterhaltung lesen kann. Bitte versuche es erneut.",
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
     "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
