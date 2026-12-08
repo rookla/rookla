@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { Message } from "../api/types";
+import { hasPermission, Permission, type Message } from "../api/types";
 import { resolveMessages } from "../e2ee/payload";
 import { keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useE2ee } from "../store/e2ee";
@@ -41,6 +41,8 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
   const local = !!channel.encrypted || !guildKey;
   const members = useGuildMembers(guildKey ?? "");
   const channels = useChat((s) => (guildKey ? s.guilds[guildKey]?.channels : undefined));
+  const guildPerms = useChat((s) => (guildKey ? s.guilds[guildKey]?.my_permissions : undefined));
+  const dmOpen = useChat((s) => channel.key in s.dms);
   const history = useChat((s) => s.messages[channel.key]);
   const decrypted = useE2ee((s) => s.decrypted);
   const [query, setQuery] = useState("");
@@ -138,6 +140,16 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
 
   const channelName = (id: string) => channels?.find((c) => c.id === id)?.name ?? "?";
 
+  // Results stay on screen while permissions change: show only hits from
+  // channels I can still see and read the history of.
+  const readable = (channelId: string) => {
+    if (!guildKey) return dmOpen;
+    const c = channels?.find((x) => x.id === channelId);
+    const perms = c?.my_permissions ?? guildPerms;
+    return !!c && !!perms && hasPermission(perms, Permission.READ_HISTORY);
+  };
+  const shown = hits?.filter((hit) => readable(hit.message.channel_id)) ?? null;
+
   return (
     <Modal title={t("search.title")} onClose={onClose} wide>
       <div className="stack">
@@ -175,14 +187,14 @@ export function SearchModal({ channel, onClose }: { channel: ChannelEntry; onClo
         </form>
         <p className="muted small">{local ? t("search.localHint") : t("search.serverHint")}</p>
         {error && <p className="error small">{error}</p>}
-        {hits !== null && (
+        {shown !== null && (
           <p className="muted small" aria-live="polite">
-            {hits.length === 0 ? t("search.none") : t("search.count", { count: hits.length, more: more ? "+" : "" })}
+            {shown.length === 0 ? t("search.none") : t("search.count", { count: shown.length, more: more ? "+" : "" })}
           </p>
         )}
-        {hits && hits.length > 0 && (
+        {shown && shown.length > 0 && (
           <ul className="search-results">
-            {hits.map((hit) => (
+            {shown.map((hit) => (
               <li key={hit.message.id}>
                 <button type="button" className="search-hit" onClick={() => open(hit)}>
                   <span className="search-hit-meta">

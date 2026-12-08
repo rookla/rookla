@@ -471,21 +471,25 @@ export function ChatView() {
     const state = useChat.getState();
     const current = state.messages[channel.key];
     if (current?.loading || current?.hasMore === false) return;
+    // A page requested before a reconnect is dropped when it arrives after.
+    const generation = state.generations[channel.server] ?? 0;
     state.setLoading(channel.key, true);
     prevHeight.current = listRef.current?.scrollHeight ?? 0;
     try {
       const before = current?.items[0]?.id;
       const page = await api.history(channel.id, before, PAGE_SIZE);
-      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE);
+      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE, generation);
     } catch {
-      useChat.getState().setLoading(channel.key, false);
+      useChat.getState().historyFailed(channel.key, generation);
     }
   }, [api, channel]);
 
-  // Initial load when a channel is opened. The component is keyed by
-  // channel id, so local state (draft, errors, scroll) resets per channel.
+  // Initial load when a channel is opened (again after a failed load). The
+  // component is keyed by channel id, so local state (draft, errors,
+  // scroll) resets per channel.
   useEffect(() => {
-    if (channel && !useChat.getState().messages[channel.key]) void loadOlder();
+    const entry = channel && useChat.getState().messages[channel.key];
+    if (channel && (!entry || entry.failed)) void loadOlder();
   }, [channel, loadOlder]);
 
   // Jump to a message (from search): load older pages until it's there.
@@ -702,6 +706,8 @@ export function ChatView() {
     ? null
     : e2eeStatus === "locked"
       ? t("e2ee.lockedTab")
+      : e2eeStatus === "unsupported"
+      ? t("e2ee.unsupported")
       : e2eeStatus === "error"
         ? t("e2ee.unavailable")
         : channelStatus?.status === "error"
@@ -724,7 +730,7 @@ export function ChatView() {
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
         setDragging(false);
-        addFiles(e.dataTransfer.files);
+        if (!sending) addFiles(e.dataTransfer.files);
       }}
     >
       <header className="chat-header">
@@ -810,6 +816,14 @@ export function ChatView() {
           </p>
         )}
         {history?.loading && <p className="muted center">{t("common.loading")}</p>}
+        {history?.failed && !history.loading && (
+          <p className="muted center">
+            {t("chat.historyFailed")}{" "}
+            <button type="button" className="link-button" onClick={() => void loadOlder()}>
+              {t("chat.retry")}
+            </button>
+          </p>
+        )}
         <ul>
           {items.map((d, i) => {
             const m = d.message;
@@ -879,11 +893,15 @@ export function ChatView() {
             targets={targets}
             context={context}
             guildKey={guildKey}
-            disabled={sending}
+            // Read-only, not disabled: a disabled field drops focus, and the
+            // next message would need a click first.
+            readOnly={sending}
+            aria-busy={sending}
             onPaste={(e) => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
-                addFiles(e.clipboardData.files);
+                // The send in progress clears the pending files when it's done.
+                if (!sending) addFiles(e.clipboardData.files);
               }
             }}
             trailing={

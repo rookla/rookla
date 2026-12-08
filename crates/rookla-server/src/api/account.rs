@@ -75,12 +75,15 @@ pub async fn update_me(
     require_local(&state, me).await?;
     if let Some(name) = req.display_name.as_deref() {
         let name = validate_text(name, limits::DISPLAY_NAME_MAX, "display_name")?;
+        let mut tx = state.db.begin().await?;
         sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
             .bind(db_id(me))
             .bind(name)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
-        super::users::profile_changed(&state, me).await?;
+        let queued = crate::federation::queue_profile(&mut tx, &state, me).await?;
+        tx.commit().await?;
+        super::users::profile_changed(&state, me, queued).await?;
     }
     Ok(Json(load_user(&state, me).await?))
 }

@@ -367,8 +367,19 @@ impl Host {
             )
             .env("ROOKLA_DATA_DIR", &data)
             .env("DATABASE_URL", pg.url(postgres::DATABASE))
-            .env("ROOKLA_REGISTRATION", settings.registration.as_env())
-            .env("ROOKLA_ADMINS", &settings.admin)
+            .env(
+                "ROOKLA_REGISTRATION",
+                settings.effective_registration().as_env(),
+            )
+            // Operator rights only for the account the host created.
+            .env(
+                "ROOKLA_ADMINS",
+                if settings.admin_ready() {
+                    settings.admin.as_str()
+                } else {
+                    ""
+                },
+            )
             .env("ROOKLA_TRUSTED_PROXY", "127.0.0.1");
         cmd.env("ROOKLA_FEDERATION", settings.federation_mode().as_env())
             .env(
@@ -705,13 +716,27 @@ impl Host {
         Ok(format!("{}/?invite={code}", settings.public_url()))
     }
 
-    /// Creates the operator account (setup wizard).
-    pub async fn create_admin(&self, password: &str) -> Result<(), AdminError> {
-        let settings = self
+    /// Creates the operator account unless the host already did (setup
+    /// wizard, `run --admin-password`). An existing account with the
+    /// operator's name is refused (`username_taken`) rather than adopted.
+    /// Afterwards the server restarts with the operator's rights and the
+    /// configured registration mode.
+    pub async fn ensure_admin(&self, password: &str) -> Result<(), AdminError> {
+        let other = |e: anyhow::Error| AdminError::Other(format!("{e:#}"));
+        let mut settings = self
             .settings()
-            .ok()
-            .flatten()
+            .map_err(other)?
             .ok_or_else(|| AdminError::Other("not set up".into()))?;
+        if settings.admin_ready() {
+            return Ok(());
+        }
+        self.create_admin(&settings, password).await?;
+        settings.admin_created = Some(settings.admin.clone());
+        settings.save(&self.layout.settings()).map_err(other)?;
+        self.restart_server().await.map_err(other)
+    }
+
+    async fn create_admin(&self, settings: &Settings, password: &str) -> Result<(), AdminError> {
         let link = self
             .create_invite(Some(1), Some(1))
             .await
@@ -745,18 +770,29 @@ impl Host {
         ))
     }
 
-    /// Whether the operator account exists.
-    pub async fn admin_exists(&self) -> Result<bool> {
+    /// Restarts only `rookla-server` with the current settings (database,
+    /// LiveKit and the edge keep running).
+    async fn restart_server(&self) -> Result<()> {
+        let _op = self.ops.lock().await;
         let settings = self.settings()?.context("not set up")?;
-        let db = self.db().await?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM users WHERE username = $1 AND home_server IS NULL)",
-        )
-        .bind(&settings.admin)
-        .fetch_one(&db)
-        .await?;
-        db.close().await;
-        Ok(exists)
+        let (old, pg) = {
+            let mut running = self.running.lock().await;
+            let r = running.as_mut().context("the server is not running")?;
+            (r.server.take(), r.pg.clone())
+        };
+        if let Some(old) = old {
+            old.stop().await;
+        }
+        let mut server = self.spawn_server(&settings, &pg)?;
+        let ready = self.wait_for_server(&settings, &mut server).await;
+        // Hand it to the watchdog even when it isn't ready yet.
+        match self.running.lock().await.as_mut() {
+            Some(r) => r.server = Some(server),
+            None => server.stop().await,
+        }
+        ready?;
+        self.logs.push("host", "the Rookla server restarted");
+        Ok(())
     }
 }
 

@@ -11,12 +11,12 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::perms::{TARGET_MEMBER, TARGET_ROLE};
 use super::{
-    channel_access, guild_access, load_channel, ChannelAccess, ChannelRow, GuildAccess,
-    CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
+    channel_access, channel_access_locked, guild_access, load_channel, ChannelAccess, ChannelRow,
+    GuildAccess, CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -341,14 +341,17 @@ pub async fn set_overwrite(
     Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
     Json(req): Json<SetOverwriteRequest>,
 ) -> ApiResult<Json<Channel>> {
-    let ctx = overwrite_access(&state, channel_id, me).await?;
+    // Read, authorize and write under the channel lock, so the decision
+    // still holds when the write happens (also if there was no row yet).
+    let mut tx = state.db.begin().await?;
+    let ctx = overwrite_access(&mut tx, channel_id, me).await?;
     let kind = match req.kind {
         OverwriteKind::Role => {
             let position: i32 =
                 sqlx::query_scalar("SELECT position FROM roles WHERE id = $1 AND guild_id = $2")
                     .bind(db_id(target_id))
                     .bind(db_id(ctx.guild_id))
-                    .fetch_optional(&state.db)
+                    .fetch_optional(&mut *tx)
                     .await?
                     .ok_or_else(|| ApiError::not_found("role"))?;
             if position >= ctx.guild.top_position {
@@ -357,7 +360,7 @@ pub async fn set_overwrite(
             TARGET_ROLE
         }
         OverwriteKind::Member => {
-            let rank = member_rank(&state, ctx.guild_id, target_id)
+            let rank = member_rank(&mut tx, ctx.guild_id, target_id)
                 .await?
                 .ok_or_else(|| ApiError::not_found("member"))?;
             ctx.check_member_rank(me, rank)?;
@@ -374,7 +377,7 @@ pub async fn set_overwrite(
     )
     .bind(db_id(channel_id))
     .bind(db_id(target_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let previous = previous.map_or(0, |(a, d)| (a | d) as u64);
     ctx.check_bits(allow | deny | previous)?;
@@ -390,8 +393,9 @@ pub async fn set_overwrite(
     .bind(kind)
     .bind(allow as i64)
     .bind(deny as i64)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let (allow_s, deny_s) = (allow.to_string(), deny.to_string());
     crate::audit::record(
@@ -415,13 +419,15 @@ pub async fn delete_overwrite(
     AuthUser(me): AuthUser,
     Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
 ) -> ApiResult<Json<Channel>> {
-    let ctx = overwrite_access(&state, channel_id, me).await?;
+    // Same channel lock as `set_overwrite`.
+    let mut tx = state.db.begin().await?;
+    let ctx = overwrite_access(&mut tx, channel_id, me).await?;
     let existing: Option<(i16, i64, i64)> = sqlx::query_as(
         "SELECT target_kind, allow, deny FROM channel_overwrites WHERE channel_id = $1 AND target_id = $2",
     )
     .bind(db_id(channel_id))
     .bind(db_id(target_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((kind, allow, deny)) = existing else {
         return Err(ApiError::not_found("overwrite"));
@@ -430,12 +436,12 @@ pub async fn delete_overwrite(
     if kind == TARGET_ROLE {
         let position: Option<i32> = sqlx::query_scalar("SELECT position FROM roles WHERE id = $1")
             .bind(db_id(target_id))
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
         if position.is_some_and(|p| p >= ctx.guild.top_position) {
             return Err(ApiError::forbidden());
         }
-    } else if let Some(rank) = member_rank(&state, ctx.guild_id, target_id).await? {
+    } else if let Some(rank) = member_rank(&mut tx, ctx.guild_id, target_id).await? {
         // Overwrites of members who left can be cleaned up by anyone allowed.
         ctx.check_member_rank(me, rank)?;
     }
@@ -443,8 +449,9 @@ pub async fn delete_overwrite(
     sqlx::query("DELETE FROM channel_overwrites WHERE channel_id = $1 AND target_id = $2")
         .bind(db_id(channel_id))
         .bind(db_id(target_id))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     crate::audit::record(
         &state,
         ctx.guild_id,
@@ -491,20 +498,21 @@ impl OverwriteContext {
 }
 
 /// Checks MANAGE_ROLES in the channel's guild (at guild level: overwrites
-/// never grant MANAGE_ROLES) and returns the caller's access.
+/// never grant MANAGE_ROLES) and returns the caller's access. Locks the
+/// channel row until `conn`'s transaction ends.
 async fn overwrite_access(
-    state: &AppState,
+    conn: &mut PgConnection,
     channel_id: Snowflake,
     me: Snowflake,
 ) -> ApiResult<OverwriteContext> {
-    let (row, access) = channel_access(state, channel_id, me).await?;
+    let (row, access) = channel_access_locked(&mut *conn, channel_id, me).await?;
     let ChannelAccess::Guild { guild_id, access } = access else {
         return Err(ApiError::bad_request(
             "invalid_channel",
             "DM channels have no overwrites",
         ));
     };
-    let guild = guild_access(&state.db, guild_id, me)
+    let guild = guild_access(&mut *conn, guild_id, me)
         .await?
         .require(Permissions::MANAGE_ROLES)?;
     Ok(OverwriteContext {
@@ -518,11 +526,11 @@ async fn overwrite_access(
 /// A member's highest role position (`i32::MAX` for the owner), or `None`
 /// if the user is not a member.
 async fn member_rank(
-    state: &AppState,
+    conn: &mut PgConnection,
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Option<i32>> {
-    match guild_access(&state.db, guild_id, user_id).await {
+    match guild_access(&mut *conn, guild_id, user_id).await {
         Ok(access) => Ok(Some(access.top_position)),
         Err(err) if err.status == StatusCode::NOT_FOUND => Ok(None),
         Err(err) => Err(err),

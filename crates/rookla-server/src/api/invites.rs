@@ -188,14 +188,31 @@ pub async fn accept(
     tx.commit().await?;
 
     let guild_id = sf(guild_id);
-    let detail = load_guild_detail(&state, guild_id, me).await?;
-    if joined {
+    let loaded = async {
+        let detail = load_guild_detail(&state, guild_id, me).await?;
         let member = load_member(&state, guild_id, me).await?;
-        // GUILD_CREATE first: it subscribes the joining user's gateway
-        // sessions to the guild, so they also receive the MEMBER_ADD.
-        state
-            .bus
-            .publish(Topic::User(me), ServerEvent::GuildCreate(detail.clone()));
+        ApiResult::Ok((detail, member))
+    }
+    .await;
+    let (detail, member) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            // The membership is committed but the event that subscribes
+            // the user's connections can't be built: make them reconnect,
+            // so READY includes the guild.
+            if joined {
+                state.guard.resync_user(me);
+            }
+            return Err(e);
+        }
+    };
+    // GUILD_CREATE first: it subscribes the joining user's gateway sessions
+    // to the guild, so they also receive the MEMBER_ADD. A repeated accept
+    // sends it again, in case the first one never reached them.
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::GuildCreate(detail.clone()));
+    if joined {
         state.bus.publish(
             Topic::Guild(guild_id),
             ServerEvent::MemberAdd { guild_id, member },

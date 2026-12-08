@@ -6,6 +6,7 @@ use reqwest::{Method, StatusCode};
 use rookla_proto::api::{Channel, GuildDetail, Invite, Message, TokenResponse};
 use rookla_proto::federation::FederationTokenResponse;
 use rookla_proto::moderation::{DmPolicy, PrivacySettings};
+use rookla_server::federation::outbox::{self, MAX_ATTEMPTS};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -401,20 +402,33 @@ async fn dm_blocks_are_retried(db: PgPool) {
     .unwrap();
     assert_eq!((attempts, later), (2, true));
 
-    // A is back: the next run delivers the block and empties the queue.
-    sqlx::query("UPDATE federation_outbox SET destination = $1, next_attempt_at = now()")
+    // At the attempt limit the row is parked, not dropped: retried daily.
+    sqlx::query("UPDATE federation_outbox SET attempts = $1, next_attempt_at = now()")
+        .bind(MAX_ATTEMPTS - 1)
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(outbox::flush(&b.state).await.unwrap(), 0);
+    let (attempts, parked): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, next_attempt_at > now() + interval '23 hours' FROM federation_outbox",
+    )
+    .fetch_one(&b.state.db)
+    .await
+    .unwrap();
+    assert_eq!((attempts, parked), (MAX_ATTEMPTS, true));
+
+    // A is back: once it answers, the parked block is due again and the
+    // next run delivers it and empties the queue.
+    sqlx::query("UPDATE federation_outbox SET destination = $1")
         .bind(&a.server_name)
         .execute(&b.state.db)
         .await
         .unwrap();
     let (s, _) = say(&a, &alice, &dm_id).await;
     assert_eq!(s, StatusCode::CREATED, "not delivered yet");
-    assert_eq!(
-        rookla_server::federation::outbox::flush(&b.state)
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(outbox::flush(&b.state).await.unwrap(), 0, "still parked");
+    outbox::wake(&b.state, &a.server_name).await.unwrap();
+    assert_eq!(outbox::flush(&b.state).await.unwrap(), 1);
     let (s, body) = say(&a, &alice, &dm_id).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["code"], "dm_blocked");

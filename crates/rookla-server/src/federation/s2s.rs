@@ -206,5 +206,9 @@ pub async fn verify(
     if !consume_nonce(&state.db, &format!("req:{origin}:{request_id}"), expires).await? {
         return Err(rejected("replayed request"));
     }
+    // The origin is up: resend what we parked for it.
+    if let Err(e) = super::outbox::wake(state, &origin).await {
+        tracing::warn!(%origin, code = e.code, "waking parked S2S notifications failed");
+    }
     Ok(origin)
 }

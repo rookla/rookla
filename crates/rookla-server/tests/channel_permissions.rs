@@ -625,3 +625,208 @@ async fn gateway_filters_private_channels(db: PgPool) {
     assert_quiet(&mut bob_ws).await;
     bob_ws.close(None).await.unwrap();
 }
+
+/// Assigning or removing a role changes the member's channel permissions
+/// through the role's overwrites; a lower-ranked MANAGE_ROLES member must
+/// not give anyone channel rights they lack there.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn role_assignment_respects_channel_overwrites(db: PgPool) {
+    let Setup {
+        srv,
+        alice,
+        bob,
+        gid,
+        staff,
+        ..
+    } = setup(db).await;
+    let carol = srv.register("carol").await;
+    let invite: Invite = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/invites"),
+            &alice.token,
+            Some(json!({})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &carol.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let create_role = |name: &'static str, perms: Permissions| {
+        let (srv, token, gid) = (&srv, alice.token.clone(), gid.clone());
+        async move {
+            let role: Role = srv
+                .ok(
+                    Method::POST,
+                    &format!("/guilds/{gid}/roles"),
+                    &token,
+                    Some(json!({"name": name, "permissions": perms.to_string()})),
+                    StatusCode::CREATED,
+                )
+                .await;
+            role
+        }
+    };
+    let overwrite = |channel: String, target: String, body: Value| {
+        let (srv, token) = (&srv, alice.token.clone());
+        async move {
+            let _: Channel = srv
+                .ok(
+                    Method::PUT,
+                    &format!("/channels/{channel}/overwrites/{target}"),
+                    &token,
+                    Some(body),
+                    StatusCode::OK,
+                )
+                .await;
+        }
+    };
+    let assignment = |method: Method, user: String, role: String, token: String| {
+        let (srv, gid) = (&srv, gid.clone());
+        async move {
+            srv.call(
+                method,
+                &format!("/guilds/{gid}/members/{user}/roles/{role}"),
+                Some(&token),
+                None,
+            )
+            .await
+            .0
+        }
+    };
+    let view = Permissions::VIEW_CHANNELS.to_string();
+    let send = Permissions::SEND_MESSAGES.to_string();
+
+    // New roles go to the bottom: helper > insider > blocked > speaker.
+    let helper = create_role(
+        "helper",
+        Permissions::MANAGE_ROLES | Permissions::VIEW_CHANNELS | Permissions::SEND_MESSAGES,
+    )
+    .await;
+    let insider = create_role("insider", Permissions::NONE).await;
+    let blocked = create_role("blocked", Permissions::NONE).await;
+    let speaker = create_role("speaker", Permissions::NONE).await;
+    let (bob_id, carol_id) = (bob.id.to_string(), carol.id.to_string());
+    assert_eq!(
+        assignment(
+            Method::PUT,
+            bob_id.clone(),
+            helper.id.to_string(),
+            alice.token.clone()
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // `insider` opens the staff channel, which Bob can't see himself.
+    overwrite(
+        staff.id.to_string(),
+        insider.id.to_string(),
+        json!({"kind":"role","allow": view}),
+    )
+    .await;
+    assert_eq!(
+        assignment(
+            Method::PUT,
+            carol_id.clone(),
+            insider.id.to_string(),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Removing `blocked` would open a lounge that is hidden from Bob.
+    let lounge: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &alice.token,
+            Some(json!({"name":"lounge"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    overwrite(
+        lounge.id.to_string(),
+        bob_id.clone(),
+        json!({"kind":"member","deny": view}),
+    )
+    .await;
+    overwrite(
+        lounge.id.to_string(),
+        blocked.id.to_string(),
+        json!({"kind":"role","deny": view}),
+    )
+    .await;
+    assert_eq!(
+        assignment(
+            Method::PUT,
+            carol_id.clone(),
+            blocked.id.to_string(),
+            alice.token.clone()
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        assignment(
+            Method::DELETE,
+            carol_id.clone(),
+            blocked.id.to_string(),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    // Adding it only takes rights away, which is fine.
+    assert_eq!(
+        assignment(
+            Method::PUT,
+            bob_id.clone(),
+            blocked.id.to_string(),
+            bob.token.clone()
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Rights Bob has in a channel can be handed out through a role.
+    let d: GuildDetail = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}"),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let general = d
+        .channels
+        .into_iter()
+        .find(|c| c.name.as_deref() == Some("general"))
+        .unwrap();
+    overwrite(
+        general.id.to_string(),
+        speaker.id.to_string(),
+        json!({"kind":"role","allow": send}),
+    )
+    .await;
+    for method in [Method::PUT, Method::DELETE] {
+        assert_eq!(
+            assignment(
+                method,
+                carol_id.clone(),
+                speaker.id.to_string(),
+                bob.token.clone()
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+    }
+}

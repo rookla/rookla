@@ -255,16 +255,16 @@ pub async fn publish_user_update(state: &AppState, user_id: Snowflake) -> ApiRes
 }
 
 /// A local user changed their profile: tells everyone here and, in the
-/// background, the other servers that know the user.
-pub async fn profile_changed(state: &Arc<AppState>, user_id: Snowflake) -> ApiResult<()> {
-    publish_user_update(state, user_id).await?;
-    let state = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = crate::federation::forward_profile(&state, user_id).await {
-            tracing::warn!(code = e.code, "forwarding profile update failed");
-        }
-    });
-    Ok(())
+/// background, sends the notifications for the other servers that know the
+/// user (queued with [`crate::federation::queue_profile`] in the
+/// transaction that made the change).
+pub async fn profile_changed(
+    state: &Arc<AppState>,
+    user_id: Snowflake,
+    queued: Vec<i64>,
+) -> ApiResult<()> {
+    crate::federation::outbox::send_all(state, queued);
+    publish_user_update(state, user_id).await
 }
 
 pub(crate) async fn fetch_channel(state: &AppState, id: i64) -> ApiResult<ChannelRow> {

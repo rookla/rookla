@@ -37,6 +37,9 @@ pub enum Control {
         user: Snowflake,
         except: Option<Snowflake>,
     },
+    /// Close all connections of a user with RESYNC: their view changed in a
+    /// way the event that would have told them couldn't be built for.
+    Resync { user: Snowflake },
 }
 
 pub struct Guard {
@@ -137,6 +140,11 @@ impl Guard {
         for s in sessions {
             revoked.insert(s, until);
         }
+    }
+
+    /// Makes the user's gateway connections reconnect for a fresh READY.
+    pub fn resync_user(&self, user: Snowflake) {
+        let _ = self.control.send(Control::Resync { user });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Control> {

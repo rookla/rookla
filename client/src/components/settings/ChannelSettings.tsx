@@ -10,6 +10,7 @@ import { filterMembers, MemberFilter, PICKER_MAX } from "../MemberFilter";
 import { useApiFor } from "../../store/session";
 import { errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
+import { rankOf } from "../../roles";
 import { OverwriteGrid } from "./PermissionControls";
 
 type Tab = "overview" | "permissions";
@@ -33,8 +34,9 @@ function useAction() {
 }
 
 function applyChannel(channel: Channel, server: string) {
-  // An overwrite edit can hide the channel from its editor.
-  if (channel.guild_id && channel.my_permissions === null) {
+  // An overwrite edit can hide the channel from its editor; the server then
+  // omits my_permissions, so check for undefined as well as null.
+  if (channel.guild_id && channel.my_permissions == null) {
     useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: channel.guild_id } }, server);
     return;
   }
@@ -157,11 +159,17 @@ function OverwriteEditor({
   targetId,
   kind,
   initial,
+  editable,
+  myPerms,
 }: {
   channel: ChannelEntry;
   targetId: string;
   kind: OverwriteKind;
   initial: { allow: string; deny: string };
+  /** The target ranks below me. */
+  editable: boolean;
+  /** My permissions in this channel: only those bits can be changed. */
+  myPerms: string;
 }) {
   const { t } = useTranslation();
   const api = useApiFor(channel.server);
@@ -172,9 +180,16 @@ function OverwriteEditor({
 
   return (
     <div className="stack">
-      <OverwriteGrid allow={value.allow} deny={value.deny} onChange={setValue} />
+      <OverwriteGrid
+        allow={value.allow}
+        deny={value.deny}
+        onChange={setValue}
+        disabled={!editable}
+        grantable={(name) => hasPermission(myPerms, Permission[name])}
+      />
+      {!editable && <p className="muted small">{t("settings.overwrite.aboveYou")}</p>}
       {error && <p className="error">{error}</p>}
-      <div className="actions">
+      <div className="actions" hidden={!editable}>
         {exists && (
           <button
             type="button"
@@ -211,6 +226,15 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
   const members = useGuildMembers(guild.key) ?? [];
   const overwrites = channel.overwrites ?? [];
   const [filter, setFilter] = useState("");
+  const myId = useChat((s) => s.meByServer[guild.server]?.id);
+  const myRank = rankOf(guild, myId, guild.my_roles);
+  const myPerms = channel.my_permissions ?? guild.my_permissions;
+  // Roles and members ranked below me are the only possible targets.
+  const below = (id: string, kind: OverwriteKind) => {
+    if (kind === "role") return (guild.roles.find((r) => r.id === id)?.position ?? myRank) < myRank;
+    const member = members.find((m) => m.user.id === id);
+    return !!member && rankOf(guild, id, member.roles) < myRank;
+  };
   // Large guilds: names of members with overwrites.
   useEnsureMembers(
     guild.key,
@@ -233,9 +257,10 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
     ...guild.roles
       .slice()
       .sort((a, b) => b.position - a.position)
+      .filter((r) => below(r.id, "role"))
       .map((r) => ({ id: r.id, kind: "role" as const, name: r.name })),
     ...filterMembers(members, filter)
-      .slice()
+      .filter((m) => below(m.user.id, "member"))
       .sort((a, b) => a.user.display_name.localeCompare(b.user.display_name))
       .slice(0, PICKER_MAX)
       .map((m) => ({ id: m.user.id, kind: "member" as const, name: `@${m.user.display_name}` })),
@@ -288,6 +313,8 @@ function Permissions({ guild, channel }: { guild: GuildEntry; channel: ChannelEn
             targetId={selected.id}
             kind={selected.kind}
             initial={{ allow: current?.allow ?? "0", deny: current?.deny ?? "0" }}
+            editable={below(selected.id, selected.kind)}
+            myPerms={myPerms}
           />
         )}
       </div>

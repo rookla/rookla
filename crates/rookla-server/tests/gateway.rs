@@ -105,6 +105,20 @@ async fn delivers_guild_and_dm_events(db: PgPool) {
     let ev = next_event(&mut bob_ws).await;
     assert_eq!(ev["t"], "MEMBER_ADD");
 
+    // Accepting again resends GUILD_CREATE (in case the first was lost),
+    // but no second MEMBER_ADD.
+    let _: GuildDetail = srv
+        .ok(
+            Method::POST,
+            &format!("/invites/{}", invite.code),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "GUILD_CREATE");
+
     // Alice's message reaches Bob, with her nonce echoed.
     let sent: Message = srv
         .ok(

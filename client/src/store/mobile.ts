@@ -61,10 +61,21 @@ if (typeof window !== "undefined") {
   // Android's back button doesn't follow the web view's history reliably;
   // while the content pane is open it returns to the navigation, otherwise
   // the system handles it (leaving the app).
+  // Rotating into the one-pane layout while content is shown: add the history
+  // entry that showContent() would have added, so back returns to the list.
+  query?.addEventListener("change", () => {
+    if (query.matches && usePane.getState().pane === "content" && !ownHistoryEntry()) {
+      history.pushState({ [HISTORY_KEY]: "content" }, "");
+    }
+  });
+
   if (isAndroidApp()) {
     let listener: Promise<PluginListener> | null = null;
-    usePane.subscribe(({ pane }) => {
-      const wanted = pane === "content" && (query?.matches ?? false);
+    // Re-evaluated when the pane changes and when the width crosses the
+    // breakpoint (rotation, resizing), so the handler is never missing or
+    // left active in the two-pane layout.
+    const sync = () => {
+      const wanted = usePane.getState().pane === "content" && (query?.matches ?? false);
       if (wanted && !listener) {
         listener = onBackButtonPress(() => showNav());
         listener.catch((err: unknown) => {
@@ -76,6 +87,8 @@ if (typeof window !== "undefined") {
         listener = null;
         void current.then((l) => l.unregister()).catch(() => {});
       }
-    });
+    };
+    usePane.subscribe(sync);
+    query?.addEventListener("change", sync);
   }
 }

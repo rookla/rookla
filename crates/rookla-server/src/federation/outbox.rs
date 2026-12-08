@@ -1,8 +1,9 @@
 //! Retries for S2S notifications whose destination was unreachable.
 //!
-//! [`deliver`] stores the notification and sends it right away; on failure
+//! [`enqueue`] stores the notification (in the transaction of the change it
+//! announces) and [`send`] sends it right away after the commit; on failure
 //! it stays queued and a background task ([`spawn_background`]) retries due
-//! entries with exponential backoff. A newer notification with the same
+//! entries with exponential backoff, then parks them (see [`MAX_ATTEMPTS`]). A newer notification with the same
 //! dedupe key replaces a queued one, so the latest state wins (e.g. block,
 //! then unblock while the other server is down sends only "unblocked").
 //!
@@ -20,12 +21,17 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use serde::de::IgnoredAny;
 use serde_json::Value;
+use sqlx::PgConnection;
 
 use crate::error::ApiResult;
 use crate::state::{db_id, AppState};
 
-/// Gives up after this many attempts (about two days with the backoff).
+/// After this many attempts (about two days with the backoff) a
+/// notification is parked: it is retried only once a day, and right away
+/// when the destination is reachable again ([`wake`]). It is never dropped,
+/// so a peer that comes back after a long outage still gets the latest state.
 pub const MAX_ATTEMPTS: i32 = 16;
+const PARKED_RETRY_SECS: i64 = 24 * 3600;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 const BATCH: i64 = 50;
 /// How long a worker owns claimed rows before others may retry them.
@@ -43,6 +49,15 @@ pub fn backoff_secs(attempts: i32) -> i64 {
     (60_i64 << exp.min(9)).min(6 * 3600)
 }
 
+/// Seconds to wait after the `attempts`-th failure, parked ones included.
+fn retry_delay_secs(attempts: i32) -> i64 {
+    if attempts >= MAX_ATTEMPTS {
+        PARKED_RETRY_SECS
+    } else {
+        backoff_secs(attempts)
+    }
+}
+
 /// Whether a failure is permanent (retrying won't help).
 fn permanent(status: StatusCode) -> bool {
     status == StatusCode::NOT_FOUND
@@ -55,24 +70,21 @@ async fn post(state: &AppState, destination: &str, path: &str, body: &str) -> Ap
     Ok(())
 }
 
-/// Sends a signed notification now; queues it for retries if that fails.
-/// It replaces any queued older notification with the same key.
-///
-/// The body is stored before it is sent, and only the holder of the row's
-/// claim sends it, so notifications for one key never race each other: if
-/// another call or a worker is already sending, the new body waits in the
-/// row and the claim holder sends it next.
-pub async fn deliver(
+/// Queues a signed notification in the caller's transaction, replacing any
+/// queued older one with the same key. Queue it in the transaction that
+/// makes the change it announces, so a crash can't commit one without the
+/// other; after the commit, [`send`] (or [`send_all`]) delivers it right
+/// away, and otherwise the background worker does.
+pub async fn enqueue(
+    conn: &mut PgConnection,
     state: &AppState,
     destination: &str,
     path: &str,
     dedupe_key: &str,
     body: String,
-) -> ApiResult<()> {
-    let mut tx = state.db.begin().await?;
-    // The upsert locks the row (a concurrent insert waits for this
-    // transaction), so the claim below is decided by one call at a time.
-    let id: i64 = sqlx::query_scalar(
+) -> ApiResult<i64> {
+    // A parked row starts over: the new body deserves its own attempts.
+    Ok(sqlx::query_scalar(
         "INSERT INTO federation_outbox
              (id, destination, path, dedupe_key, body, attempts, next_attempt_at)
          VALUES ($1, $2, $3, $4, $5, 1, now())
@@ -86,31 +98,37 @@ pub async fn deliver(
     .bind(path)
     .bind(dedupe_key)
     .bind(&body)
-    .fetch_one(&mut *tx)
-    .await?;
-    let claimed = sqlx::query(
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Sends a queued notification now, if nobody else is sending it; on
+/// failure it stays queued for the worker.
+///
+/// Only the holder of the row's claim sends it, so notifications for one
+/// key never race each other: if another call or a worker is already
+/// sending, a newer body waits in the row and the claim holder sends it next.
+pub async fn send(state: &AppState, id: i64) -> ApiResult<()> {
+    let claimed: Option<(String, String, String)> = sqlx::query_as(
         "UPDATE federation_outbox SET claimed_until = now() + make_interval(secs => $2)
-         WHERE id = $1 AND (claimed_until IS NULL OR claimed_until <= now())",
+         WHERE id = $1 AND (claimed_until IS NULL OR claimed_until <= now())
+         RETURNING destination, path, body",
     )
     .bind(id)
     .bind(CLAIM_SECS as f64)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    tx.commit().await?;
-    if !claimed {
-        // Someone is sending an older body right now; ours goes out next.
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((destination, mut path, mut body)) = claimed else {
+        // Already delivered, or someone is sending an older body right now
+        // and ours goes out next.
         return Ok(());
-    }
+    };
 
-    let mut path = path.to_owned();
-    let mut body = body;
     // Bounded, so a burst of changes can't keep one request busy; the
     // worker picks up whatever is left.
     for _ in 0..DIRECT_ROUNDS {
-        match post(state, destination, &path, &body).await {
-            Ok(_) => {}
+        match post(state, &destination, &path, &body).await {
+            Ok(_) => wake(state, &destination).await?,
             Err(err) if permanent(err.status) => {
                 tracing::info!(%destination, path, code = err.code, "S2S notification refused");
             }
@@ -153,6 +171,43 @@ pub async fn deliver(
     release(state, id).await
 }
 
+/// Sends queued notifications in order and waits for that; whatever fails
+/// stays queued for the worker.
+pub async fn send_now(state: &AppState, ids: &[i64]) {
+    for &id in ids {
+        if let Err(e) = send(state, id).await {
+            tracing::warn!(code = e.code, "sending a queued S2S notification failed");
+        }
+    }
+}
+
+/// Like [`send_now`], in the background.
+pub fn send_all(state: &Arc<AppState>, ids: Vec<i64>) {
+    if ids.is_empty() {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move { send_now(&state, &ids).await });
+}
+
+/// `destination` answered (a delivery went through or it sent us a signed
+/// request): parked notifications for it are due again.
+pub async fn wake(state: &AppState, destination: &str) -> ApiResult<()> {
+    let woken = sqlx::query(
+        "UPDATE federation_outbox SET attempts = 1, next_attempt_at = now()
+         WHERE destination = $1 AND attempts >= $2",
+    )
+    .bind(destination)
+    .bind(MAX_ATTEMPTS)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if woken > 0 {
+        tracing::info!(%destination, woken, "server reachable again, resending parked S2S notifications");
+    }
+    Ok(())
+}
+
 /// Retries due notifications once. Returns how many were delivered.
 pub async fn flush(state: &AppState) -> ApiResult<usize> {
     // Claim due rows, so parallel workers don't send them twice.
@@ -185,7 +240,7 @@ pub async fn flush(state: &AppState) -> ApiResult<usize> {
             )
             .bind(id)
             .bind(&body)
-            .bind(backoff_secs(attempts) as f64)
+            .bind(retry_delay_secs(attempts) as f64)
             .execute(&state.db)
             .await?;
             release(state, id).await?;
@@ -195,27 +250,30 @@ pub async fn flush(state: &AppState) -> ApiResult<usize> {
         let done = match &result {
             Ok(_) => {
                 delivered += 1;
+                wake(state, &destination).await?;
                 true
             }
             Err(err) => {
                 if !permanent(err.status) {
                     unreachable.insert(destination.clone());
                 }
-                permanent(err.status) || attempts + 1 >= MAX_ATTEMPTS
+                permanent(err.status)
             }
         };
         // Only touch the row if no newer body replaced it meanwhile; a
         // replaced row is released below and sent in the next run.
         if done {
-            if let Err(err) = &result {
-                tracing::warn!(%destination, path, code = err.code, attempts, "giving up on S2S notification");
-            }
             sqlx::query("DELETE FROM federation_outbox WHERE id = $1 AND body = $2")
                 .bind(id)
                 .bind(&body)
                 .execute(&state.db)
                 .await?;
         } else {
+            if attempts + 1 == MAX_ATTEMPTS {
+                if let Err(err) = &result {
+                    tracing::warn!(%destination, path, code = err.code, attempts, "parking S2S notification until the server is reachable again");
+                }
+            }
             sqlx::query(
                 "UPDATE federation_outbox SET attempts = attempts + 1,
                      next_attempt_at = now() + make_interval(secs => $3)
@@ -223,7 +281,7 @@ pub async fn flush(state: &AppState) -> ApiResult<usize> {
             )
             .bind(id)
             .bind(&body)
-            .bind(backoff_secs(attempts + 1) as f64)
+            .bind(retry_delay_secs(attempts + 1) as f64)
             .execute(&state.db)
             .await?;
         }
@@ -268,5 +326,7 @@ mod tests {
         assert_eq!(backoff_secs(5), 960);
         assert_eq!(backoff_secs(10), 6 * 3600);
         assert_eq!(backoff_secs(MAX_ATTEMPTS), 6 * 3600);
+        assert_eq!(retry_delay_secs(MAX_ATTEMPTS - 1), 6 * 3600);
+        assert_eq!(retry_delay_secs(MAX_ATTEMPTS), PARKED_RETRY_SECS);
     }
 }

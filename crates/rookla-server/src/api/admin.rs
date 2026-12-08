@@ -21,7 +21,7 @@ use rookla_proto::Snowflake;
 use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
-use super::reports::{fetch_report, resolve, to_report, ReportRow, REPORT_SELECT};
+use super::reports::{fetch_report, resolve, to_report, ReportRow, Resolver, REPORT_SELECT};
 use crate::audit::{operator, record_operator};
 use crate::auth::tokens::new_refresh_token;
 use crate::auth::{password, AuthUser};
@@ -198,17 +198,8 @@ pub async fn resolve_report(
     if !row.is_escalated() {
         return Err(ApiError::not_found("report"));
     }
-    let report = resolve(&state, row, me, req).await?;
+    let report = resolve(&state, row, me, req, Resolver::Operator).await?;
     tracing::info!(report_id = %report.id, operator = %me, status = ?report.status, "report resolved");
-    let status = format!("{:?}", report.status).to_lowercase();
-    record_operator(
-        &state,
-        me,
-        operator::REPORT_RESOLVE,
-        Some(report.id),
-        &[("status", &status)],
-    )
-    .await;
     Ok(Json(report))
 }
 

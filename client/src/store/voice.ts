@@ -248,7 +248,7 @@ export const useVoice = create<VoiceState>((set, get) => {
       clearTimeout(pttRelease);
       set({ ...idle });
       if (room) {
-        (await loadLiveKit()).clearAudio();
+        (await loadLiveKit()).clearAudio(room);
         await room.disconnect().catch(() => {});
       }
     },

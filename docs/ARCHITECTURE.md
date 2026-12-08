@@ -95,7 +95,9 @@ port 443.
 - Message storage sits behind a `MessageStore` trait so a wide-column store
   (ScyllaDB) can replace Postgres for very large deployments.
 - Delivery to remote home servers uses a **federation outbox** with retries
-  and exponential backoff.
+  and exponential backoff. Notifications are queued in the transaction of
+  the change they announce and are never dropped for being undeliverable:
+  after about two days they are parked and resent once the peer is back.
 
 ## Security principles
 

@@ -85,6 +85,7 @@ if [ -f .env ]; then
   . ./.env
   set +a
 fi
+PREVIOUS_VERSION=${ROOKLA_VERSION:-}
 
 # ------------------------------------------------------------- questions
 
@@ -359,8 +360,29 @@ if $PULL; then
 fi
 docker compose up -d --remove-orphans
 
+# The server runs its database migrations on start; wait until it answers
+# (asked from the Caddy container, the server image has no shell) so a
+# failed start or migration is reported here instead of going unnoticed.
+say "Waiting for the server to start…"
+tries=0
+until docker compose exec -T caddy wget -q -O /dev/null http://rookla:8080/health > /dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 60 ]; then
+    say ""
+    say "The server didn't become ready within two minutes. Its last log lines:"
+    docker compose logs --tail=40 rookla >&2 || true
+    if [ -n "$PREVIOUS_VERSION" ] && [ "$PREVIOUS_VERSION" != "$ROOKLA_VERSION" ]; then
+      say "To go back to $PREVIOUS_VERSION: restore the backup made before this update (a newer"
+      say "version may already have migrated the database), set ROOKLA_VERSION=$PREVIOUS_VERSION"
+      say "in $DIR/.env and run 'docker compose up -d' there."
+    fi
+    die "Rookla isn't running. See 'docker compose logs rookla' in $DIR."
+  fi
+  sleep 2
+done
+
 say ""
-say "Rookla is starting at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"
+say "Rookla is running at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"
 if [ "$ROOKLA_REGISTRATION" = invite ]; then
   say "  1. Create an invite for yourself:  cd $DIR && docker compose exec rookla rookla-server invite"
   say "     open the printed link and register the user \"$ROOKLA_ADMIN\" (the operator)."

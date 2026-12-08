@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 
+import { ApiError } from "../api/client";
 import type { LinkPreview } from "../api/types";
 import { useSession } from "./session";
 
@@ -46,38 +47,65 @@ export function usePreviewsEnabled(encryptedChannel: boolean): boolean {
   return usePreviewPrefs((s) => s.enabled && (!encryptedChannel || s.encrypted));
 }
 
+// Keyed by home server and URL. Only definite answers are cached: "no
+// preview" (404) is, a failed request (offline, server error) isn't, so
+// the next render tries again.
 const previews = new Map<string, Promise<LinkPreview | null>>();
 const images = new Map<string, Promise<string | null>>();
+/** Object URLs handed out for preview images, released on sign-out. */
+const objectUrls = new Set<string>();
+
+/** Forgets every cached preview and releases the image object URLs. */
+export function clearPreviewCache(): void {
+  previews.clear();
+  images.clear();
+  for (const url of objectUrls) URL.revokeObjectURL(url);
+  objectUrls.clear();
+}
+
+// A different (or no) home account must not see the previous one's cache.
+useSession.subscribe((s, prev) => {
+  if (s.api !== prev.api) clearPreviewCache();
+});
 
 function homeApi() {
   return useSession.getState().api;
 }
 
-/** The preview of a URL (cached for the session); null if none. */
-export function loadPreview(url: string): Promise<LinkPreview | null> {
-  let p = previews.get(url);
+/** Caches `load()` under `key`; a failure other than 404 is not kept. */
+function cached<T>(cache: Map<string, Promise<T | null>>, key: string, load: () => Promise<T | null>) {
+  let p = cache.get(key);
   if (!p) {
-    const api = homeApi();
-    if (!api) return Promise.resolve(null);
-    p = api.linkPreview(url).catch(() => null);
-    previews.set(url, p);
+    const pending: Promise<T | null> = load().catch((err: unknown) => {
+      if (!(err instanceof ApiError && err.status === 404) && cache.get(key) === pending) cache.delete(key);
+      return null;
+    });
+    p = pending;
+    cache.set(key, p);
   }
   return p;
 }
 
+/** The preview of a URL (cached for the session); null if none. */
+export function loadPreview(url: string): Promise<LinkPreview | null> {
+  const api = homeApi();
+  if (!api) return Promise.resolve(null);
+  return cached(previews, `${api.serverName}|${url}`, () => api.linkPreview(url));
+}
+
 /** An object URL of a preview image loaded through the home server. */
 export function loadPreviewImage(url: string): Promise<string | null> {
-  let p = images.get(url);
-  if (!p) {
-    const api = homeApi();
-    if (!api) return Promise.resolve(null);
-    p = api
-      .linkPreviewImage(url)
-      .then((blob) => (blob.type.startsWith("image/") ? URL.createObjectURL(blob) : null))
-      .catch(() => null);
-    images.set(url, p);
-  }
-  return p;
+  const api = homeApi();
+  if (!api) return Promise.resolve(null);
+  return cached(images, `${api.serverName}|${url}`, async () => {
+    const blob = await api.linkPreviewImage(url);
+    if (!blob.type.startsWith("image/")) return null;
+    // Signed out while loading: don't hand out (and leak) a new URL.
+    if (homeApi() !== api) return null;
+    const objectUrl = URL.createObjectURL(blob);
+    objectUrls.add(objectUrl);
+    return objectUrl;
+  });
 }
 
 function useLoaded<T>(key: string | null, loader: (key: string) => Promise<T | null>): T | null {
