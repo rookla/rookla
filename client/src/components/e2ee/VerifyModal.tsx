@@ -41,14 +41,21 @@ function QrScanner({ onScan, onError }: { onScan: (text: string) => void; onErro
     let stream: MediaStream | null = null;
     let timer: number | undefined;
     let stopped = false;
+    const release = (media: MediaStream) => media.getTracks().forEach((track) => track.stop());
+    // Started on its own so a stream that arrives after unmount, or after the
+    // decoder failed to load, is still stopped.
+    const camera = navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then((media) => {
+      if (stopped) release(media);
+      else stream = media;
+      return media;
+    });
     void (async () => {
       try {
-        const [{ default: jsQR }, media] = await Promise.all([
-          import("jsqr"),
-          navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }),
-        ]);
-        stream = media;
-        if (stopped || !video.current) return;
+        const [{ default: jsQR }, media] = await Promise.all([import("jsqr"), camera]);
+        if (stopped || !video.current) {
+          release(media);
+          return;
+        }
         video.current.srcObject = media;
         await video.current.play();
         const canvas = document.createElement("canvas");
@@ -70,13 +77,14 @@ function QrScanner({ onScan, onError }: { onScan: (text: string) => void; onErro
         };
         tick();
       } catch {
+        if (stream) release(stream);
         if (!stopped) onErrorRef.current(t("verify.cameraError"));
       }
     })();
     return () => {
       stopped = true;
       window.clearTimeout(timer);
-      stream?.getTracks().forEach((track) => track.stop());
+      if (stream) release(stream);
     };
   }, [t]);
 

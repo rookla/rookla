@@ -724,7 +724,7 @@ export function ChatView() {
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
         setDragging(false);
-        addFiles(e.dataTransfer.files);
+        if (!sending) addFiles(e.dataTransfer.files);
       }}
     >
       <header className="chat-header">
@@ -879,11 +879,15 @@ export function ChatView() {
             targets={targets}
             context={context}
             guildKey={guildKey}
-            disabled={sending}
+            // Read-only, not disabled: a disabled field drops focus, and the
+            // next message would need a click first.
+            readOnly={sending}
+            aria-busy={sending}
             onPaste={(e) => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
-                addFiles(e.clipboardData.files);
+                // The send in progress clears the pending files when it's done.
+                if (!sending) addFiles(e.clipboardData.files);
               }
             }}
             trailing={

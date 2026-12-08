@@ -561,10 +561,15 @@ export const useChat = create<ChatState>((set, get) => {
         case "MEMBER_UPDATE": {
           const key = gk(event.d.guild_id);
           const g = s.guilds[key];
-          if (event.t === "MEMBER_ADD" && g && g.member_count !== undefined) {
+          const list = s.members[key];
+          // Our own join follows GUILD_CREATE, whose count already includes us;
+          // a member already listed isn't new either.
+          const counted =
+            event.d.member.user.id === s.meByServer[server]?.id ||
+            !!list?.some((x) => x.user.id === event.d.member.user.id);
+          if (event.t === "MEMBER_ADD" && g && g.member_count !== undefined && !counted) {
             s.upsertGuild({ ...g, member_count: g.member_count + 1 }, server);
           }
-          const list = s.members[key];
           if (!list) return;
           const m = event.d.member;
           s.setMembers(key, [...list.filter((x) => x.user.id !== m.user.id), m]);

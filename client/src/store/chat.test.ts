@@ -146,6 +146,19 @@ describe("chat store", () => {
     expect(useChat.getState().guildOrder).toEqual([]);
   });
 
+  it("doesn't count our own join twice", () => {
+    const { apply } = useChat.getState();
+    apply(ready([]));
+    // The snapshot already counts us; MEMBER_ADD for us follows it.
+    apply({ t: "GUILD_CREATE", d: { ...guild(), member_count: 2 } });
+    const member = (u: typeof user) => ({ user: u, roles: [], joined_at: "2026-01-01T00:00:00Z" });
+    apply({ t: "MEMBER_ADD", d: { guild_id: "100", member: member(user) } });
+    expect(useChat.getState().guilds[keyOf(HOME, "100")]?.member_count).toBe(2);
+    const other = { id: "2", handle: "@b:home.example", display_name: "B" };
+    apply({ t: "MEMBER_ADD", d: { guild_id: "100", member: member(other) } });
+    expect(useChat.getState().guilds[keyOf(HOME, "100")]?.member_count).toBe(3);
+  });
+
   it("keeps guilds with the same id on different servers apart", () => {
     const { apply, select } = useChat.getState();
     apply(ready([guild("100")]));

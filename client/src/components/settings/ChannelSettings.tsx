@@ -33,8 +33,9 @@ function useAction() {
 }
 
 function applyChannel(channel: Channel, server: string) {
-  // An overwrite edit can hide the channel from its editor.
-  if (channel.guild_id && channel.my_permissions === null) {
+  // An overwrite edit can hide the channel from its editor; the server then
+  // omits my_permissions, so check for undefined as well as null.
+  if (channel.guild_id && channel.my_permissions == null) {
     useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: channel.id, guild_id: channel.guild_id } }, server);
     return;
   }
