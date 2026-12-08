@@ -1,9 +1,16 @@
 name: CI
 
+# Actions minutes are limited, so pushes to main don't run CI: run
+# scripts/check.sh locally before pushing. CI runs on pull requests (mainly
+# Dependabot) and can be started by hand (Actions tab or `gh workflow run ci.yml`).
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to the same PR cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

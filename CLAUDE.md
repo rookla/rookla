@@ -34,7 +34,7 @@ cargo run -p rookla-host -- --data <dir> --bin server-app/src-tauri/sidecars set
 cargo run -p rookla-host -- --data <dir> --bin server-app/src-tauri/sidecars run --admin-password <pw>   # headless
 ```
 
-The desktop and server-app crates are excluded from the root workspace; check them with `cargo fmt --check` / `cargo clippy` inside `client/src-tauri` and `server-app/src-tauri`. CI (`.github/workflows/ci.yml`) runs server (with Postgres service), client, desktop and `cargo-deny` (advisories + license allowlist in `deny.toml`).
+The desktop and server-app crates are excluded from the root workspace; check them with `cargo fmt --check` / `cargo clippy` inside `client/src-tauri` and `server-app/src-tauri`. CI (`.github/workflows/ci.yml`) runs server (with Postgres service), client, desktop, Android and `cargo-deny` (advisories + license allowlist in `deny.toml`), but only on pull requests and by hand (`gh workflow run ci.yml`): Actions minutes are limited, so pushes to main don't trigger it. Run `scripts/check.sh` (all of CI except Android; or parts: `server deny client desktop server-app`) before every push to main.
 
 Server config is env-only (`crates/rookla-server/src/config.rs`; table in README): `ROOKLA_SERVER_NAME`, `ROOKLA_PUBLIC_URL`, `DATABASE_URL`, `ROOKLA_REGISTRATION`, `ROOKLA_FEDERATION*`, `ROOKLA_ADMINS`, `ROOKLA_RATE_LIMIT_*`, `ROOKLA_TRUSTED_PROXY`, …
 
