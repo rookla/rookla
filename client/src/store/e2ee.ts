@@ -74,7 +74,11 @@ export function setWasmLoader(loader: () => Promise<Wasm>) {
   loadWasm = loader;
 }
 
-export type E2eeStatus = "off" | "starting" | "ready" | "locked" | "error";
+/**
+ * `unsupported`: the browser has no Web Locks, so tabs can't agree on which
+ * one runs the device; running it in several would corrupt its state.
+ */
+export type E2eeStatus = "off" | "starting" | "ready" | "locked" | "unsupported" | "error";
 export type ChannelStatus = "setup" | "ready" | "error";
 
 export interface DeviceInfo {
@@ -519,13 +523,18 @@ export function startE2ee(home: ApiClient, account: string): Promise<void> {
   return starting;
 }
 
+/** Thrown by `acquireLock` when the browser has no Web Locks. */
+class NoWebLocks extends Error {}
+
 /**
  * Holds an exclusive Web Lock for the account until the returned function
- * is called. If another tab holds it, waits (status "locked").
+ * is called. If another tab holds it, waits (status "locked"). Without the
+ * Web Locks API several tabs could act as the same MLS device and diverge,
+ * so encryption is refused instead (status "unsupported").
  */
 async function acquireLock(account: string, link: TabLink, signal: AbortSignal): Promise<() => void> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (!locks) return () => {};
+  if (!locks) throw new NoWebLocks("Web Locks API unavailable");
   const name = `rookla.e2ee:${account}`;
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
@@ -656,6 +665,11 @@ async function start(home: ApiClient, account: string) {
     ctx = null;
     // Stopped while waiting for another tab: nothing failed.
     if (abort.signal.aborted) return;
+    if (err instanceof NoWebLocks) {
+      console.warn("[e2ee] this browser has no Web Locks; encryption is disabled");
+      useE2ee.setState({ status: "unsupported", error: null });
+      return;
+    }
     console.error("[e2ee] start failed", err);
     useE2ee.setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
   }

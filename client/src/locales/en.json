@@ -781,6 +781,7 @@
     "enterRecoveryKeyHint": "Enter the recovery key you saved when you set up the key backup.",
     "backupLockedBanner": "Older messages are in your key backup. Enter your recovery key to read them on this device.",
     "lockedTab": "Encryption is active in another tab. Close it to use encrypted messages here.",
+    "unsupported": "This browser can't coordinate encryption between tabs (no Web Locks), so encrypted messages are off here. Use a current browser or the desktop app.",
     "startFailed": "Encryption could not be started: {{error}}",
     "unavailable": "Encryption is not available right now.",
     "settingUp": "Setting up encryption…",

@@ -98,10 +98,21 @@ export function clearRemoteSessions() {
   setRemoteServers([]);
 }
 
-/** Runs `fn` exclusively across tabs if the Web Locks API is available. */
+let warnedNoLocks = false;
+
+/**
+ * Runs `fn` exclusively across tabs if the Web Locks API is available.
+ * Without it two tabs may rotate the same refresh token at once, which the
+ * server treats as reuse and answers by signing both out; that's warned
+ * about once (E2EE refuses to run in such browsers, see store/e2ee.ts).
+ */
 async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
   if (typeof navigator !== "undefined" && navigator.locks) {
     return navigator.locks.request(name, fn);
+  }
+  if (!warnedNoLocks) {
+    warnedNoLocks = true;
+    console.warn("[session] no Web Locks: using several tabs at once may sign them out");
   }
   return fn();
 }

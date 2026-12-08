@@ -141,6 +141,25 @@ function deviceFor(key: string, id: string): Device {
 /** The server's device table. */
 let server: Device[] = [];
 
+/** A minimal Web Locks API (jsdom has none): exclusive locks, one tab. */
+type LockCallback = (lock: object | null) => Promise<unknown>;
+const held = new Map<string, Promise<unknown>>();
+const fakeLocks = {
+  request(name: string, a: LockCallback | { ifAvailable?: boolean }, b?: LockCallback): Promise<unknown> {
+    const options = typeof a === "function" ? {} : a;
+    const callback = (typeof a === "function" ? a : b)!;
+    const before = held.get(name);
+    if (before && options.ifAvailable) return callback(null);
+    const run = (before ?? Promise.resolve()).catch(() => {}).then(() => callback({ name }));
+    const done = run.finally(() => {
+      if (held.get(name) === done) held.delete(name);
+    });
+    held.set(name, done);
+    return run;
+  },
+};
+Object.defineProperty(navigator, "locks", { value: fakeLocks, configurable: true });
+
 beforeEach(() => {
   disk.clear();
   server = [];
@@ -196,6 +215,18 @@ describe("device registration", () => {
     const keys = vi.mocked(rest.registerDevice).mock.calls.map((c) => c[2]);
     expect(keys).toEqual(["key1", "key1"]);
     expect(server.map(deviceKey)).toEqual(["key1"]);
+  });
+
+  it("refuses to start without Web Locks", async () => {
+    Object.defineProperty(navigator, "locks", { value: undefined, configurable: true });
+    try {
+      await e2ee.startE2ee(home, ACCOUNT);
+      expect(e2ee.useE2ee.getState().status).toBe("unsupported");
+      expect(rest.registerDevice).not.toHaveBeenCalled();
+      expect(disk.size).toBe(0);
+    } finally {
+      Object.defineProperty(navigator, "locks", { value: fakeLocks, configurable: true });
+    }
   });
 
   it("starts over when the device was removed", async () => {

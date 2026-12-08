@@ -706,6 +706,8 @@ export function ChatView() {
     ? null
     : e2eeStatus === "locked"
       ? t("e2ee.lockedTab")
+      : e2eeStatus === "unsupported"
+      ? t("e2ee.unsupported")
       : e2eeStatus === "error"
         ? t("e2ee.unavailable")
         : channelStatus?.status === "error"
