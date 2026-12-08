@@ -216,6 +216,10 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                 }
             }
             signal = control.recv() => {
+                if matches!(signal, Ok(Control::Resync { user }) if user == user_id) {
+                    close(&mut socket, codes::RESYNC, "state changed, reconnect").await;
+                    break;
+                }
                 let revoked = match signal {
                     Ok(Control::RevokeSession { user, session }) => {
                         user == user_id && session_id == Some(session)
@@ -225,7 +229,7 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
                     }
                     // Missed signals: fall back to the authoritative check.
                     Err(RecvError::Lagged(_)) => !state.guard.is_allowed(user_id, session_id),
-                    Err(RecvError::Closed) => false,
+                    Err(RecvError::Closed) | Ok(Control::Resync { .. }) => false,
                 };
                 if revoked {
                     close(&mut socket, codes::SESSION_REVOKED, "session revoked").await;

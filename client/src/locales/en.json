@@ -996,6 +996,8 @@
     "exportTitle": "Download your data",
     "exportHint": "A JSON file with everything your home server and every other server you use store about you: profile, communities, conversations, your messages, files, devices and settings. Encrypted messages are listed without content because the servers can't read them; download files from 'My files'.",
     "exportButton": "Download my data",
+    "exportNoServerList": "Your home server couldn't say which other servers you use, so the file only contains the data of your home server. Try again later for a complete export.",
+    "exportUnreachable": "These servers couldn't be reached, so their data is missing from the file: {{servers}}",
     "deleteTitle": "Delete account",
     "deleteHint": "Your profile, files, devices and sessions are removed and you leave every community, also on other servers you use (they are told right away, or as soon as they are reachable). Your username stays reserved so nobody can pose as you. Communities you own on this server must be handed over or deleted first; communities you own on other servers go to the member with the highest role. This cannot be undone.",
     "deleteMessages": "Also delete every message I wrote (otherwise they stay, shown as written by a deleted user)",

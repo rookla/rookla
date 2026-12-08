@@ -61,12 +61,15 @@ export function loadSession(key: string = HOME_SESSION_KEY): StoredSession | nul
   }
 }
 
-function saveSession(key: string, session: StoredSession | null) {
+/** Returns whether the change reached the storage. */
+function saveSession(key: string, session: StoredSession | null): boolean {
   try {
     if (session) localStorage.setItem(key, JSON.stringify(session));
     else localStorage.removeItem(key);
+    return true;
   } catch {
     // Storage unavailable (private mode): the session lasts for this tab only.
+    return false;
   }
 }
 
@@ -116,6 +119,11 @@ export class ApiClient {
   private accessToken: string | null = null;
   private accessExpiresAt = 0;
   private refreshing: Promise<void> | null = null;
+  /**
+   * Whether the refresh token is in the storage (shared with other tabs).
+   * If it was and is gone, another tab signed out.
+   */
+  private persisted: boolean;
   onSessionLost: () => void = () => {};
 
   constructor(
@@ -126,7 +134,10 @@ export class ApiClient {
     public readonly serverName: string = new URL(apiBaseUrl).host,
     /** Where this session's refresh token is persisted. */
     private readonly storageKey: string = HOME_SESSION_KEY,
-  ) {}
+  ) {
+    // A token passed in comes from the storage.
+    this.persisted = refreshToken !== null;
+  }
 
   get isAuthenticated(): boolean {
     return this.refreshToken !== null;
@@ -137,7 +148,7 @@ export class ApiClient {
     // Refresh one minute early to avoid racing the expiry.
     this.accessExpiresAt = Date.now() + (tokens.expires_in - 60) * 1000;
     this.refreshToken = tokens.refresh_token;
-    saveSession(this.storageKey, {
+    this.persisted = saveSession(this.storageKey, {
       serverUrl: this.serverUrl,
       apiBaseUrl: this.apiBaseUrl,
       refreshToken: tokens.refresh_token,
@@ -153,6 +164,7 @@ export class ApiClient {
   private clearSession() {
     this.accessToken = null;
     this.refreshToken = null;
+    this.persisted = false;
     saveSession(this.storageKey, null);
     this.onSessionLost();
   }
@@ -181,6 +193,10 @@ export class ApiClient {
       const stored = loadSession(this.storageKey);
       if (stored && stored.apiBaseUrl === this.apiBaseUrl) {
         this.refreshToken = stored.refreshToken;
+      } else if (!stored && this.persisted && this.refreshToken) {
+        // Another tab signed out (maybe offline, so the server may still
+        // accept the token): this tab must not refresh and bring it back.
+        this.clearSession();
       }
       if (!this.refreshToken) throw new ApiError(401, "unauthorized", "not logged in");
       try {
@@ -300,10 +316,25 @@ export class ApiClient {
     const token = this.refreshToken;
     this.accessToken = null;
     this.refreshToken = null;
+    this.persisted = false;
     saveSession(this.storageKey, null);
     if (token) {
       await this.raw("POST", "/auth/logout", { refresh_token: token }).catch(() => {});
     }
+  }
+
+  /**
+   * Ends a session nobody wants any more (it finished opening after
+   * sign-out) without touching a newer session in the storage.
+   */
+  async discard(): Promise<void> {
+    const token = this.refreshToken;
+    this.accessToken = null;
+    this.refreshToken = null;
+    this.persisted = false;
+    if (!token) return;
+    if (loadSession(this.storageKey)?.refreshToken === token) saveSession(this.storageKey, null);
+    await this.raw("POST", "/auth/logout", { refresh_token: token }).catch(() => {});
   }
 
   // ------------------------------------------------------ federation

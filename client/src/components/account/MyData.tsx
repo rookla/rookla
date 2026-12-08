@@ -27,6 +27,7 @@ export function MyData() {
   const deleting = useAction();
   const [password, setPassword] = useState("");
   const [deleteMessages, setDeleteMessages] = useState(false);
+  const [exportWarning, setExportWarning] = useState<string | null>(null);
 
   if (!api) return null;
 
@@ -34,7 +35,14 @@ export function MyData() {
   // that knows the account (guilds and conversations hosted there).
   const onExport = () =>
     void exporting.run(async () => {
-      const servers = await api.federatedServers().catch(() => [] as string[]);
+      setExportWarning(null);
+      // A failed lookup must not look like "no other servers": the file
+      // says so, and so does the dialog.
+      let serverListError: string | null = null;
+      const servers = await api.federatedServers().catch((err: unknown) => {
+        serverListError = err instanceof Error ? err.message : String(err);
+        return [] as string[];
+      });
       const exports: unknown[] = [await exportData(api)];
       const unreachable: { server: string; error: string }[] = [];
       for (const server of servers) {
@@ -50,7 +58,12 @@ export function MyData() {
         exported_at: new Date().toISOString(),
         servers: exports,
         unreachable,
+        ...(serverListError ? { complete: false, server_list_error: serverListError } : {}),
       });
+      if (serverListError) setExportWarning(t("data.exportNoServerList"));
+      else if (unreachable.length > 0) {
+        setExportWarning(t("data.exportUnreachable", { servers: unreachable.map((u) => u.server).join(", ") }));
+      }
     });
 
   const onDelete = async (e: FormEvent) => {
@@ -75,6 +88,7 @@ export function MyData() {
         <h3>{t("data.exportTitle")}</h3>
         <p className="muted small">{t("data.exportHint")}</p>
         {exporting.error && <p className="error">{exporting.error}</p>}
+        {exportWarning && <p className="error">{exportWarning}</p>}
         <div>
           <button type="button" className="secondary" disabled={exporting.busy} onClick={onExport}>
             {exporting.busy ? t("common.loading") : t("data.exportButton")}

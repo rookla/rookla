@@ -996,6 +996,8 @@
     "exportTitle": "Deine Daten herunterladen",
     "exportHint": "Eine JSON-Datei mit allem, was dein Heimatserver und jeder andere Server, den du nutzt, über dich speichert: Profil, Communities, Unterhaltungen, deine Nachrichten, Dateien, Geräte und Einstellungen. Verschlüsselte Nachrichten stehen ohne Inhalt darin, weil die Server sie nicht lesen können; Dateien lädst du unter „Meine Dateien“ herunter.",
     "exportButton": "Meine Daten herunterladen",
+    "exportNoServerList": "Dein Heimatserver konnte nicht sagen, welche anderen Server du nutzt, daher enthält die Datei nur die Daten deines Heimatservers. Versuch es später noch einmal für einen vollständigen Export.",
+    "exportUnreachable": "Diese Server waren nicht erreichbar, ihre Daten fehlen in der Datei: {{servers}}",
     "deleteTitle": "Konto löschen",
     "deleteHint": "Profil, Dateien, Geräte und Sitzungen werden entfernt und du verlässt alle Communities, auch auf anderen Servern, die du nutzt (sie erfahren es sofort oder sobald sie erreichbar sind). Dein Benutzername bleibt reserviert, damit sich niemand als du ausgeben kann. Communities auf diesem Server, die dir gehören, musst du vorher übergeben oder löschen; Communities auf anderen Servern gehen an das Mitglied mit der höchsten Rolle. Das lässt sich nicht rückgängig machen.",
     "deleteMessages": "Auch alle meine Nachrichten löschen (sonst bleiben sie, angezeigt als von einem gelöschten Konto)",

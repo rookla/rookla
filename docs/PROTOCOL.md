@@ -446,10 +446,13 @@ payload); `READY` from the home server carries them as `privacy`.
 - **Blocking** closes existing DMs in both directions: sending fails with
   403 `dm_blocked` while any participant blocks; history stays readable.
   The home server marks locally hosted DMs and forwards the block to the
-  hosting server of remote ones (`/s2s/dm/block`). If that server is
-  unreachable, the notification is queued and retried with backoff (1 min
-  doubling up to 6 h, about two days in total); only the latest state per
-  DM is kept, so a block followed by an unblock sends just the unblock. Hiding a
+  hosting server of remote ones (`/s2s/dm/block`). The notification is
+  queued in the same transaction as the block list change; if that server
+  is unreachable, it is retried with backoff (1 min doubling up to 6 h,
+  about two days in total), then parked: retried once a day and right away
+  once the server answers again (a delivery to it succeeds or it sends a
+  signed request). Only the latest state per DM is kept, so a block
+  followed by an unblock sends just the unblock. Hiding a
   blocked user's guild messages is up to the client.
 
 ### Push notifications – *implemented*
