@@ -117,14 +117,20 @@ pub async fn block(
             "block list is full",
         ));
     }
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "INSERT INTO user_blocks (user_id, blocked_handle) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
     .bind(db_id(me))
     .bind(handle.to_string())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
-    set_dm_block(&state, me, &my_handle, &handle, true).await?;
+    let (local, queued) = set_dm_block(&mut tx, &state, me, &my_handle, &handle, true).await?;
+    tx.commit().await?;
+    for channel_id in local {
+        crate::voice::end_dm_call(&state, crate::state::sf(channel_id)).await;
+    }
+    crate::federation::outbox::send_now(&state, &queued).await;
     Ok(Json(publish_privacy(&state, me).await?))
 }
 
@@ -138,24 +144,31 @@ pub async fn unblock(
     state.rate_limit(&format!("block:{me}"), state.config.limits.dms)?;
     let handle = parse_handle(&handle)?;
     let my_handle = super::load_user(&state, me).await?.handle;
+    let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM user_blocks WHERE user_id = $1 AND blocked_handle = $2")
         .bind(db_id(me))
         .bind(handle.to_string())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    set_dm_block(&state, me, &my_handle, &handle, false).await?;
+    let (_, queued) = set_dm_block(&mut tx, &state, me, &my_handle, &handle, false).await?;
+    tx.commit().await?;
+    crate::federation::outbox::send_now(&state, &queued).await;
     Ok(Json(publish_privacy(&state, me).await?))
 }
 
-/// Closes or reopens the DMs between `me` and `other`: locally hosted ones
-/// directly, the others through their hosting server.
+/// Closes or reopens the DMs between `me` and `other`, in the transaction
+/// that changes the block list: locally hosted ones directly, the others
+/// through their hosting server (queued in the same transaction, so a crash
+/// can't leave the block list and a remote DM disagreeing). Returns the
+/// local DM channels and the queued outbox rows.
 async fn set_dm_block(
+    tx: &mut sqlx::PgConnection,
     state: &AppState,
     me: Snowflake,
     my_handle: &UserId,
     other: &UserId,
     blocked: bool,
-) -> ApiResult<()> {
+) -> ApiResult<(Vec<i64>, Vec<i64>)> {
     let home = (other.server_name() != state.config.server_name).then(|| other.server_name());
     let local: Vec<i64> = sqlx::query_scalar(
         "UPDATE dm_participants SET blocked = $3
@@ -168,21 +181,17 @@ async fn set_dm_block(
     .bind(other.localpart())
     .bind(blocked)
     .bind(home)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
-    if blocked {
-        for channel_id in local {
-            crate::voice::end_dm_call(state, crate::state::sf(channel_id)).await;
-        }
-    }
 
     let remote: Vec<(String, i64)> = sqlx::query_as(
         "SELECT server, channel_id FROM remote_dms WHERE user_id = $1 AND with_handle = $2",
     )
     .bind(db_id(me))
     .bind(other.to_string())
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
+    let mut queued = Vec::with_capacity(remote.len());
     for (server, channel_id) in remote {
         let note = DmBlockNotification {
             channel_id: crate::state::sf(channel_id),
@@ -192,16 +201,19 @@ async fn set_dm_block(
         // Retried in the background while the hosting server is down; only
         // the latest state per DM is sent.
         let body = serde_json::to_string(&note).map_err(anyhow::Error::from)?;
-        crate::federation::outbox::deliver(
-            state,
-            &server,
-            "/s2s/dm/block",
-            &format!("dm-block:{channel_id}:{my_handle}"),
-            body,
-        )
-        .await?;
+        queued.push(
+            crate::federation::outbox::enqueue(
+                tx,
+                state,
+                &server,
+                "/s2s/dm/block",
+                &format!("dm-block:{channel_id}:{my_handle}"),
+                body,
+            )
+            .await?,
+        );
     }
-    Ok(())
+    Ok((local, queued))
 }
 
 /// Whether two users of this server's database share a guild here.

@@ -34,6 +34,26 @@ function focusables(root: HTMLElement): HTMLElement[] {
   ].filter((el) => !el.hidden && el.offsetParent !== null);
 }
 
+/**
+ * Where focus goes when a modal closes: the element that had it or, if an
+ * action in the modal removed that element, the first control in its nearest
+ * surviving container, so keyboard users don't end up on the document body.
+ */
+function restoreFocus(previous: HTMLElement | null, ancestors: HTMLElement[]) {
+  if (previous?.isConnected) {
+    previous.focus();
+    return;
+  }
+  for (const el of ancestors) {
+    if (!el.isConnected) continue;
+    const target = focusables(el)[0];
+    if (target) {
+      target.focus();
+      return;
+    }
+  }
+}
+
 /** While a modal is open, the app behind it can't be reached. */
 function setBackgroundInert(inert: boolean) {
   const root = document.getElementById("root");
@@ -70,6 +90,10 @@ export function Modal({
     setBackgroundInert(true);
     // Focus goes back where it was when the modal closes.
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const ancestors: HTMLElement[] = [];
+    for (let el = previous?.parentElement; el && el !== document.body; el = el.parentElement) {
+      ancestors.push(el);
+    }
     const onKey = (e: KeyboardEvent) => {
       if (modalStack[modalStack.length - 1] !== token) return;
       if (e.key === "Escape") {
@@ -95,17 +119,22 @@ export function Modal({
       window.removeEventListener("keydown", onKey);
       modalStack.splice(modalStack.indexOf(token), 1);
       if (!modalStack.length) setBackgroundInert(false);
-      if (previous?.isConnected) previous.focus();
+      restoreFocus(previous, ancestors);
     };
   }, []);
 
-  // Focus the first field once (not the close button in the header).
+  // Focus the first usable field once (not the close button in the header).
+  // Hidden and disabled fields are skipped; if nothing took focus, the
+  // dialog itself gets it.
   useEffect(() => {
     const root = ref.current;
+    if (!root) return;
+    const list = focusables(root);
     const target =
-      root?.querySelector<HTMLElement>("input, textarea") ??
-      root?.querySelector<HTMLElement>(".stack button");
-    (target ?? root)?.focus();
+      list.find((el) => el.matches("input, textarea, select")) ??
+      list.find((el) => el.matches(".stack button"));
+    target?.focus();
+    if (!target || document.activeElement !== target) root.focus();
   }, []);
 
   return createPortal(

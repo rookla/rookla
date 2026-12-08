@@ -2,11 +2,14 @@
 //!
 //! Release builds are compiled with the updater's public key and endpoint
 //! (`ROOKLA_UPDATER_PUBKEY`, `ROOKLA_UPDATER_ENDPOINT`, set by the release
-//! workflow). Other builds don't check for updates. On start the app asks
-//! the endpoint for a newer version; updates are signed with the matching
-//! private key, which the updater verifies before installing. The user is
+//! workflow). Other builds don't check for updates. On start, and every few
+//! hours while it runs, the app asks the endpoint for a newer version;
+//! updates are signed with the matching private key, which the updater
+//! verifies before installing. The user is
 //! asked before anything is downloaded. This runs in Rust only: the web
 //! view has no updater permissions.
+
+use std::time::Duration;
 
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -51,21 +54,39 @@ pub fn enabled() -> bool {
     PUBKEY.is_some_and(|k| !k.trim().is_empty()) && ENDPOINT.is_some_and(|e| !e.trim().is_empty())
 }
 
-/// Checks for an update in the background and offers to install it.
+/// Time between checks while the app stays open.
+const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Time before the next attempt after a failed check (offline, endpoint down).
+const RETRY: Duration = Duration::from_secs(30 * 60);
+
+/// Checks for an update in the background and offers to install it, then
+/// checks again periodically for as long as the app runs, so an app kept
+/// open after an offline start still gets the offer. A version the user
+/// postponed isn't offered again in this session.
 pub fn check_on_start<R: Runtime>(app: &AppHandle<R>) {
     if !enabled() {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(err) = check(&app).await {
-            // Offline or the endpoint is unreachable: try again next start.
-            eprintln!("update check failed: {err}");
+    std::thread::spawn(move || {
+        let mut postponed: Option<String> = None;
+        loop {
+            let wait = match tauri::async_runtime::block_on(check(&app, &mut postponed)) {
+                Ok(()) => INTERVAL,
+                Err(err) => {
+                    eprintln!("update check failed: {err}");
+                    RETRY
+                }
+            };
+            std::thread::sleep(wait);
         }
     });
 }
 
-async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
+async fn check<R: Runtime>(
+    app: &AppHandle<R>,
+    postponed: &mut Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (Some(pubkey), Some(endpoint)) = (PUBKEY, ENDPOINT) else {
         return Ok(());
     };
@@ -77,6 +98,9 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
     let Some(update) = updater.check().await? else {
         return Ok(());
     };
+    if postponed.as_deref() == Some(update.version.as_str()) {
+        return Ok(());
+    }
     let t = texts();
     let question = t
         .available
@@ -93,6 +117,7 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
         ))
         .blocking_show();
     if !yes {
+        *postponed = Some(update.version.clone());
         return Ok(());
     }
     match update.download_and_install(|_, _| {}, || {}).await {

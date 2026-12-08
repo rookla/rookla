@@ -70,7 +70,8 @@ Firewall rules (for the app and for LiveKit); uninstalling removes them.
    fixed address in the router).
 2. **Your operator account.** Username and password of the account you
    manage the server with in the Rookla app (reports, invites,
-   statistics).
+   statistics). The app creates this account itself; an account that
+   already exists under that name is never made the operator.
 3. **Options.** Who may create accounts (recommended: only people with an
    invite link) and whether voice and video channels are on.
 
@@ -116,7 +117,10 @@ keys and the settings; copy it to another device from time to time
 To move the server to another PC, or after a disk failure: install the
 app there and choose **Restore from a backup instead** in the wizard, or
 **Backups → Restore a backup…** in the dashboard. Restoring replaces
-everything on that server with the backup.
+everything on that server with the backup. The backup is checked and
+imported next to the current database first, so a damaged backup leaves
+the server as it was; backups without the server's signing key are
+refused, since the server would come back with a different identity.
 
 ## Updates
 

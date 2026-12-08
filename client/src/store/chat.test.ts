@@ -146,6 +146,19 @@ describe("chat store", () => {
     expect(useChat.getState().guildOrder).toEqual([]);
   });
 
+  it("doesn't count our own join twice", () => {
+    const { apply } = useChat.getState();
+    apply(ready([]));
+    // The snapshot already counts us; MEMBER_ADD for us follows it.
+    apply({ t: "GUILD_CREATE", d: { ...guild(), member_count: 2 } });
+    const member = (u: typeof user) => ({ user: u, roles: [], joined_at: "2026-01-01T00:00:00Z" });
+    apply({ t: "MEMBER_ADD", d: { guild_id: "100", member: member(user) } });
+    expect(useChat.getState().guilds[keyOf(HOME, "100")]?.member_count).toBe(2);
+    const other = { id: "2", handle: "@b:home.example", display_name: "B" };
+    apply({ t: "MEMBER_ADD", d: { guild_id: "100", member: member(other) } });
+    expect(useChat.getState().guilds[keyOf(HOME, "100")]?.member_count).toBe(3);
+  });
+
   it("keeps guilds with the same id on different servers apart", () => {
     const { apply, select } = useChat.getState();
     apply(ready([guild("100")]));
@@ -403,5 +416,123 @@ describe("profile updates", () => {
     expect(after.messages[keyOf(HOME, "10")]?.items[0]?.author.avatar).toBe("0123456789abcdef");
     expect(after.me?.display_name).toBe("Ada");
     expect(after.meByServer[REMOTE]?.display_name).toBe("A");
+  });
+});
+
+describe("channels that disappear", () => {
+  const other = { id: "2", handle: "@b:home.example", display_name: "B" };
+  const k = (id: string) => keyOf(HOME, id);
+
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    useChat.getState().apply({
+      t: "READY",
+      d: {
+        user,
+        guilds: [guild()],
+        dm_channels: [],
+        read_states: [{ channel_id: "12", last_message_id: "5", last_read_id: "5", mention_count: 0 }],
+        heartbeat_interval_ms: 30000,
+      },
+    });
+    const { select, setLoading, prependHistory, apply } = useChat.getState();
+    select(k("100"), k("12"));
+    setLoading(k("12"), true);
+    prependHistory(k("12"), [{ ...msg("4"), channel_id: "12" }], false);
+    apply({ t: "MESSAGE_CREATE", d: { ...msg("6", "hi <@1>"), author: other, channel_id: "12" } });
+  });
+
+  const expectGone = () => {
+    const s = useChat.getState();
+    expect(s.selection).toEqual({ guildId: k("100"), channelId: k("11") });
+    expect(s.messages[k("12")]).toBeUndefined();
+    expect(s.readStates[k("12")]).toBeUndefined();
+  };
+
+  it("drops history, mentions and selection when a guild refresh hides a channel", () => {
+    expect(useChat.getState().readStates[k("12")]?.mentions).toBe(1);
+    const g = guild();
+    useChat.getState().upsertGuild({ ...g, channels: g.channels.filter((c) => c.id !== "12") }, HOME);
+    expectGone();
+  });
+
+  it("does the same on CHANNEL_DELETE", () => {
+    useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: "12", guild_id: "100" } });
+    expectGone();
+  });
+
+  it("moves the selection to a remaining channel on reconnect", () => {
+    const g = guild();
+    useChat.getState().apply(ready([{ ...g, channels: g.channels.filter((c) => c.id !== "12") }]));
+    expect(useChat.getState().selection).toEqual({ guildId: k("100"), channelId: k("11") });
+  });
+
+  it("doesn't bring back history for a channel removed while loading", () => {
+    const { setLoading, prependHistory } = useChat.getState();
+    setLoading(k("11"), true);
+    useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: "11", guild_id: "100" } });
+    prependHistory(k("11"), [{ ...msg("3"), channel_id: "11" }], false);
+    expect(useChat.getState().messages[k("11")]).toBeUndefined();
+  });
+});
+
+describe("history pages", () => {
+  const k = keyOf(HOME, "10");
+  const edited = (id: string, content: string, at: string): Message => ({ ...msg(id, content), edited_at: at });
+
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    useChat.getState().apply(ready([]));
+  });
+
+  it("keeps a live edit that overtook an older page", () => {
+    const { setLoading, prependHistory, apply } = useChat.getState();
+    setLoading(k, true);
+    prependHistory(k, [msg("4")], true);
+    apply({ t: "MESSAGE_UPDATE", d: edited("4", "new", "2026-01-02T00:00:00Z") });
+    // A page requested before the edit arrives late.
+    prependHistory(k, [msg("4", "old"), msg("3")], false);
+    const items = useChat.getState().messages[k]!.items;
+    expect(items.map((m) => [m.id, m.content])).toEqual([
+      ["3", "3"],
+      ["4", "new"],
+    ]);
+    // A newer revision from the server still replaces it.
+    prependHistory(k, [edited("4", "newer", "2026-01-03T00:00:00Z")], false);
+    expect(useChat.getState().messages[k]!.items[1]?.content).toBe("newer");
+  });
+
+  it("doesn't bring back a message deleted live", () => {
+    const { setLoading, prependHistory, apply } = useChat.getState();
+    setLoading(k, true);
+    prependHistory(k, [msg("4")], true);
+    apply({ t: "MESSAGE_DELETE", d: { id: "4", channel_id: "10" } });
+    prependHistory(k, [msg("4"), msg("3")], false);
+    expect(useChat.getState().messages[k]!.items.map((m) => m.id)).toEqual(["3"]);
+  });
+
+  it("drops a page requested before a reconnect", () => {
+    const { setLoading } = useChat.getState();
+    const generation = useChat.getState().generations[HOME] ?? 0;
+    setLoading(k, true);
+    useChat.getState().apply(ready([]));
+    useChat.getState().setLoading(k, true);
+    useChat.getState().prependHistory(k, [msg("4", "stale")], false, generation);
+    expect(useChat.getState().messages[k]!.items).toEqual([]);
+    useChat.getState().historyFailed(k, generation);
+    expect(useChat.getState().messages[k]!.loading).toBe(true);
+  });
+
+  it("marks a failed load so the channel loads again", () => {
+    const { setLoading, historyFailed } = useChat.getState();
+    const generation = useChat.getState().generations[HOME] ?? 0;
+    setLoading(k, true);
+    historyFailed(k, generation);
+    expect(useChat.getState().messages[k]).toMatchObject({ items: [], loading: false, failed: true });
+    useChat.getState().setLoading(k, true);
+    useChat.getState().prependHistory(k, [msg("4")], false, generation);
+    expect(useChat.getState().messages[k]?.failed).toBe(false);
   });
 });

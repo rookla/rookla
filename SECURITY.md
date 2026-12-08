@@ -39,9 +39,11 @@ welcome):
   uses [OpenMLS](https://github.com/openmls/openmls) (MLS, RFC 9420); the
   integration around it (device certificates, key backup, franking) is our
   own. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- Only direct messages are end-to-end encrypted. Community channels are
-  protected in transit (HTTPS), but the server hosting the community can
-  read them.
+- Direct messages are end-to-end encrypted by default. Community text
+  channels are end-to-end encrypted only if someone with Manage Channels
+  switches it on for that channel (one-way, up to 200 devices; earlier
+  messages stay unencrypted). All other community channels are protected
+  in transit (HTTPS), but the server hosting the community can read them.
 - Voice and video are encrypted in transit; the LiveKit server can access
   the media.
 - Metadata (who talks to whom and when) is visible to the servers

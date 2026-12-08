@@ -92,6 +92,8 @@
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
+    "historyFailed": "Nachrichten konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
     "welcome": "Das ist der Anfang von #{{name}}.",
     "welcomeDm": "Das ist der Anfang deiner Unterhaltung mit {{name}}.",
     "placeholder": "Nachricht an #{{name}}",
@@ -215,6 +217,7 @@
     "device_exists": "Dieses Gerät ist bereits registriert.",
     "invalid_key_package": "Ungültiger Verschlüsselungsschlüssel.",
     "e2ee_unavailable": "Die Verschlüsselung ist noch nicht bereit.",
+    "e2ee_membership": "Es konnte nicht aktualisiert werden, wer diese Unterhaltung lesen kann. Bitte versuche es erneut.",
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
     "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
@@ -288,6 +291,7 @@
       "removeRole": "Rolle {{role}} entfernen"
     },
     "overwrite": {
+      "aboveYou": "Diese Rolle oder dieses Mitglied steht auf oder über deiner höchsten Rolle, daher kannst du die Berechtigungen hier nicht ändern.",
       "allow": "Erlauben",
       "inherit": "Übernehmen",
       "deny": "Verbieten",
@@ -777,6 +781,7 @@
     "enterRecoveryKeyHint": "Gib den Wiederherstellungsschlüssel ein, den du beim Einrichten des Schlüssel-Backups gespeichert hast.",
     "backupLockedBanner": "Ältere Nachrichten liegen in deinem Schlüssel-Backup. Gib deinen Wiederherstellungsschlüssel ein, um sie auf diesem Gerät zu lesen.",
     "lockedTab": "Die Verschlüsselung ist in einem anderen Tab aktiv. Schließe ihn, um verschlüsselte Nachrichten hier zu nutzen.",
+    "unsupported": "Dieser Browser kann die Verschlüsselung nicht zwischen Tabs abstimmen (keine Web Locks), deshalb sind verschlüsselte Nachrichten hier aus. Nutze einen aktuellen Browser oder die Desktop-App.",
     "startFailed": "Die Verschlüsselung konnte nicht gestartet werden: {{error}}",
     "unavailable": "Die Verschlüsselung ist gerade nicht verfügbar.",
     "settingUp": "Verschlüsselung wird eingerichtet …",
@@ -992,6 +997,8 @@
     "exportTitle": "Deine Daten herunterladen",
     "exportHint": "Eine JSON-Datei mit allem, was dein Heimatserver und jeder andere Server, den du nutzt, über dich speichert: Profil, Communities, Unterhaltungen, deine Nachrichten, Dateien, Geräte und Einstellungen. Verschlüsselte Nachrichten stehen ohne Inhalt darin, weil die Server sie nicht lesen können; Dateien lädst du unter „Meine Dateien“ herunter.",
     "exportButton": "Meine Daten herunterladen",
+    "exportNoServerList": "Dein Heimatserver konnte nicht sagen, welche anderen Server du nutzt, daher enthält die Datei nur die Daten deines Heimatservers. Versuch es später noch einmal für einen vollständigen Export.",
+    "exportUnreachable": "Diese Server waren nicht erreichbar, ihre Daten fehlen in der Datei: {{servers}}",
     "deleteTitle": "Konto löschen",
     "deleteHint": "Profil, Dateien, Geräte und Sitzungen werden entfernt und du verlässt alle Communities, auch auf anderen Servern, die du nutzt (sie erfahren es sofort oder sobald sie erreichbar sind). Dein Benutzername bleibt reserviert, damit sich niemand als du ausgeben kann. Communities auf diesem Server, die dir gehören, musst du vorher übergeben oder löschen; Communities auf anderen Servern gehen an das Mitglied mit der höchsten Rolle. Das lässt sich nicht rückgängig machen.",
     "deleteMessages": "Auch alle meine Nachrichten löschen (sonst bleiben sie, angezeigt als von einem gelöschten Konto)",

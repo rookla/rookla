@@ -41,14 +41,21 @@ function QrScanner({ onScan, onError }: { onScan: (text: string) => void; onErro
     let stream: MediaStream | null = null;
     let timer: number | undefined;
     let stopped = false;
+    const release = (media: MediaStream) => media.getTracks().forEach((track) => track.stop());
+    // Started on its own so a stream that arrives after unmount, or after the
+    // decoder failed to load, is still stopped.
+    const camera = navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then((media) => {
+      if (stopped) release(media);
+      else stream = media;
+      return media;
+    });
     void (async () => {
       try {
-        const [{ default: jsQR }, media] = await Promise.all([
-          import("jsqr"),
-          navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }),
-        ]);
-        stream = media;
-        if (stopped || !video.current) return;
+        const [{ default: jsQR }, media] = await Promise.all([import("jsqr"), camera]);
+        if (stopped || !video.current) {
+          release(media);
+          return;
+        }
         video.current.srcObject = media;
         await video.current.play();
         const canvas = document.createElement("canvas");
@@ -70,13 +77,14 @@ function QrScanner({ onScan, onError }: { onScan: (text: string) => void; onErro
         };
         tick();
       } catch {
+        if (stream) release(stream);
         if (!stopped) onErrorRef.current(t("verify.cameraError"));
       }
     })();
     return () => {
       stopped = true;
       window.clearTimeout(timer);
-      stream?.getTracks().forEach((track) => track.stop());
+      if (stream) release(stream);
     };
   }, [t]);
 
@@ -99,7 +107,9 @@ export function VerifyModal({
   const me = useChat((s) => s.me?.handle);
   const keys = useE2ee((s) => s.channelKeys[channel.key]);
   const verified = useE2ee((s) => s.verified[handle]);
-  const [digits, setDigits] = useState<string | null>(null);
+  // The number shown and the keys a verification acknowledges always come
+  // from the same device lists.
+  const [computed, setComputed] = useState<{ mine: string[]; theirs: string[]; digits: string } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const { error, busy, run, setError } = useAction();
@@ -115,21 +125,26 @@ export function VerifyModal({
   useEffect(() => {
     if (!me || !mine?.length || !theirs?.length) return;
     let cancelled = false;
-    void safetyNumber({ handle: me, keys: mine }, { handle, keys: theirs }).then((d) => !cancelled && setDigits(d));
+    void safetyNumber({ handle: me, keys: mine }, { handle, keys: theirs }).then(
+      (digits) => !cancelled && setComputed({ mine, theirs, digits }),
+    );
     return () => {
       cancelled = true;
     };
   }, [me, mine, handle, theirs]);
+  // Nothing while the lists changed and the number is being recomputed.
+  const current = computed && computed.mine === mine && computed.theirs === theirs ? computed : null;
+  const digits = current?.digits ?? null;
 
   const status = theirs ? verificationStatus(verified, theirs) : "unverified";
 
   function onScan(text: string) {
     setScanning(false);
-    if (!me || !digits || !theirs) return;
-    const outcome = checkScan(text, me, handle, digits);
+    if (!me || !current) return;
+    const outcome = checkScan(text, me, handle, current.digits);
     if (outcome === "match") {
       void run(async () => {
-        await markVerified(handle, theirs);
+        await markVerified(handle, current.theirs);
         setResult(t("verify.scanMatch", { name }));
       });
     } else {
@@ -174,8 +189,8 @@ export function VerifyModal({
               {scanning ? t("verify.stopScan") : t("verify.scan")}
             </button>
           )}
-          {digits && theirs && status !== "verified" && (
-            <button type="button" disabled={busy} onClick={() => void run(() => markVerified(handle, theirs))}>
+          {current && status !== "verified" && (
+            <button type="button" disabled={busy} onClick={() => void run(() => markVerified(handle, current.theirs))}>
               {t("verify.markVerified")}
             </button>
           )}

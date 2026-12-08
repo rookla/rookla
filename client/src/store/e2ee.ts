@@ -74,7 +74,11 @@ export function setWasmLoader(loader: () => Promise<Wasm>) {
   loadWasm = loader;
 }
 
-export type E2eeStatus = "off" | "starting" | "ready" | "locked" | "error";
+/**
+ * `unsupported`: the browser has no Web Locks, so tabs can't agree on which
+ * one runs the device; running it in several would corrupt its state.
+ */
+export type E2eeStatus = "off" | "starting" | "ready" | "locked" | "unsupported" | "error";
 export type ChannelStatus = "setup" | "ready" | "error";
 
 export interface DeviceInfo {
@@ -223,8 +227,18 @@ async function setCursor(key: Key, id: Id): Promise<void> {
 const later = (a: Id, b: Id) => BigInt(a) > BigInt(b);
 
 function setDecrypted(channelKey: Key, server: string, id: Id, value: Decrypted) {
-  useE2ee.setState((s) => ({ decrypted: { ...s.decrypted, [keyOf(server, id)]: value } }));
-  void ctx?.store.put(msgName(channelKey, id), value);
+  setDecryptedMany(channelKey, server, [[id, value]]);
+}
+
+/** Like `setDecrypted` for many messages, in one state update. */
+function setDecryptedMany(channelKey: Key, server: string, values: [Id, Decrypted][]) {
+  if (!values.length) return;
+  useE2ee.setState((s) => {
+    const decrypted = { ...s.decrypted };
+    for (const [id, value] of values) decrypted[keyOf(server, id)] = value;
+    return { decrypted };
+  });
+  for (const [id, value] of values) void ctx?.store.put(msgName(channelKey, id), value);
 }
 
 function setChannel(key: Key, status: ChannelStatus, error?: string) {
@@ -353,6 +367,7 @@ const MEMBERS_TTL_MS = 30_000;
 function invalidateMembers(key: Key) {
   memberCache.delete(key);
   reconciled.delete(key);
+  membersChecked.delete(key);
 }
 
 async function participantsOf(channel: ChannelEntryLike): Promise<string[]> {
@@ -508,13 +523,18 @@ export function startE2ee(home: ApiClient, account: string): Promise<void> {
   return starting;
 }
 
+/** Thrown by `acquireLock` when the browser has no Web Locks. */
+class NoWebLocks extends Error {}
+
 /**
  * Holds an exclusive Web Lock for the account until the returned function
- * is called. If another tab holds it, waits (status "locked").
+ * is called. If another tab holds it, waits (status "locked"). Without the
+ * Web Locks API several tabs could act as the same MLS device and diverge,
+ * so encryption is refused instead (status "unsupported").
  */
 async function acquireLock(account: string, link: TabLink, signal: AbortSignal): Promise<() => void> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (!locks) return () => {};
+  if (!locks) throw new NoWebLocks("Web Locks API unavailable");
   const name = `rookla.e2ee:${account}`;
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
@@ -564,8 +584,9 @@ async function start(home: ApiClient, account: string) {
         device = wasm.E2eeDevice.importState(stored);
         const me = device.me();
         const id = me ? (JSON.parse(me) as DeviceRef).device_id : null;
-        // Removed on another device (or never certified): start over.
-        if (!id || !devices.some((d) => d.id === id)) {
+        // Removed on another device: start over. A device that was never
+        // certified (registration interrupted) finishes registering below.
+        if (id && !devices.some((d) => d.id === id)) {
           device.free();
           device = null;
         }
@@ -576,13 +597,31 @@ async function start(home: ApiClient, account: string) {
     }
     if (!device) {
       device = wasm.E2eeDevice.generate();
-      const registered = await rest.registerDevice(home, deviceName(), device.signatureKey());
+      // Saved before the server knows the key, so an interrupted
+      // registration resumes with the same key instead of leaving an
+      // unusable device in the account.
+      await store.putBytes("device", device.exportState());
+    }
+    if (!device.me()) {
+      const key = device.signatureKey();
+      let registered = devices.find((d) => deviceKey(d) === key);
+      if (!registered) {
+        try {
+          registered = await rest.registerDevice(home, deviceName(), key);
+        } catch (err) {
+          // Registered after all (the answer got lost): take it from the list.
+          if (!(err instanceof ApiError && err.code === "device_exists")) throw err;
+          devices = await rest.listDevices(home);
+          registered = devices.find((d) => deviceKey(d) === key);
+          if (!registered) throw err;
+        }
+        devices = [...devices.filter((d) => d.id !== registered!.id), registered];
+      }
       const keys = await serverKeys(home.serverName, 0);
       device.setCertificate(
         JSON.stringify(registered.certificate),
         JSON.stringify({ [serverOfHandle(account)]: keys }),
       );
-      devices = [...devices, registered];
     }
     const me = JSON.parse(device.me()!) as DeviceRef;
     await store.putBytes("device", device.exportState());
@@ -626,6 +665,11 @@ async function start(home: ApiClient, account: string) {
     ctx = null;
     // Stopped while waiting for another tab: nothing failed.
     if (abort.signal.aborted) return;
+    if (err instanceof NoWebLocks) {
+      console.warn("[e2ee] this browser has no Web Locks; encryption is disabled");
+      useE2ee.setState({ status: "unsupported", error: null });
+      return;
+    }
     console.error("[e2ee] start failed", err);
     useE2ee.setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
   }
@@ -704,6 +748,10 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   tombstonesChecked.clear();
   memberCache.clear();
   reconciled.clear();
+  membersChecked.clear();
+  restored.clear();
+  restoreFrom.clear();
+  clearBackupQueue();
   keyCache.clear();
   if (trustTimer) clearInterval(trustTimer);
   trustTimer = null;
@@ -887,17 +935,23 @@ async function sync(channel: ChannelEntryLike): Promise<void> {
   live.add(channel.key);
 }
 
+/** When membership was last reconciled successfully. */
 const reconciled = new Map<Key, number>();
 const RECONCILE_MS = 60_000;
+/**
+ * Channels whose group holds no one who lost access since the membership
+ * was last invalidated (opening, reconnect, permission events). Sending
+ * waits for this, so a removed member can't read new messages.
+ */
+const membersChecked = new Set<Key>();
 
 const same = (a: DeviceRef, b: DeviceRef) => a.user === b.user && a.device_id === b.device_id;
 
 /** Adds participants' new devices and removes deleted ones. */
 async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const c = ctx!;
-  const now = Date.now();
-  if (now - (reconciled.get(channel.key) ?? 0) < RECONCILE_MS) return;
-  reconciled.set(channel.key, now);
+  const started = Date.now();
+  if (started - (reconciled.get(channel.key) ?? 0) < RECONCILE_MS) return;
   const gid = groupIdOf(c.wasm, channel);
   const api = clientFor(channel.server);
   const { devices, answered } = await rest.channelDeviceQuery(api, channel.id);
@@ -918,6 +972,7 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
     const out = JSON.parse(c.device.removeMembers(gid, JSON.stringify(stale))) as CommitJson;
     if (!(await submit(channel, gid, out))) return;
   }
+  membersChecked.add(channel.key);
   // The home server re-certified this device: carry the new certificate
   // into the group.
   if (c.device.credentialOutdated(gid)) {
@@ -928,16 +983,31 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const missing = devices
     .filter((d) => participants.has(d.user) && !members.some((m) => same(m, d)) && !same(d, c.me))
     .slice(0, Math.max(0, room));
-  if (!missing.length) return;
+  if (!missing.length) return void reconciled.set(channel.key, started);
   const claimed = (
     await rest.claimKeyPackages(api, channel.id, c.me, [...new Set(missing.map((d) => d.user))])
   ).filter((k) => missing.some((d) => same(d, k)));
-  if (!claimed.length) return;
-  try {
-    const out = JSON.parse(c.device.addMembers(gid, JSON.stringify(claimed), await trustFor(channel))) as CommitJson;
-    await submit(channel, gid, out);
-  } catch (err) {
-    if (wasmCode(err) !== "nothing") throw err;
+  if (claimed.length) {
+    try {
+      const out = JSON.parse(c.device.addMembers(gid, JSON.stringify(claimed), await trustFor(channel))) as CommitJson;
+      if (!(await submit(channel, gid, out))) return;
+    } catch (err) {
+      if (wasmCode(err) !== "nothing") throw err;
+    }
+  }
+  reconciled.set(channel.key, started);
+}
+
+/**
+ * Makes sure nobody who lost access is still in the group before a message
+ * goes out. A commit that lost a race is retried once after catching up.
+ */
+async function ensureMembership(channel: ChannelEntryLike): Promise<void> {
+  for (let attempt = 0; !membersChecked.has(channel.key); attempt++) {
+    if (attempt === 2) throw new ApiError(0, "e2ee_membership", "membership could not be updated");
+    if (attempt === 1) await sync(channel);
+    reconciled.delete(channel.key);
+    await reconcile(channel);
   }
 }
 
@@ -996,47 +1066,66 @@ export function openEncryptedChannel(channel: ChannelEntryLike): Promise<void> {
   });
 }
 
-/** Loads backed-up history of a channel (needs the recovery key). */
+/** Channels whose backed-up history was read completely. */
 const restored = new Set<Key>();
+/** Restores in flight, and where an interrupted one continues (older than). */
+const restoring = new Set<Key>();
+const restoreFrom = new Map<Key, { before: Id; failedAt: number }>();
+const RESTORE_RETRY_MS = 30_000;
+const BACKUP_PAGE = 500;
 
+/** Loads backed-up history of a channel (needs the recovery key). */
 export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): void {
   const remote = viaLeader<void>("restoreHistory", plain(channel), messages);
   if (remote) return void remote.catch(() => {});
   const c = ctx;
-  if (!c?.recoveryKey || restored.has(channel.key)) return;
+  if (!c?.recoveryKey || restored.has(channel.key) || restoring.has(channel.key)) return;
+  const resume = restoreFrom.get(channel.key);
+  if (resume && Date.now() - resume.failedAt < RESTORE_RETRY_MS) return;
   const decrypted = useE2ee.getState().decrypted;
   const missing = messages.some(
     (m) => m.encrypted?.kind === "application" && !decrypted[keyOf(channel.server, m.id)]?.payload,
   );
   if (!missing) return;
-  restored.add(channel.key);
+  restoring.add(channel.key);
   void (async () => {
-    let before: Id | undefined;
-    for (let page = 0; page < 10; page++) {
-      const entries = await rest.backupEntries(c.home, channel.server, channel.id, before);
-      for (const e of entries) {
-        const key = keyOf(channel.server, e.message_id);
-        if (useE2ee.getState().decrypted[key]?.payload) continue;
-        try {
-          const value = JSON.parse(
-            c.wasm.backupOpen(c.recoveryKey!, channel.server, channel.id, e.message_id, e.data),
-          ) as Decrypted;
-          const payload = value.payload ? decodePayload(JSON.stringify(value.payload)) : null;
-          if (payload && value.sender) {
-            setDecrypted(channel.key, channel.server, e.message_id, {
-              sender: value.sender,
-              payload,
-              ...franked(c.wasm, payload),
-            });
+    // Pages go from newest to oldest; a failed page is retried later from
+    // where it stopped, and only a complete pass marks the channel done.
+    let before: Id | undefined = resume?.before;
+    try {
+      for (;;) {
+        const entries = await rest.backupEntries(c.home, channel.server, channel.id, before);
+        if (ctx !== c || c.recoveryKey === null) return;
+        const opened: [Id, Decrypted][] = [];
+        for (const e of entries) {
+          const key = keyOf(channel.server, e.message_id);
+          if (useE2ee.getState().decrypted[key]?.payload) continue;
+          try {
+            const value = JSON.parse(
+              c.wasm.backupOpen(c.recoveryKey, channel.server, channel.id, e.message_id, e.data),
+            ) as Decrypted;
+            const payload = value.payload ? decodePayload(JSON.stringify(value.payload)) : null;
+            if (payload && value.sender) {
+              opened.push([e.message_id, { sender: value.sender, payload, ...franked(c.wasm, payload) }]);
+            }
+          } catch {
+            // Entry from another key or tampered with: ignore.
           }
-        } catch {
-          // Entry from another key or tampered with: ignore.
         }
+        setDecryptedMany(channel.key, channel.server, opened);
+        if (entries.length < BACKUP_PAGE) break;
+        before = entries[entries.length - 1]!.message_id;
       }
-      if (entries.length < 500) break;
-      before = entries[entries.length - 1]?.message_id;
+      restoreFrom.delete(channel.key);
+      restored.add(channel.key);
+    } catch (err) {
+      console.warn("[e2ee] backup restore failed", err);
+      // An empty cursor starts again from the newest page.
+      if (ctx === c) restoreFrom.set(channel.key, { before: before ?? "", failedAt: Date.now() });
+    } finally {
+      restoring.delete(channel.key);
     }
-  })().catch((err) => console.warn("[e2ee] backup restore failed", err));
+  })();
 }
 
 /** The franking tag of a decrypted payload, if it carries a key. */
@@ -1058,6 +1147,7 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
     const c = ctx;
     if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
     if (!live.has(channel.key)) await prepare(channel);
+    await ensureMembership(channel);
     const gid = groupIdOf(c.wasm, channel);
     const api = clientFor(channel.server);
     // A fresh franking key per message (see `e2ee/payload.ts`).
@@ -1198,27 +1288,67 @@ async function processWelcomes(server: string): Promise<void> {
 
 const pendingBackup: { channel: ChannelEntryLike; id: Id; value: Decrypted }[] = [];
 let backupTimer: ReturnType<typeof setTimeout> | null = null;
+/** Consecutive failed uploads; the retry delay doubles with each. */
+let backupFailures = 0;
+const BACKUP_RETRY_MAX_MS = 5 * 60_000;
 
 function backupLater(channel: ChannelEntryLike, id: Id, value: Decrypted) {
   if (!ctx?.recoveryKey) return;
   pendingBackup.push({ channel, id, value });
-  backupTimer ??= setTimeout(() => void flushBackup(), 2000);
+  scheduleBackup(2000);
 }
 
-async function flushBackup() {
+function scheduleBackup(ms: number) {
+  backupTimer ??= setTimeout(() => void flushBackup(), ms);
+}
+
+function clearBackupQueue() {
+  pendingBackup.length = 0;
+  if (backupTimer) clearTimeout(backupTimer);
+  backupTimer = null;
+  backupFailures = 0;
+}
+
+/**
+ * Uploads the next batch. A failed batch goes back to the front of the
+ * queue and is retried with backoff, so a transient error doesn't leave a
+ * hole in the backup. Only a refusal that a retry can't fix drops it (a
+ * replaced backup is backfilled from the local store once unlocked again).
+ */
+async function flushBackup(): Promise<boolean> {
   backupTimer = null;
   const c = ctx;
   const info = useE2ee.getState().backup.info;
+  if (!c?.recoveryKey || !info || !pendingBackup.length) return true;
   const batch = pendingBackup.splice(0, 100);
-  if (!c?.recoveryKey || !info || !batch.length) return;
-  const entries = batch.map(({ channel, id, value }) => ({
-    server: channel.server,
-    channel_id: channel.id,
-    message_id: id,
-    data: c.device.backupSeal(c.recoveryKey!, channel.server, channel.id, id, JSON.stringify(value)),
-  }));
-  await rest.uploadBackup(c.home, info.version, entries).catch((err) => console.warn("[e2ee] backup upload failed", err));
-  if (pendingBackup.length) backupTimer = setTimeout(() => void flushBackup(), 500);
+  const entries = batch.flatMap(({ channel, id, value }) => {
+    try {
+      const data = c.device.backupSeal(c.recoveryKey!, channel.server, channel.id, id, JSON.stringify(value));
+      return [{ server: channel.server, channel_id: channel.id, message_id: id, data }];
+    } catch (err) {
+      console.warn("[e2ee] backup seal failed", err);
+      return [];
+    }
+  });
+  try {
+    if (entries.length) await rest.uploadBackup(c.home, info.version, entries);
+  } catch (err) {
+    if (ctx !== c) return false;
+    const permanent =
+      err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+    if (permanent) {
+      console.warn("[e2ee] backup upload refused", err);
+    } else {
+      pendingBackup.unshift(...batch);
+      backupFailures++;
+      console.warn("[e2ee] backup upload failed, retrying", err);
+      scheduleBackup(Math.min(BACKUP_RETRY_MAX_MS, 1000 * 2 ** backupFailures));
+      return false;
+    }
+  }
+  backupFailures = 0;
+  if (pendingBackup.length) scheduleBackup(500);
+  return true;
 }
 
 /** Uploads every locally known decrypted message to the backup. */
@@ -1236,7 +1366,12 @@ async function backfill() {
     const channelId = channelKey.slice(channelKey.lastIndexOf("|") + 1);
     pendingBackup.push({ channel: { key: channelKey, server, id: channelId }, id, value });
   }
-  while (pendingBackup.length) await flushBackup();
+  // Uploads batch by batch; after a failure the retry timer takes over.
+  if (backupTimer) clearTimeout(backupTimer);
+  backupTimer = null;
+  while (pendingBackup.length && ctx === c && !backupTimer) {
+    if (!(await flushBackup())) break;
+  }
 }
 
 /** Creates a new backup and returns its recovery key (shown once). */
@@ -1272,6 +1407,7 @@ export async function enterRecoveryKey(input: string): Promise<boolean> {
   await c.store.put("recovery", recovery);
   c.recoveryKey = recovery;
   restored.clear();
+  restoreFrom.clear();
   useE2ee.setState({ backup: { info, hasKey: true } });
   void backfill();
   void syncTrust();

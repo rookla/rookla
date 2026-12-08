@@ -202,6 +202,11 @@ pub struct Settings {
     /// The setup wizard finished (operator account created).
     #[serde(default = "yes")]
     pub setup_done: bool,
+    /// The operator account the host created itself (its username). Only
+    /// this account gets operator rights: an existing account with the
+    /// configured name never counts as the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_created: Option<String>,
 }
 
 fn yes() -> bool {
@@ -223,15 +228,37 @@ impl Settings {
             secrets: Secrets::generate()?,
             backup: BackupSettings::default(),
             setup_done: false,
+            admin_created: None,
         })
+    }
+
+    /// Whether the operator account was created by the host.
+    pub fn admin_ready(&self) -> bool {
+        self.admin_created.as_deref() == Some(self.admin.as_str())
+    }
+
+    /// The registration mode the server runs with. Until the operator
+    /// account exists, closed registration runs as invite-only, since the
+    /// host creates the account with a one-time invite.
+    pub fn effective_registration(&self) -> Registration {
+        match self.registration {
+            Registration::Closed if !self.admin_ready() => Registration::Invite,
+            r => r,
+        }
     }
 
     pub fn load(path: &Path) -> Result<Option<Self>> {
         match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("reading {}", path.display()))?,
-            )),
+            Ok(bytes) => {
+                let mut s: Self = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                // Written before the host recorded the account it created:
+                // a finished setup always created the operator.
+                if s.admin_created.is_none() && s.setup_done {
+                    s.admin_created = Some(s.admin.clone());
+                }
+                Ok(Some(s))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -471,6 +498,27 @@ mod tests {
     }
 
     #[test]
+    fn closed_registration_until_the_operator_exists() {
+        let mut s = Settings::new(
+            Mode::Lan {
+                host: "10.0.0.2".into(),
+            },
+            "op",
+        )
+        .unwrap();
+        s.registration = Registration::Closed;
+        assert_eq!(s.effective_registration(), Registration::Invite);
+        s.admin_created = Some("op".into());
+        assert_eq!(s.effective_registration(), Registration::Closed);
+        // Renaming the operator needs a new account.
+        s.admin = "other".into();
+        assert!(!s.admin_ready());
+        assert_eq!(s.effective_registration(), Registration::Invite);
+        s.registration = Registration::Open;
+        assert_eq!(s.effective_registration(), Registration::Open);
+    }
+
+    #[test]
     fn round_trip() {
         let dir = std::env::temp_dir().join(format!("rookla-host-settings-{}", std::process::id()));
         let path = dir.join("settings.json");
@@ -482,7 +530,17 @@ mod tests {
         )
         .unwrap();
         s.save(&path).unwrap();
-        assert_eq!(Settings::load(&path).unwrap(), Some(s));
+        assert_eq!(Settings::load(&path).unwrap(), Some(s.clone()));
+
+        // Settings from before `admin_created`: a finished setup counts as
+        // created, an unfinished one doesn't.
+        let mut json = serde_json::to_value(&s).unwrap();
+        json["setup_done"] = true.into();
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(Settings::load(&path).unwrap().unwrap().admin_ready());
+        json["setup_done"] = false.into();
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(!Settings::load(&path).unwrap().unwrap().admin_ready());
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), None);
     }

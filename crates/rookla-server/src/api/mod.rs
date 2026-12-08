@@ -365,22 +365,44 @@ pub async fn channel_access(
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<(ChannelRow, ChannelAccess)> {
+    let mut conn = state.db.acquire().await?;
+    load_channel_access(&mut conn, channel_id, user_id, false).await
+}
+
+/// Like [`channel_access`], inside a transaction, and locks the channel row
+/// so concurrent edits of its settings (e.g. overwrites) run one after
+/// another. `FOR NO KEY UPDATE` doesn't block messages referencing it.
+pub async fn channel_access_locked(
+    conn: &mut sqlx::PgConnection,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<(ChannelRow, ChannelAccess)> {
+    load_channel_access(conn, channel_id, user_id, true).await
+}
+
+async fn load_channel_access(
+    conn: &mut sqlx::PgConnection,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+    lock: bool,
+) -> ApiResult<(ChannelRow, ChannelAccess)> {
+    let lock = if lock { " FOR NO KEY UPDATE" } else { "" };
     let channel: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1"
+        "SELECT {CHANNEL_COLUMNS} FROM channels WHERE id = $1{lock}"
     )))
     .bind(db_id(channel_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| ApiError::not_found("channel"))?;
 
     let access = match channel.guild_id {
         Some(guild_id) => {
             let guild_id = sf(guild_id);
-            let mut access = guild_access(&state.db, guild_id, user_id)
+            let mut access = guild_access(&mut *conn, guild_id, user_id)
                 .await
                 .map_err(|_| ApiError::not_found("channel"))?;
-            let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
-            let overwrites = channel_overwrites(&state.db, channel.id).await?;
+            let ctx = MemberContext::load(&mut *conn, guild_id, user_id, access).await?;
+            let overwrites = channel_overwrites(&mut *conn, channel.id).await?;
             access.permissions = ctx.channel_permissions(&overwrites);
             if !access.permissions.has(Permissions::VIEW_CHANNELS) {
                 return Err(ApiError::not_found("channel"));
@@ -391,7 +413,7 @@ pub async fn channel_access(
             let participants: Vec<i64> =
                 sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
                     .bind(channel.id)
-                    .fetch_all(&state.db)
+                    .fetch_all(&mut *conn)
                     .await?;
             let participants: Vec<_> = participants.into_iter().map(sf).collect();
             if !participants.contains(&user_id) {

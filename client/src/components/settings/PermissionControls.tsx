@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 
+import type { PermissionName } from "../../api/types";
 import {
   CHANNEL_PERMISSIONS,
   hasBit,
@@ -16,10 +17,13 @@ export function PermissionChecklist({
   value,
   onChange,
   disabled,
+  grantable,
 }: {
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
+  /** Permissions the editor may hand out; others can only be removed. */
+  grantable?: (name: PermissionName) => boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -34,7 +38,10 @@ export function PermissionChecklist({
             <input
               type="checkbox"
               checked={hasBit(value, name)}
-              disabled={disabled}
+              disabled={
+                disabled ||
+                (!hasBit(value, name) && grantable?.(name) === false)
+              }
               onChange={(e) => onChange(toggleBit(value, name, e.target.checked))}
             />
           </label>
@@ -53,11 +60,14 @@ export function OverwriteGrid({
   deny,
   onChange,
   disabled,
+  grantable,
 }: {
   allow: string;
   deny: string;
   onChange: (next: { allow: string; deny: string }) => void;
   disabled?: boolean;
+  /** Permissions the editor holds in this channel; only those can be changed. */
+  grantable?: (name: PermissionName) => boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -80,7 +90,7 @@ export function OverwriteGrid({
                   title={t(`settings.overwrite.${state}`)}
                   aria-label={t(`settings.overwrite.${state}`)}
                   className={`tri ${state} ${current === state ? "on" : ""}`}
-                  disabled={disabled}
+                  disabled={disabled || grantable?.(name) === false}
                   onClick={() => onChange(setOverwriteState(allow, deny, name, state))}
                 >
                   <Icon name={SYMBOL[state]} size={14} />

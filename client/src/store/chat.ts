@@ -49,6 +49,10 @@ export interface ChannelMessages {
   /** False once the beginning of the channel has been loaded. */
   hasMore: boolean;
   loading: boolean;
+  /** Ids deleted live, so a late history page doesn't bring them back. */
+  deleted?: Id[];
+  /** The last history request failed; opening the channel tries again. */
+  failed?: boolean;
 }
 
 /** Read position of one channel. */
@@ -207,6 +211,11 @@ interface ChatState {
   readStates: Record<Key, ChannelRead>;
   /** My notification settings by guild or channel key. */
   notificationSettings: Record<Key, NotificationSetting>;
+  /**
+   * Connection generation per server, bumped on every READY: history
+   * requested before a reconnect is discarded when it arrives after it.
+   */
+  generations: Record<string, number>;
 
   reset: () => void;
   setHomeServer: (server: string) => void;
@@ -218,8 +227,14 @@ interface ChatState {
   upsertDm: (channel: Channel, server?: string) => void;
   setMembers: (guildKey: Key, members: Member[]) => void;
   upsertMessage: (message: Message, server?: string) => void;
-  prependHistory: (channelKey: Key, older: Message[], hasMore: boolean) => void;
+  /**
+   * Merges a history page. With `generation` (from `generations` when the
+   * request started) a page from before a reconnect is dropped.
+   */
+  prependHistory: (channelKey: Key, older: Message[], hasMore: boolean, generation?: number) => void;
   setLoading: (channelKey: Key, loading: boolean) => void;
+  /** A history request failed: marks the entry so opening the channel loads again. */
+  historyFailed: (channelKey: Key, generation?: number) => void;
   /** Marks a channel read up to `messageId` (never moves back). */
   markRead: (channelKey: Key, messageId: Id) => void;
   /** Counts an unread mention found by the client (encrypted channels). */
@@ -248,6 +263,7 @@ const initial = {
   pushKinds: {} as Record<string, PushKind[]>,
   readStates: {} as Record<Key, ChannelRead>,
   notificationSettings: {} as Record<Key, NotificationSetting>,
+  generations: {} as Record<string, number>,
 };
 
 /** Whether `b` is newer than `a` (anything is newer than nothing). */
@@ -261,6 +277,23 @@ const byPosition = (a: Channel, b: Channel) =>
   a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
 
 const compareIds = (a: Id, b: Id) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0);
+
+/** Whether `a` is a later revision of the same message than `b`. */
+function newerRevision(a: Message, b: Message): boolean {
+  if (!a.edited_at) return false;
+  if (!b.edited_at) return true;
+  return Date.parse(a.edited_at) > Date.parse(b.edited_at);
+}
+
+/**
+ * Merges a message from a history page: an older revision than the one
+ * already shown (a live edit that overtook the page) is ignored.
+ */
+function mergeHistoric(items: Message[], message: Message): Message[] {
+  const existing = items.find((m) => m.id === message.id);
+  if (existing && newerRevision(existing, message)) return items;
+  return insertMessage(items, message);
+}
 
 /** Inserts or replaces a message, keeping the list sorted by id. */
 export function insertMessage(items: Message[], message: Message): Message[] {
@@ -287,6 +320,33 @@ export function guildEntry(guild: GuildDetail | GuildEntry, server: string): Gui
     channels: guild.channels.map((c) => channelEntry(c, server)).sort(byPosition),
     categories: sortCategories(guild.categories ?? []),
   };
+}
+
+/**
+ * Keeps a selection that still exists; a channel that is gone (deleted or
+ * hidden) falls back to the guild's first channel, a guild that is gone
+ * to the DM view.
+ */
+function validSelection(
+  sel: Selection,
+  guilds: Record<Key, GuildEntry>,
+  dms: Record<Key, ChannelEntry>,
+): Selection {
+  if (sel.guildId === "@me") {
+    return sel.channelId === null || sel.channelId in dms ? sel : { guildId: "@me", channelId: null };
+  }
+  const guild = guilds[sel.guildId];
+  if (!guild) return { guildId: "@me", channelId: null };
+  if (sel.channelId !== null && guild.channels.some((c) => c.key === sel.channelId)) return sel;
+  return { guildId: sel.guildId, channelId: firstChannel(guild) };
+}
+
+/** Drops the given keys from a record (the same record if none is there). */
+function omitKeys<T>(record: Record<Key, T>, keys: Key[]): Record<Key, T> {
+  if (!keys.some((k) => k in record)) return record;
+  const out = { ...record };
+  for (const k of keys) delete out[k];
+  return out;
 }
 
 /** The channel to open with a guild: the first text channel in the sidebar. */
@@ -341,9 +401,22 @@ export const useChat = create<ChatState>((set, get) => {
     upsertGuild: (guild, server) =>
       set((s) => {
         const entry = guildEntry(guild, server ?? ("server" in guild ? guild.server : home()));
+        const guilds = { ...s.guilds, [entry.key]: entry };
+        // Channels that disappeared (deleted or no longer visible) take their
+        // cached history and unread mentions with them; a later grant loads
+        // them fresh.
+        const kept = new Set(entry.channels.map((c) => c.key));
+        const removed = (s.guilds[entry.key]?.channels ?? []).map((c) => c.key).filter((k) => !kept.has(k));
         return {
-          guilds: { ...s.guilds, [entry.key]: entry },
+          guilds,
           guildOrder: s.guildOrder.includes(entry.key) ? s.guildOrder : [...s.guildOrder, entry.key],
+          ...(removed.length
+            ? {
+                messages: omitKeys(s.messages, removed),
+                readStates: omitKeys(s.readStates, removed),
+                selection: validSelection(s.selection, guilds, s.dms),
+              }
+            : {}),
         };
       }),
 
@@ -366,13 +439,26 @@ export const useChat = create<ChatState>((set, get) => {
         };
       }),
 
-    prependHistory: (channelKey, older, hasMore) =>
+    prependHistory: (channelKey, older, hasMore, generation) =>
       set((s) => {
-        const current = s.messages[channelKey]?.items ?? [];
-        const merged = older.reduce(insertMessage, current);
+        if (generation !== undefined && (s.generations[serverOf(channelKey)] ?? 0) !== generation) return s;
+        const entry = s.messages[channelKey];
+        // The entry is created when loading starts; gone means the channel
+        // was removed (or hidden) meanwhile.
+        if (!entry) return s;
+        const deleted = new Set(entry.deleted ?? []);
+        const merged = older.filter((m) => !deleted.has(m.id)).reduce(mergeHistoric, entry.items);
         return {
-          messages: { ...s.messages, [channelKey]: { items: merged, hasMore, loading: false } },
+          messages: { ...s.messages, [channelKey]: { ...entry, items: merged, hasMore, loading: false, failed: false } },
         };
+      }),
+
+    historyFailed: (channelKey, generation) =>
+      set((s) => {
+        if (generation !== undefined && (s.generations[serverOf(channelKey)] ?? 0) !== generation) return s;
+        const entry = s.messages[channelKey];
+        if (!entry) return s;
+        return { messages: { ...s.messages, [channelKey]: { ...entry, loading: false, failed: true } } };
       }),
 
     setLoading: (channelKey, loading) =>
@@ -436,6 +522,7 @@ export const useChat = create<ChatState>((set, get) => {
           messages: without(s.messages, server),
           readStates: without(s.readStates, server),
           notificationSettings: without(s.notificationSettings, server),
+          generations: { ...s.generations, [server]: (s.generations[server] ?? 0) + 1 },
           selection,
         };
       }),
@@ -456,12 +543,6 @@ export const useChat = create<ChatState>((set, get) => {
             const entry = channelEntry(c, server);
             dms[entry.key] = entry;
           }
-          // Keep the selection if it still exists after a reconnect.
-          const sel = s.selection;
-          const selectionValid =
-            sel.guildId === "@me"
-              ? sel.channelId === null || sel.channelId in dms
-              : sel.guildId in guilds;
           const isHome = server === s.homeServer;
           set({
             ...(isHome
@@ -491,7 +572,9 @@ export const useChat = create<ChatState>((set, get) => {
             },
             // Drop cached history: events may have been missed while offline.
             messages: without(s.messages, server),
-            selection: selectionValid ? sel : { guildId: "@me", channelId: null },
+            generations: { ...s.generations, [server]: (s.generations[server] ?? 0) + 1 },
+            // Keep the selection if it still exists after a reconnect.
+            selection: validSelection(s.selection, guilds, dms),
           });
           return;
         }
@@ -518,11 +601,14 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "GUILD_DELETE": {
           const key = gk(event.d.id);
-          const { [key]: _removed, ...rest } = s.guilds;
-          void _removed;
+          const { [key]: removed, ...rest } = s.guilds;
+          const channels = (removed?.channels ?? []).map((c) => c.key);
           set({
             guilds: rest,
             guildOrder: s.guildOrder.filter((k) => k !== key),
+            members: omitKeys(s.members, [key]),
+            messages: omitKeys(s.messages, channels),
+            readStates: omitKeys(s.readStates, channels),
             selection: s.selection.guildId === key ? { guildId: "@me", channelId: null } : s.selection,
           });
           return;
@@ -543,8 +629,8 @@ export const useChat = create<ChatState>((set, get) => {
         case "CHANNEL_DELETE": {
           const g = event.d.guild_id ? s.guilds[gk(event.d.guild_id)] : undefined;
           if (!g) return;
+          // upsertGuild drops its history and moves the selection away.
           s.upsertGuild({ ...g, channels: g.channels.filter((c) => c.id !== event.d.id) }, server);
-          if (s.selection.channelId === gk(event.d.id)) get().select(g.key);
           return;
         }
         case "ROLE_CREATE":
@@ -561,10 +647,15 @@ export const useChat = create<ChatState>((set, get) => {
         case "MEMBER_UPDATE": {
           const key = gk(event.d.guild_id);
           const g = s.guilds[key];
-          if (event.t === "MEMBER_ADD" && g && g.member_count !== undefined) {
+          const list = s.members[key];
+          // Our own join follows GUILD_CREATE, whose count already includes us;
+          // a member already listed isn't new either.
+          const counted =
+            event.d.member.user.id === s.meByServer[server]?.id ||
+            !!list?.some((x) => x.user.id === event.d.member.user.id);
+          if (event.t === "MEMBER_ADD" && g && g.member_count !== undefined && !counted) {
             s.upsertGuild({ ...g, member_count: g.member_count + 1 }, server);
           }
-          const list = s.members[key];
           if (!list) return;
           const m = event.d.member;
           s.setMembers(key, [...list.filter((x) => x.user.id !== m.user.id), m]);
@@ -641,7 +732,11 @@ export const useChat = create<ChatState>((set, get) => {
           set({
             messages: {
               ...s.messages,
-              [key]: { ...current, items: current.items.filter((m) => m.id !== event.d.id) },
+              [key]: {
+                ...current,
+                items: current.items.filter((m) => m.id !== event.d.id),
+                deleted: [...(current.deleted ?? []), event.d.id].slice(-200),
+              },
             },
           });
           return;

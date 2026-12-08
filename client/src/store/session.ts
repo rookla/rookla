@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import {
   ApiClient,
+  HOME_SESSION_KEY,
   clearRemoteSessions,
   listRemoteServers,
   loadSession,
@@ -104,10 +105,32 @@ const restoring = new Set<string>();
 /** In-flight remote connections, to avoid opening two sessions at once. */
 const connecting = new Map<string, Promise<ApiClient>>();
 
+/**
+ * Bumped by sign-out: a remote connection that started before must not
+ * come back to life afterwards (or in the next account's session).
+ */
+let generation = 0;
+
+/** Thrown for a remote connection that finished after sign-out. */
+class SignedOutError extends Error {
+  constructor() {
+    super("signed out");
+  }
+}
+
 export const useSession = create<SessionState>((set, get) => {
   setPresenceBroadcast((status) => {
     for (const gateway of Object.values(get().gateways)) gateway.setPresence(status);
   });
+  // Another tab signed out (perhaps offline, so the server didn't revoke
+  // anything and this tab gets no SESSION_REVOKED): sign out here too.
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", (e) => {
+      if ((e.key === HOME_SESSION_KEY || e.key === null) && e.newValue === null && get().api) {
+        void get().signOut();
+      }
+    });
+  }
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
     const chat = useChat.getState();
     chat.apply(event, server);
@@ -153,7 +176,9 @@ export const useSession = create<SessionState>((set, get) => {
       api
         .getGuild(guildId)
         .then((g) => useChat.getState().upsertGuild(g, server))
-        .catch(() => {});
+        // Without the new detail the sidebar and selection could show
+        // channels I no longer see: reconnect for a fresh READY instead.
+        .catch(() => get().gateways[server]?.resync());
     }
 
     // A server reconnected on startup where nothing is left (all guilds
@@ -249,10 +274,11 @@ export const useSession = create<SessionState>((set, get) => {
       clearTimeout(timer);
       retryTimers.delete(server);
     }
+    const gen = generation;
     get()
       .connectRemote(server)
       .then(() => {
-        if (!get().remoteFailures[server]) return;
+        if (gen !== generation || !get().remoteFailures[server]) return;
         set((s) => {
           const { [server]: _done, ...rest } = s.remoteFailures;
           void _done;
@@ -260,7 +286,7 @@ export const useSession = create<SessionState>((set, get) => {
         });
       })
       .catch((err: unknown) => {
-        if (!get().api) return; // signed out meanwhile
+        if (gen !== generation || !get().api) return; // signed out meanwhile
         const attempts = (get().remoteFailures[server]?.attempts ?? 0) + 1;
         const delay = attempts < MAX_REMOTE_ATTEMPTS ? remoteRetryDelay(attempts) : null;
         set((s) => ({
@@ -280,7 +306,14 @@ export const useSession = create<SessionState>((set, get) => {
   async function openRemote(server: string): Promise<ApiClient> {
     const home = get().api;
     if (!home) throw new Error("not logged in");
+    const gen = generation;
     const storageKey = remoteSessionKey(server);
+    // Every await can outlast a sign-out; such a session is thrown away.
+    const current = async (client: ApiClient) => {
+      if (gen === generation) return client;
+      await client.discard();
+      throw new SignedOutError();
+    };
 
     const stored = loadSession(storageKey);
     if (stored) {
@@ -293,8 +326,9 @@ export const useSession = create<SessionState>((set, get) => {
       );
       try {
         await client.getAccessToken();
-        return client;
-      } catch {
+        return await current(client);
+      } catch (err) {
+        if (err instanceof SignedOutError) throw err;
         // Stored session is no longer valid; open a new one below.
       }
     }
@@ -307,9 +341,12 @@ export const useSession = create<SessionState>((set, get) => {
     if (wellKnown.server_name.toLowerCase() !== server.toLowerCase()) {
       throw new Error("server name mismatch");
     }
+    if (gen !== generation) throw new SignedOutError();
     const client = new ApiClient(serverUrl, wellKnown.api_base_url, null, server, storageKey);
     const { token } = await home.federationToken(server);
+    if (gen !== generation) throw new SignedOutError();
     await client.federatedLogin(token);
+    await current(client);
     setRemoteServers([...listRemoteServers(), server]);
     return client;
   }
@@ -357,6 +394,8 @@ export const useSession = create<SessionState>((set, get) => {
     },
 
     signOut: async () => {
+      generation += 1;
+      connecting.clear();
       // Removes this device: a logged-out browser must not keep reading.
       await stopE2ee(true);
       const { api, clients, gateways } = get();
@@ -387,12 +426,19 @@ export const useSession = create<SessionState>((set, get) => {
       if (server === useChat.getState().homeServer && get().api) return Promise.resolve(get().api!);
       let pending = connecting.get(server);
       if (!pending) {
+        const gen = generation;
         pending = openRemote(server)
-          .then((client) => {
+          .then(async (client) => {
+            if (gen !== generation) {
+              await client.discard();
+              throw new SignedOutError();
+            }
             start(client, false);
             return client;
           })
-          .finally(() => connecting.delete(server));
+          .finally(() => {
+            if (connecting.get(server) === pending) connecting.delete(server);
+          });
         connecting.set(server, pending);
       }
       return pending;

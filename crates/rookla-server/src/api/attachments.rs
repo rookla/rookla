@@ -459,11 +459,17 @@ pub async fn upload(
         .map_err(store_failed)?;
     let mut has_thumbnail = false;
     if let Some(thumb) = info.as_ref().and_then(|i| i.thumbnail.clone()) {
-        state
+        if let Err(e) = state
             .storage
             .put(&thumbnail_key(id), thumb.into(), "application/octet-stream")
             .await
-            .map_err(store_failed)?;
+        {
+            // Nothing refers to the original yet; don't leave it behind.
+            if let Err(err) = state.storage.delete(&key(id)).await {
+                tracing::warn!(error = %err, "removing unrecorded upload failed");
+            }
+            return Err(store_failed(e));
+        }
         has_thumbnail = true;
     }
     let dimension = |v: u32| i32::try_from(v).ok();
@@ -926,6 +932,8 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
     .await?;
     let mut removed = 0;
     for (id, message_id, thumbnail) in rows {
+        // The row is only marked (or removed) once every blob is gone, so a
+        // failed deletion is retried on the next run (deleting is idempotent).
         if let Err(e) = state.storage.delete(&key(id)).await {
             tracing::warn!(error = %e, attachment = id, "deleting attachment blob failed");
             continue;
@@ -933,6 +941,7 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
         if thumbnail {
             if let Err(e) = state.storage.delete(&thumbnail_key(id)).await {
                 tracing::warn!(error = %e, attachment = id, "deleting thumbnail failed");
+                continue;
             }
         }
         if message_id.is_some() {

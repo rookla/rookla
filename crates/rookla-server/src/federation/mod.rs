@@ -28,7 +28,7 @@ use rookla_proto::federation::{
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::user_id::validate_server_name;
 use rookla_proto::{Snowflake, UserId};
-use sqlx::PgExecutor;
+use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
 
 pub use self::discovery::DiscoveryCache;
@@ -182,18 +182,20 @@ pub async fn remember_peer(state: &AppState, user_id: Snowflake, server: &str) -
     Ok(())
 }
 
-/// Sends a local user's current profile to every server that knows them
-/// (queued for retries if one is down).
-pub async fn forward_profile(state: &AppState, user_id: Snowflake) -> ApiResult<()> {
-    let servers: Vec<String> =
-        sqlx::query_scalar("SELECT server FROM federation_peers WHERE user_id = $1")
-            .bind(db_id(user_id))
-            .fetch_all(&state.db)
-            .await?;
+/// Queues a local user's current profile for every server that knows
+/// them, in the transaction that changed it (so the change can't commit
+/// without its notifications). Send the returned rows with
+/// [`outbox::send_all`] after the commit.
+pub async fn queue_profile(
+    conn: &mut PgConnection,
+    state: &AppState,
+    user_id: Snowflake,
+) -> ApiResult<Vec<i64>> {
+    let servers = peer_servers(conn, state, user_id).await?;
     if servers.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let row = local_user_row(state, user_id).await?;
+    let row = local_user_row(conn, user_id).await?;
     let avatar = row.avatar_hash.clone();
     let user = state.user_from_row(row);
     let body = serde_json::to_string(&ProfileUpdate {
@@ -203,16 +205,30 @@ pub async fn forward_profile(state: &AppState, user_id: Snowflake) -> ApiResult<
     })
     .map_err(anyhow::Error::from)?;
     let dedupe = format!("profile:{}", user.handle);
+    let mut ids = Vec::with_capacity(servers.len());
     for server in servers {
-        if state.config.federation.check(&server).is_err() {
-            continue;
-        }
-        if let Err(e) = outbox::deliver(state, &server, "/s2s/profile", &dedupe, body.clone()).await
-        {
-            tracing::warn!(%server, code = e.code, "profile update not delivered");
-        }
+        ids.push(
+            outbox::enqueue(conn, state, &server, "/s2s/profile", &dedupe, body.clone()).await?,
+        );
     }
-    Ok(())
+    Ok(ids)
+}
+
+/// The servers that know local user `user_id` and that we federate with.
+async fn peer_servers(
+    conn: &mut PgConnection,
+    state: &AppState,
+    user_id: Snowflake,
+) -> ApiResult<Vec<String>> {
+    let servers: Vec<String> =
+        sqlx::query_scalar("SELECT server FROM federation_peers WHERE user_id = $1")
+            .bind(db_id(user_id))
+            .fetch_all(conn)
+            .await?;
+    Ok(servers
+        .into_iter()
+        .filter(|server| state.config.federation.check(server).is_ok())
+        .collect())
 }
 
 /// `POST /s2s/profile` (signed): a user of the origin server changed their
@@ -255,22 +271,20 @@ async fn receive_profile(
     Ok(Json(Empty {}))
 }
 
-/// Tells every server that knows a local user that the account was
-/// deleted (queued for retries if one is down).
-pub async fn forward_account_deleted(
+/// Queues the news that a local account was deleted for every server that
+/// knows the user, in the erasing transaction. Send the returned rows with
+/// [`outbox::send_all`] after the commit.
+pub async fn queue_account_deleted(
+    conn: &mut PgConnection,
     state: &AppState,
     user_id: Snowflake,
     delete_messages: bool,
-) -> ApiResult<()> {
-    let servers: Vec<String> =
-        sqlx::query_scalar("SELECT server FROM federation_peers WHERE user_id = $1")
-            .bind(db_id(user_id))
-            .fetch_all(&state.db)
-            .await?;
+) -> ApiResult<Vec<i64>> {
+    let servers = peer_servers(conn, state, user_id).await?;
     if servers.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let row = local_user_row(state, user_id).await?;
+    let row = local_user_row(conn, user_id).await?;
     let handle = state.user_from_row(row).handle;
     let body = serde_json::to_string(&AccountDeleted {
         user: handle.clone(),
@@ -278,23 +292,21 @@ pub async fn forward_account_deleted(
     })
     .map_err(anyhow::Error::from)?;
     let dedupe = format!("deleted:{handle}");
+    let mut ids = Vec::with_capacity(servers.len());
     for server in servers {
-        if state.config.federation.check(&server).is_err() {
-            continue;
-        }
-        if let Err(e) = outbox::deliver(
-            state,
-            &server,
-            "/s2s/account-deleted",
-            &dedupe,
-            body.clone(),
-        )
-        .await
-        {
-            tracing::warn!(%server, code = e.code, "account deletion not delivered");
-        }
+        ids.push(
+            outbox::enqueue(
+                conn,
+                state,
+                &server,
+                "/s2s/account-deleted",
+                &dedupe,
+                body.clone(),
+            )
+            .await?,
+        );
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// `POST /s2s/account-deleted` (signed): a user of the origin server
@@ -333,7 +345,7 @@ async fn receive_account_deleted(
     };
     let user = sf(id);
     hand_over_guilds(&state, user).await?;
-    crate::api::data::erase(&state, user, notice.delete_messages).await?;
+    crate::api::data::erase(&state, user, notice.delete_messages, false).await?;
     crate::api::users::publish_user_update(&state, user).await?;
     tracing::info!(user = %notice.user, "remote account deleted by its home server");
     Ok(Json(Empty {}))
@@ -378,12 +390,12 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
     Ok(())
 }
 
-async fn local_user_row(state: &AppState, user_id: Snowflake) -> ApiResult<UserRow> {
+async fn local_user_row(conn: &mut PgConnection, user_id: Snowflake) -> ApiResult<UserRow> {
     let row: UserRow = sqlx::query_as(
         "SELECT id, username, home_server, display_name, avatar_hash FROM users WHERE id = $1",
     )
     .bind(db_id(user_id))
-    .fetch_one(&state.db)
+    .fetch_one(conn)
     .await?;
     if row.home_server.is_some() {
         return Err(ApiError::new(
@@ -403,7 +415,7 @@ async fn issue_token(
     Json(req): Json<FederationTokenRequest>,
 ) -> ApiResult<Json<FederationTokenResponse>> {
     state.rate_limit(&format!("fedtoken:{me}"), state.config.limits.federation)?;
-    let row = local_user_row(&state, me).await?;
+    let row = local_user_row(&mut *state.db.acquire().await?, me).await?;
     let audience = req.audience.trim().to_ascii_lowercase();
     validate_server_name(&audience)
         .map_err(|_| ApiError::bad_request("invalid_audience", "invalid server name"))?;
@@ -673,7 +685,7 @@ pub async fn prepare_remote_dm(
 ) -> ApiResult<(Snowflake, Option<i64>)> {
     let server = recipient.server_name();
     state.config.federation.check(server)?;
-    let me_row = local_user_row(state, me).await?;
+    let me_row = local_user_row(&mut *state.db.acquire().await?, me).await?;
 
     let existing: Option<i64> =
         sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")

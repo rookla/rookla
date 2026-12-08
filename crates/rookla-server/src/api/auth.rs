@@ -228,7 +228,7 @@ pub async fn login(
     } else {
         None
     };
-    if row.two_factor {
+    let code = if row.two_factor {
         let Some(code) = req
             .two_factor_code
             .as_deref()
@@ -236,14 +236,20 @@ pub async fn login(
         else {
             return Err(two_factor_required());
         };
-        super::two_factor::verify_code(&state, user_id, code).await?;
-    }
+        Some(code)
+    } else {
+        None
+    };
     let new_hash = match new_hash {
         Some(p) => Some(password::hash(p).await?),
         None => None,
     };
 
     let mut tx = state.db.begin().await?;
+    // The code is used up only if the session is created too.
+    if let Some(code) = code {
+        super::two_factor::verify_code(&state, &mut tx, user_id, code).await?;
+    }
     if let Some(hash) = new_hash {
         sqlx::query(
             "UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1",

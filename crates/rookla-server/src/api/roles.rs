@@ -4,7 +4,10 @@
 //! - Managing roles requires [`Permissions::MANAGE_ROLES`].
 //! - You can only edit, delete or assign roles positioned *below* your own
 //!   highest role.
-//! - You cannot grant permissions you do not have yourself.
+//! - You cannot grant permissions you do not have yourself. For role
+//!   assignment that includes the role's channel overwrites: adding or
+//!   removing a role must not give the member channel permissions the
+//!   editor lacks in that channel.
 
 use std::sync::Arc;
 
@@ -14,8 +17,9 @@ use axum::Json;
 use rookla_proto::api::{limits, CreateRoleRequest, ReorderRolesRequest, Role, UpdateRoleRequest};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 
+use super::perms::{guild_overwrites, MemberContext, TARGET_ROLE};
 use super::{guild_access, load_member, GuildAccess, RoleRow};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -331,6 +335,16 @@ pub async fn unassign(
     change_assignment(&state, me, guild_id, user_id, role_id, false).await
 }
 
+/// A member's current guild access and roles, as seen by `conn`.
+async fn member_context(
+    conn: &mut PgConnection,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<MemberContext> {
+    let access = guild_access(&mut *conn, guild_id, user_id).await?;
+    MemberContext::load(&mut *conn, guild_id, user_id, access).await
+}
+
 async fn change_assignment(
     state: &AppState,
     me: Snowflake,
@@ -362,12 +376,47 @@ async fn change_assignment(
     } else {
         "DELETE FROM member_roles WHERE guild_id = $1 AND user_id = $2 AND role_id = $3"
     };
+    let mut tx = state.db.begin().await?;
+    let overwrites = guild_overwrites(&mut *tx, guild_id).await?;
+    let role_overwrites: Vec<_> = overwrites
+        .iter()
+        .filter_map(|(channel, ows)| {
+            ows.iter()
+                .find(|o| o.target_kind == TARGET_ROLE && o.target_id == db_id(role_id))
+                .map(|o| (*channel, (o.allow | o.deny) as u64))
+        })
+        .collect();
+    let check = !role_overwrites.is_empty() && !access.permissions.has(Permissions::ADMINISTRATOR);
+    let before = if check {
+        Some(member_context(&mut tx, guild_id, user_id).await?)
+    } else {
+        None
+    };
     sqlx::query(query)
         .bind(db_id(guild_id))
         .bind(db_id(user_id))
         .bind(db_id(role_id))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    if let Some(before) = before {
+        // Compare the member's channel permissions before and after, in
+        // every channel where this role has an overwrite. Bits outside the
+        // overwrite only change through the role's guild permissions,
+        // which `check_grantable` covers.
+        let after = member_context(&mut tx, guild_id, user_id).await?;
+        let editor = MemberContext::load(&mut *tx, guild_id, me, access).await?;
+        for (channel, touched) in role_overwrites {
+            let ows = &overwrites[&channel];
+            let gained = after.channel_permissions(ows).0
+                & !before.channel_permissions(ows).0
+                & touched
+                & Permissions::CHANNEL_SCOPED.0;
+            if gained & !editor.channel_permissions(ows).0 != 0 {
+                return Err(ApiError::forbidden());
+            }
+        }
+    }
+    tx.commit().await?;
 
     let member = load_member(state, guild_id, user_id).await?;
     state.bus.publish(

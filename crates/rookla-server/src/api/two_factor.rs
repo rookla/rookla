@@ -73,14 +73,14 @@ async fn take_attempt(state: &AppState, user: Snowflake) -> ApiResult<()> {
 }
 
 /// A correct code restores the full allowance.
-async fn reset_attempts(state: &AppState, user: Snowflake) -> ApiResult<()> {
+async fn reset_attempts(tx: &mut Transaction<'_, Postgres>, user: Snowflake) -> ApiResult<()> {
     sqlx::query(
         "UPDATE users SET two_factor_failures = 0, two_factor_lockouts = 0,
                 two_factor_locked_until = NULL
          WHERE id = $1",
     )
     .bind(db_id(user))
-    .execute(&state.db)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -88,22 +88,34 @@ async fn reset_attempts(state: &AppState, user: Snowflake) -> ApiResult<()> {
 /// Checks a TOTP or recovery code of a user with two-factor authentication
 /// and uses it up. A code has only six digits, so wrong ones lock the
 /// account's codes (see [`take_attempt`]).
-pub(crate) async fn verify_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<()> {
+///
+/// The code is used up in `tx`, so it stays valid if the caller's change
+/// (e.g. creating the session) fails. The attempt is counted outside it.
+pub(crate) async fn verify_code(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    user: Snowflake,
+    code: &str,
+) -> ApiResult<()> {
     let code = code.trim();
     if code.is_empty() || code.len() > 64 {
         return Err(invalid_code());
     }
     take_attempt(state, user).await?;
-    check_code(state, user, code).await?;
-    reset_attempts(state, user).await
+    check_code(tx, user, code).await?;
+    reset_attempts(tx, user).await
 }
 
-async fn check_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<()> {
+async fn check_code(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Snowflake,
+    code: &str,
+) -> ApiResult<()> {
     if totp::is_totp_format(code) {
         let row: Option<(Option<Vec<u8>>, Option<i64>)> =
             sqlx::query_as("SELECT totp_secret, totp_last_step FROM users WHERE id = $1")
                 .bind(db_id(user))
-                .fetch_optional(&state.db)
+                .fetch_optional(&mut **tx)
                 .await?;
         let Some((Some(secret), last)) = row else {
             return Err(invalid_code());
@@ -116,7 +128,7 @@ async fn check_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<
         )
         .bind(db_id(user))
         .bind(step)
-        .execute(&state.db)
+        .execute(&mut **tx)
         .await?;
         if claimed.rows_affected() == 0 {
             return Err(invalid_code());
@@ -128,7 +140,7 @@ async fn check_code(state: &AppState, user: Snowflake, code: &str) -> ApiResult<
         )
         .bind(db_id(user))
         .bind(totp::hash_recovery_code(code))
-        .execute(&state.db)
+        .execute(&mut **tx)
         .await?;
         if used.rows_affected() == 0 {
             return Err(invalid_code());
@@ -287,8 +299,8 @@ pub async fn disable(
     if !is_enabled(&state, me).await? {
         return Err(not_enabled());
     }
-    verify_code(&state, me, &req.code).await?;
     let mut tx = state.db.begin().await?;
+    verify_code(&state, &mut tx, me, &req.code).await?;
     clear(&mut tx, me).await?;
     tx.commit().await?;
     tracing::info!(user_id = %me, "two-factor authentication disabled");
@@ -306,8 +318,8 @@ pub async fn regenerate_recovery_codes(
     if !is_enabled(&state, me).await? {
         return Err(not_enabled());
     }
-    verify_code(&state, me, &req.code).await?;
     let mut tx = state.db.begin().await?;
+    verify_code(&state, &mut tx, me, &req.code).await?;
     let codes = new_recovery_codes(&mut tx, me).await?;
     tx.commit().await?;
     Ok(Json(codes))

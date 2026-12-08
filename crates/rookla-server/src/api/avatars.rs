@@ -108,15 +108,18 @@ pub async fn upload(
             tracing::error!(error = %e, "storing avatar failed");
             ApiError::internal()
         })?;
+    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET avatar_hash = $2 WHERE id = $1")
         .bind(db_id(me))
         .bind(&hash)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    let queued = crate::federation::queue_profile(&mut tx, &state, me).await?;
+    tx.commit().await?;
     if let Some(old) = old.filter(|o| *o != hash) {
         let _ = state.storage.delete(&key(db_id(me), &old)).await;
     }
-    super::users::profile_changed(&state, me).await?;
+    super::users::profile_changed(&state, me, queued).await?;
     Ok(Json(load_user(&state, me).await?))
 }
 
@@ -126,17 +129,20 @@ pub async fn remove(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<User>> {
     require_local(&state, me).await?;
+    let mut tx = state.db.begin().await?;
     let old: Option<String> = sqlx::query_scalar(
         "UPDATE users u SET avatar_hash = NULL FROM users o
          WHERE u.id = $1 AND o.id = u.id RETURNING o.avatar_hash",
     )
     .bind(db_id(me))
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+    let queued = crate::federation::queue_profile(&mut tx, &state, me).await?;
+    tx.commit().await?;
     if let Some(old) = old {
         let _ = state.storage.delete(&key(db_id(me), &old)).await;
     }
-    super::users::profile_changed(&state, me).await?;
+    super::users::profile_changed(&state, me, queued).await?;
     Ok(Json(load_user(&state, me).await?))
 }
 

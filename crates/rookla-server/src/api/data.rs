@@ -208,23 +208,14 @@ pub async fn delete_account(
         ));
     }
 
-    let avatar = erase(&state, me, req.delete_messages).await?;
+    let (avatar, queued) = erase(&state, me, req.delete_messages, true).await?;
     if let Some(hash) = avatar {
         let _ = state
             .storage
             .delete(&super::avatars::key(db_id(me), &hash))
             .await;
     }
-    super::users::profile_changed(&state, me).await?;
-    let notify = state.clone();
-    let delete_messages = req.delete_messages;
-    tokio::spawn(async move {
-        if let Err(e) =
-            crate::federation::forward_account_deleted(&notify, me, delete_messages).await
-        {
-            tracing::warn!(code = e.code, "announcing the account deletion failed");
-        }
-    });
+    super::users::profile_changed(&state, me, queued).await?;
     tracing::info!(user_id = %me, "account deleted by its owner");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -234,11 +225,17 @@ pub async fn delete_account(
 /// channels stay unless `delete_messages`. Works for local accounts and for
 /// copies of remote ones (after their home server announced the deletion).
 /// Returns the old avatar hash. The caller handles owned guilds first.
+///
+/// With `announce` (a local account), the profile change and the deletion
+/// are queued for every server that knows the user in the same transaction,
+/// so they can't be lost once the local data is gone; the returned outbox
+/// rows are for [`crate::federation::outbox::send_all`].
 pub async fn erase(
     state: &Arc<AppState>,
     me: rookla_proto::Snowflake,
     delete_messages: bool,
-) -> ApiResult<Option<String>> {
+    announce: bool,
+) -> ApiResult<(Option<String>, Vec<i64>)> {
     let id = db_id(me);
     crate::voice::disconnect_everywhere(state, me).await;
     let mut tx = state.db.begin().await?;
@@ -312,6 +309,13 @@ pub async fn erase(
         .execute(&mut *tx)
         .await?;
     }
+    let mut queued = Vec::new();
+    if announce {
+        queued = crate::federation::queue_profile(&mut tx, state, me).await?;
+        queued.extend(
+            crate::federation::queue_account_deleted(&mut tx, state, me, delete_messages).await?,
+        );
+    }
     tx.commit().await?;
 
     // Rejects every token and closes gateway connections.
@@ -332,7 +336,7 @@ pub async fn erase(
     tokio::spawn(async move {
         let _ = super::attachments::cleanup_once(&cleanup).await;
     });
-    Ok(avatar)
+    Ok((avatar, queued))
 }
 
 async fn publish_message_delete(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Role } from "./api/types";
-import { memberColor, parseRoleColor, reorderedRoleIds, roleColorCss } from "./roles";
+import { memberColor, parseRoleColor, rankOf, reorderedRoleIds, roleColorCss } from "./roles";
 
 const role = (id: string, position: number, color = 0): Role => ({
   id,
@@ -36,5 +36,24 @@ describe("reorderedRoleIds", () => {
     expect(reorderedRoleIds(roles, "g", "a", 0)).toEqual(["b", "c", "a"]);
     // Move c to the bottom.
     expect(reorderedRoleIds(roles, "g", "c", 2)).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("rankOf", () => {
+  const guild = {
+    id: "100",
+    owner_id: "1",
+    roles: [
+      { id: "100", guild_id: "100", name: "@everyone", permissions: "0", position: 0 },
+      { id: "5", guild_id: "100", name: "Mod", permissions: "0", position: 2 },
+      { id: "6", guild_id: "100", name: "Helper", permissions: "0", position: 1 },
+    ],
+  };
+
+  it("ranks the owner above everyone and others at their highest role", () => {
+    expect(rankOf(guild, "1", [])).toBe(Number.POSITIVE_INFINITY);
+    expect(rankOf(guild, "2", ["6", "5"])).toBe(2);
+    expect(rankOf(guild, "3", ["100"])).toBe(0);
+    expect(rankOf(guild, "4", undefined)).toBe(0);
   });
 });

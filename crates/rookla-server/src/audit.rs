@@ -1,11 +1,16 @@
 //! Audit logs: who changed what in a guild, and what server operators did.
 //!
-//! Recording never fails the request that triggered it; errors are logged.
+//! [`record`] and [`record_operator`] never fail the request that
+//! triggered them; errors are logged. Where the entry must exist whenever
+//! the change does, use [`record_in`] / [`record_operator_in`] inside the
+//! change's transaction.
 
 use std::collections::BTreeMap;
 
 use rookla_proto::Snowflake;
+use sqlx::PgConnection;
 
+use crate::error::ApiResult;
 use crate::state::{db_id, AppState};
 
 /// Stable action names stored in `audit_log.action`.
@@ -59,9 +64,27 @@ pub async fn record_operator(
     target: Option<Snowflake>,
     details: &[(&str, &str)],
 ) {
-    let details: BTreeMap<&str, &str> = details.iter().copied().collect();
-    let details = serde_json::to_string(&details).unwrap_or_else(|_| "{}".to_owned());
-    let result = sqlx::query(
+    let result = match state.db.acquire().await {
+        Ok(mut conn) => record_operator_in(&mut conn, state, actor, action, target, details).await,
+        Err(err) => Err(err.into()),
+    };
+    // The cause is already logged by the `sqlx::Error` conversion.
+    if result.is_err() {
+        tracing::error!(action, "failed to write operator audit log");
+    }
+}
+
+/// Appends an entry to the operator audit log as part of `conn`'s
+/// transaction.
+pub async fn record_operator_in(
+    conn: &mut PgConnection,
+    state: &AppState,
+    actor: Snowflake,
+    action: &str,
+    target: Option<Snowflake>,
+    details: &[(&str, &str)],
+) -> ApiResult<()> {
+    sqlx::query(
         "INSERT INTO operator_audit_log (id, actor_id, action, target_id, details)
          VALUES ($1, $2, $3, $4, $5)",
     )
@@ -69,12 +92,10 @@ pub async fn record_operator(
     .bind(db_id(actor))
     .bind(action)
     .bind(target.map(db_id))
-    .bind(details)
-    .execute(&state.db)
-    .await;
-    if let Err(err) = result {
-        tracing::error!(error = %err, action, "failed to write operator audit log");
-    }
+    .bind(details_json(details))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Appends an entry to a guild's audit log.
@@ -86,9 +107,26 @@ pub async fn record(
     target: Option<Snowflake>,
     details: &[(&str, &str)],
 ) {
-    let details: BTreeMap<&str, &str> = details.iter().copied().collect();
-    let details = serde_json::to_string(&details).unwrap_or_else(|_| "{}".to_owned());
-    let result = sqlx::query(
+    let result = match state.db.acquire().await {
+        Ok(mut conn) => record_in(&mut conn, state, guild_id, actor, action, target, details).await,
+        Err(err) => Err(err.into()),
+    };
+    if result.is_err() {
+        tracing::error!(%guild_id, action, "failed to write audit log");
+    }
+}
+
+/// Appends an entry to a guild's audit log as part of `conn`'s transaction.
+pub async fn record_in(
+    conn: &mut PgConnection,
+    state: &AppState,
+    guild_id: Snowflake,
+    actor: Snowflake,
+    action: &str,
+    target: Option<Snowflake>,
+    details: &[(&str, &str)],
+) -> ApiResult<()> {
+    sqlx::query(
         "INSERT INTO audit_log (id, guild_id, actor_id, action, target_id, details)
          VALUES ($1, $2, $3, $4, $5, $6)",
     )
@@ -97,10 +135,13 @@ pub async fn record(
     .bind(db_id(actor))
     .bind(action)
     .bind(target.map(db_id))
-    .bind(details)
-    .execute(&state.db)
-    .await;
-    if let Err(err) = result {
-        tracing::error!(error = %err, %guild_id, action, "failed to write audit log");
-    }
+    .bind(details_json(details))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+fn details_json(details: &[(&str, &str)]) -> String {
+    let details: BTreeMap<&str, &str> = details.iter().copied().collect();
+    serde_json::to_string(&details).unwrap_or_else(|_| "{}".to_owned())
 }
