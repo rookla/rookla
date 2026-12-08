@@ -9,7 +9,7 @@ import { useApiFor } from "../../store/session";
 import { Avatar, errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
 import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
-import { parseRoleColor, reorderedRoleIds, roleColorCss } from "../../roles";
+import { parseRoleColor, rankOf, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
 import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
 import { Icon } from "../icons";
@@ -21,6 +21,12 @@ type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
 /** Roles from highest to lowest, `@everyone` last. */
 function sortRoles(roles: Role[]): Role[] {
   return roles.slice().sort((a, b) => b.position - a.position);
+}
+
+/** My rank in a guild (owner: above everything). */
+function useMyRank(guild: GuildEntry): number {
+  const myId = useChat((s) => s.meByServer[guild.server]?.id);
+  return rankOf(guild, myId, guild.my_roles);
 }
 
 function useAction() {
@@ -305,7 +311,12 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
           </span>
         </label>
       )}
-      <PermissionChecklist value={permissions} onChange={setPermissions} disabled={!canManage} />
+      <PermissionChecklist
+        value={permissions}
+        onChange={setPermissions}
+        disabled={!canManage}
+        grantable={(name) => hasPermission(guild.my_permissions, Permission[name])}
+      />
       {error && <p className="error">{error}</p>}
       {canManage && (
         <div className="actions">
@@ -330,7 +341,11 @@ function Roles({ guild }: { guild: GuildEntry }) {
   const [selected, setSelected] = useState<string>(roles[0]?.id ?? guild.id);
   const { error, busy, run } = useAction();
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+  const myRank = useMyRank(guild);
   const role = guild.roles.find((r) => r.id === selected) ?? roles[0];
+  // Only roles below my highest role can be edited or moved, and only
+  // within that range.
+  const below = (r: Role | undefined) => !!r && r.position < myRank;
 
   const [dragging, setDragging] = useState<string | null>(null);
   const movable = roles.filter((r) => r.id !== guild.id);
@@ -356,7 +371,7 @@ function Roles({ guild }: { guild: GuildEntry }) {
         <ul className="channel-list">
           {roles.map((r) => {
             const index = movable.findIndex((m) => m.id === r.id);
-            const draggable = canManage && index >= 0;
+            const draggable = canManage && index >= 0 && below(r);
             return (
               <li
                 key={r.id}
@@ -368,11 +383,11 @@ function Roles({ guild }: { guild: GuildEntry }) {
                 }}
                 onDragEnd={() => setDragging(null)}
                 onDragOver={(e) => {
-                  if (dragging && index >= 0) e.preventDefault();
+                  if (dragging && index >= 0 && below(r)) e.preventDefault();
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (dragging && dragging !== r.id && index >= 0) move(dragging, index);
+                  if (dragging && dragging !== r.id && index >= 0 && below(r)) move(dragging, index);
                   setDragging(null);
                 }}
               >
@@ -384,7 +399,7 @@ function Roles({ guild }: { guild: GuildEntry }) {
                     <button
                       type="button"
                       className="icon-button"
-                      disabled={busy || index === 0}
+                      disabled={busy || index === 0 || !below(movable[index - 1])}
                       onClick={() => move(r.id, index - 1)}
                       aria-label={t("settings.roles.moveUp", { name: r.name })}
                       title={t("settings.roles.moveUp", { name: r.name })}
@@ -416,7 +431,7 @@ function Roles({ guild }: { guild: GuildEntry }) {
       </div>
       <div className="split-detail">
         {/* Keyed so the form resets when another role is selected. */}
-        {role && <RoleEditor key={role.id} guild={guild} role={role} canManage={canManage} />}
+        {role && <RoleEditor key={role.id} guild={guild} role={role} canManage={canManage && below(role)} />}
       </div>
     </div>
   );
@@ -428,7 +443,12 @@ function Members({ guild }: { guild: GuildEntry }) {
   const members = useGuildMembers(guild.key);
   const { error, run } = useAction();
   const canManage = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
-  const assignable = sortRoles(guild.roles).filter((r) => r.id !== guild.id);
+  const myRank = useMyRank(guild);
+  // Roles I may hand out: below my highest role, with no permission I lack.
+  const manageable = (id: string) => (guild.roles.find((r) => r.id === id)?.position ?? myRank) < myRank;
+  const assignable = sortRoles(guild.roles).filter(
+    (r) => r.id !== guild.id && manageable(r.id) && hasPermission(guild.my_permissions, BigInt(r.permissions)),
+  );
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name ?? "?";
   const [filter, setFilter] = useState("");
 
@@ -452,7 +472,7 @@ function Members({ guild }: { guild: GuildEntry }) {
                   {m.roles.map((id) => (
                     <span key={id} className="chip">
                       {roleName(id)}
-                      {canManage && (
+                      {canManage && manageable(id) && (
                         <button
                           type="button"
                           aria-label={t("settings.members.removeRole", { role: roleName(id) })}

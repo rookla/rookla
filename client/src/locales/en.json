@@ -92,6 +92,8 @@
   },
   "chat": {
     "noChannel": "Pick a channel or conversation.",
+    "historyFailed": "Messages could not be loaded.",
+    "retry": "Try again",
     "welcome": "This is the beginning of #{{name}}.",
     "welcomeDm": "This is the beginning of your conversation with {{name}}.",
     "placeholder": "Message #{{name}}",
@@ -289,6 +291,7 @@
       "removeRole": "Remove role {{role}}"
     },
     "overwrite": {
+      "aboveYou": "This role or member ranks at or above your highest role, so you can't change its permissions here.",
       "allow": "Allow",
       "inherit": "Inherit",
       "deny": "Deny",

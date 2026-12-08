@@ -54,8 +54,26 @@ function audioSink(): HTMLElement {
   return el;
 }
 
-export function clearAudio() {
-  document.getElementById("voice-audio")?.replaceChildren();
+/**
+ * Each room keeps its audio elements in its own container, so a late
+ * disconnect of an earlier room can't silence the current one.
+ */
+const roomAudio = new WeakMap<Room, HTMLElement>();
+
+function roomSink(room: Room): HTMLElement {
+  let el = roomAudio.get(room);
+  if (!el) {
+    el = document.createElement("div");
+    roomAudio.set(room, el);
+  }
+  if (!el.isConnected) audioSink().appendChild(el);
+  return el;
+}
+
+/** Removes the audio elements of one room. */
+export function clearAudio(room: Room) {
+  roomAudio.get(room)?.remove();
+  roomAudio.delete(room);
 }
 
 function trackOf(p: Participant, source: Track.Source): Track | null {
@@ -190,7 +208,7 @@ export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handl
     .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
       if (track.kind === Track.Kind.Audio) {
         applyVolume(p, handlers.volumeOf(p.identity));
-        audioSink().appendChild(track.attach());
+        roomSink(room).appendChild(track.attach());
         if (handlers.isDeafened()) pub.setEnabled(false);
       }
       handlers.onChange();
@@ -207,7 +225,7 @@ export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handl
       handlers.onChange();
     })
     .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
-      clearAudio();
+      clearAudio(room);
       handlers.onDisconnected(
         reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.ROOM_DELETED,
       );

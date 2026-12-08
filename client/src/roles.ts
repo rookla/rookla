@@ -38,3 +38,28 @@ export function reorderedRoleIds(roles: Role[], guildId: string, roleId: string,
   display.splice(Math.max(0, Math.min(targetIndex, display.length)), 0, roleId);
   return display.reverse();
 }
+
+/** What the rank helpers need to know about a guild. */
+interface RankedGuild {
+  id: string;
+  owner_id: string;
+  roles: Role[];
+}
+
+/**
+ * A member's rank, as the server compares it: the owner outranks
+ * everyone, everybody else ranks at their highest role (0 with none).
+ */
+export function rankOf(
+  guild: RankedGuild,
+  userId: string | undefined,
+  memberRoles: string[] | undefined,
+): number {
+  if (userId && userId === guild.owner_id) return Number.POSITIVE_INFINITY;
+  let top = 0;
+  for (const role of guild.roles) {
+    if (role.id !== guild.id && memberRoles?.includes(role.id))
+      top = Math.max(top, role.position);
+  }
+  return top;
+}

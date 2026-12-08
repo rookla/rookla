@@ -50,6 +50,15 @@ export class Gateway {
     void this.connect();
   }
 
+  /**
+   * Drops the connection and reconnects, so the next READY replaces state
+   * the client could not bring up to date otherwise.
+   */
+  resync() {
+    if (this.stopped || !this.ws) return;
+    this.ws.close(1000);
+  }
+
   stop() {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);

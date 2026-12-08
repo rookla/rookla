@@ -92,6 +92,8 @@
   },
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
+    "historyFailed": "Nachrichten konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
     "welcome": "Das ist der Anfang von #{{name}}.",
     "welcomeDm": "Das ist der Anfang deiner Unterhaltung mit {{name}}.",
     "placeholder": "Nachricht an #{{name}}",
@@ -289,6 +291,7 @@
       "removeRole": "Rolle {{role}} entfernen"
     },
     "overwrite": {
+      "aboveYou": "Diese Rolle oder dieses Mitglied steht auf oder über deiner höchsten Rolle, daher kannst du die Berechtigungen hier nicht ändern.",
       "allow": "Erlauben",
       "inherit": "Übernehmen",
       "deny": "Verbieten",

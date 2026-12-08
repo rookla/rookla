@@ -153,7 +153,9 @@ export const useSession = create<SessionState>((set, get) => {
       api
         .getGuild(guildId)
         .then((g) => useChat.getState().upsertGuild(g, server))
-        .catch(() => {});
+        // Without the new detail the sidebar and selection could show
+        // channels I no longer see: reconnect for a fresh READY instead.
+        .catch(() => get().gateways[server]?.resync());
     }
 
     // A server reconnected on startup where nothing is left (all guilds
