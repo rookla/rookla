@@ -2,14 +2,14 @@
 # plus Postgres, LiveKit (voice) and NATS (used once clustering lands).
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: rookla
       POSTGRES_PASSWORD: rookla-dev-only
       POSTGRES_DB: rookla
     ports: ["127.0.0.1:5432:5432"]
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
       - ./docker/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "rookla"]
@@ -86,6 +86,6 @@ services:
     volumes: [server-b-data:/data]
 
 volumes:
-  postgres-data:
+  pgdata:
   server-a-data:
   server-b-data:

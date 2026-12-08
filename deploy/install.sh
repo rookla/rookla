@@ -161,14 +161,16 @@ name: rookla
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: rookla
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: rookla
     volumes:
-      - postgres:/var/lib/postgresql/data
+      # PostgreSQL 18+ keeps its cluster in a versioned subdirectory
+      # (18/docker), so a later major upgrade can run in place.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "rookla"]
       interval: 5s
@@ -232,7 +234,7 @@ services:
     networks: [internal]
 
 volumes:
-  postgres:
+  pgdata:
   data:
   caddy-data:
   caddy-config:

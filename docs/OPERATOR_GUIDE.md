@@ -85,7 +85,7 @@ The rest of this guide explains the parts for custom setups.
 | Part | Holds | Notes |
 |------|-------|-------|
 | `rookla-server` | – | One binary or the Docker image; runs database migrations on start. |
-| PostgreSQL (tested with 17) | accounts, communities, messages, encrypted DM ciphertext | The only stateful service besides the data directory. |
+| PostgreSQL (tested with 18) | accounts, communities, messages, encrypted DM ciphertext | The only stateful service besides the data directory. |
 | Data directory (`ROOKLA_DATA_DIR`) | `signing.key`, `retired_keys.json`, uploads (with local storage) | **Back up `signing.key` and `retired_keys.json`.** |
 | Reverse proxy | TLS certificates | Caddy, nginx, Traefik, … |
 | LiveKit (optional) | nothing persistent | Needed for voice and video channels. |
