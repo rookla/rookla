@@ -271,11 +271,13 @@ export const useVoice = create<VoiceState>((set, get) => {
           },
         }, encryption ?? undefined);
         if (encryption) await room.setE2EEEnabled(true);
+        let connected: boolean;
         try {
-          await room.connect(grant.url, grant.token);
+          connected = await lk.connectRoom(room, grant.url, grant.token);
         } catch (err) {
           throw voiceError("voice_connect_failed", err);
         }
+        if (!connected) throw voiceError("voice_media_blocked");
         if (gen !== generation) {
           await room.dispose();
           return;

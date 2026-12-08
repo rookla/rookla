@@ -203,6 +203,7 @@
     "voice_unavailable": "Voice is not set up on this server.",
     "invalid_channel": "This is not possible in this channel.",
     "voice_connect_failed": "Could not connect to the voice server.",
+    "voice_media_blocked": "Connected to the voice server, but no audio connection could be established. A VPN, proxy or firewall may be blocking it.",
     "voice_mic_denied": "No access to the microphone. Check the permissions of your browser or system.",
     "voice_camera_denied": "No access to the camera. Check the permissions of your browser or system.",
     "voice_screen_failed": "Screen sharing failed.",

@@ -11,6 +11,9 @@ const grant = { url: "wss://lk", token: "t", can_speak: true, can_video: true };
 const lk = vi.hoisted(() => ({
   callEncryption: vi.fn(),
   createRoom: vi.fn(),
+  connectRoom: vi.fn((room: { connect: (url: string, token: string) => Promise<void> }, url: string, token: string) =>
+    room.connect(url, token).then(() => true),
+  ),
   clearAudio: vi.fn(),
   snapshot: vi.fn(() => ({
     participants: [],
@@ -124,5 +127,27 @@ describe("voice", () => {
     useE2ee.setState({ epochs: { "a|50": 5 } });
     await new Promise((r) => setTimeout(r, 10));
     expect(setEpochKey).not.toHaveBeenCalled();
+  });
+
+  it("tells a blocked media connection apart from an unreachable voice server", async () => {
+    const voice = { key: "a|60", server: "a", id: "60", kind: "voice", name: "talk" } as unknown as ChannelEntry;
+    const api = { joinVoice: vi.fn(() => Promise.resolve(grant)) } as unknown as ApiClient;
+    lk.callEncryption.mockReturnValue(null);
+
+    // Signal connection up, media connection not (e.g. a VPN extension).
+    const blocked = fakeRoom();
+    lk.createRoom.mockReturnValue(blocked);
+    lk.connectRoom.mockResolvedValueOnce(false);
+    await join(voice, "a|1", api);
+    expect(useVoice.getState().error).toMatchObject({ code: "voice_media_blocked" });
+    expect(useVoice.getState().status).toBe("idle");
+    expect(blocked.dispose).toHaveBeenCalled();
+
+    // Voice server not reachable at all.
+    const unreachable = fakeRoom();
+    unreachable.connect.mockRejectedValueOnce(new Error("could not establish signal connection"));
+    lk.createRoom.mockReturnValue(unreachable);
+    await join(voice, "a|1", api);
+    expect(useVoice.getState().error).toMatchObject({ code: "voice_connect_failed" });
   });
 });

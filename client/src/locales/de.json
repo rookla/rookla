@@ -203,6 +203,7 @@
     "voice_unavailable": "Sprache ist auf diesem Server nicht eingerichtet.",
     "invalid_channel": "Das ist in diesem Kanal nicht möglich.",
     "voice_connect_failed": "Verbindung zum Sprachserver fehlgeschlagen.",
+    "voice_media_blocked": "Mit dem Sprachserver verbunden, aber die Audioverbindung kam nicht zustande. Möglicherweise blockiert ein VPN, ein Proxy oder eine Firewall sie.",
     "voice_mic_denied": "Kein Zugriff auf das Mikrofon. Prüfe die Berechtigungen von Browser oder System.",
     "voice_camera_denied": "Kein Zugriff auf die Kamera. Prüfe die Berechtigungen von Browser oder System.",
     "voice_screen_failed": "Bildschirmfreigabe fehlgeschlagen.",

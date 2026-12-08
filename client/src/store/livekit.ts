@@ -303,6 +303,32 @@ export function createRoom(
   return room;
 }
 
+/**
+ * Connects the room. Resolves `true`, or `false` when the signal connection
+ * came up but the media connection didn't: then the voice server's media
+ * ports are blocked, typically by a VPN, proxy or firewall. Other
+ * failures (voice server unreachable, rejected token) throw.
+ */
+export async function connectRoom(room: Room, url: string, token: string): Promise<boolean> {
+  let signaled = false;
+  const onSignal = () => {
+    signaled = true;
+  };
+  room.once(RoomEvent.SignalConnected, onSignal);
+  try {
+    await room.connect(url, token);
+    return true;
+  } catch (err) {
+    if (signaled) {
+      console.warn("[voice] media connection failed", err);
+      return false;
+    }
+    throw err;
+  } finally {
+    room.off(RoomEvent.SignalConnected, onSignal);
+  }
+}
+
 export async function listDevices(kind: MediaDeviceKind): Promise<MediaDeviceInfo[]> {
   return Room.getLocalDevices(kind, false).catch(() => []);
 }
