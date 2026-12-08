@@ -166,6 +166,14 @@ impl E2eeDevice {
             .map_err(js)
     }
 
+    /// `{epoch, secret}` with the call key material of the current epoch
+    /// (32 bytes, base64url), see `Device::call_secret`.
+    #[wasm_bindgen(js_name = callSecret)]
+    pub fn call_secret(&self, group_id: &str) -> Result<String, JsError> {
+        let (epoch, secret) = self.0.call_secret(&group(group_id)?).map_err(js)?;
+        Ok(serde_json::json!({ "epoch": epoch, "secret": b64(&secret) }).to_string())
+    }
+
     /// `DeviceRef[]` JSON.
     pub fn members(&self, group_id: &str) -> Result<String, JsError> {
         self.0

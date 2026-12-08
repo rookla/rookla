@@ -319,6 +319,20 @@ other sessions stop ringing. Declines are forgotten when the call ends.
 Blocking ends a running call and refuses new joins (403 `dm_blocked`).
 DMs have exactly two participants (there are no group DMs yet).
 
+**End-to-end encrypted calls.** Calls in encrypted DMs are end-to-end
+encrypted with LiveKit's frame encryption (insertable streams, AES-GCM);
+LiveKit and the hosting server only forward ciphertext. The key comes from
+the DM's MLS group: `MLS-Exporter("rookla call key v1", group_id, 32)` of the
+current epoch, imported as HKDF key material. All members derive the same
+key in the same epoch, so nothing is exchanged for calls. The key's slot in
+LiveKit's keyring (16 slots) is `epoch mod 16`; it travels with every frame,
+so when the group moves to a new epoch (a device joins or leaves) each
+client sends with the new key as soon as it has processed the commit and
+still decrypts frames of the previous epochs. Clients never fall back to
+unencrypted media in an encrypted DM: a browser without insertable streams
+refuses the call (`voice_e2ee_unsupported`). Calls in guild voice channels
+are transport-encrypted only (guild voice channels can't be encrypted).
+
 ### Attachments and avatars – *implemented*
 
 | Method | Path | Notes |

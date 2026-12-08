@@ -22,6 +22,9 @@ export interface VoiceParticipant {
 
 export type VoiceStatus = "idle" | "connecting" | "connected" | "reconnecting";
 
+/** End-to-end encryption of the current call: off, on, or on but failing for someone. */
+export type CallEncryptionState = "none" | "e2ee" | "e2ee_error";
+
 export interface VoiceDevices {
   audioinput?: string;
   audiooutput?: string;
@@ -116,6 +119,8 @@ interface VoiceState {
   canVideo: boolean;
   /** Last error (an ApiError with a translatable code). */
   error: unknown;
+  /** Calls in encrypted channels are end-to-end encrypted (key from the MLS group). */
+  encryption: CallEncryptionState;
   input: InputSettings;
   /** Push-to-talk: muted by me, so the key does nothing. */
   pttMuted: boolean;
@@ -153,6 +158,7 @@ const idle = {
   canSpeak: false,
   canVideo: false,
   pttActive: false,
+  encryption: "none" as CallEncryptionState,
 };
 
 function voiceError(code: string, err?: unknown): ApiError {
@@ -163,6 +169,35 @@ function voiceError(code: string, err?: unknown): ApiError {
 /** Increases with every join/leave, so stale async work can bail out. */
 let generation = 0;
 
+/** Stops following the MLS epoch of the current encrypted call. */
+let stopRekeying: (() => void) | null = null;
+
+/**
+ * Sets the call key of the channel's current MLS epoch and switches to
+ * each new epoch's key while the call lasts.
+ */
+async function startCallKeys(
+  channel: ChannelEntry,
+  provider: import("./livekit").CallKeyProvider,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const [{ callKey, useE2ee }, { fromB64Url }] = await Promise.all([import("./e2ee"), import("../e2ee/files")]);
+  let current = -1;
+  const apply = async () => {
+    const key = await callKey(channel);
+    if (!isCurrent() || key.epoch === current) return;
+    current = key.epoch;
+    await provider.setEpochKey(fromB64Url(key.secret), key.epoch);
+  };
+  await apply();
+  if (!isCurrent()) return;
+  stopRekeying?.();
+  stopRekeying = useE2ee.subscribe((s, prev) => {
+    const epoch = s.epochs[channel.key];
+    if (epoch === undefined || epoch === prev.epochs[channel.key] || epoch === current) return;
+    apply().catch((err: unknown) => console.warn("[voice] call re-key failed", err));
+  });
+}
 let pttRelease: ReturnType<typeof setTimeout> | undefined;
 
 export const useVoice = create<VoiceState>((set, get) => {
@@ -201,6 +236,22 @@ export const useVoice = create<VoiceState>((set, get) => {
         const [grant, lk] = await Promise.all([preGrant ?? api.joinVoice(channel.id), loadLiveKit()]);
         if (gen !== generation) return;
         const server = serverOf(channel.key);
+        // Encrypted channels only get encrypted calls: never fall back to
+        // media the voice server could read.
+        const encryption = channel.encrypted ? lk.callEncryption() : null;
+        if (channel.encrypted && !encryption) throw voiceError("voice_e2ee_unsupported");
+        if (encryption) {
+          try {
+            await startCallKeys(channel, encryption.keyProvider, () => gen === generation);
+          } catch (err) {
+            encryption.worker.terminate();
+            throw voiceError("voice_e2ee_failed", err);
+          }
+          if (gen !== generation) {
+            encryption.worker.terminate();
+            return;
+          }
+        }
         room = lk.createRoom(loadDevices(), get().input.noise, {
           onChange: () => void refresh(),
           noise: () => get().input.noise,
@@ -209,19 +260,33 @@ export const useVoice = create<VoiceState>((set, get) => {
           onDisconnected: (removed) => {
             if (get().room !== room) return;
             generation++;
+            stopRekeying?.();
+            stopRekeying = null;
             set({ ...idle, error: removed ? voiceError("voice_removed") : get().error });
+            // Also ends the encryption worker.
+            void room?.dispose().catch(() => {});
           },
-        });
+          onEncryptionError: () => {
+            if (get().room === room && get().encryption === "e2ee") set({ encryption: "e2ee_error" });
+          },
+        }, encryption ?? undefined);
+        if (encryption) await room.setE2EEEnabled(true);
         try {
           await room.connect(grant.url, grant.token);
         } catch (err) {
           throw voiceError("voice_connect_failed", err);
         }
         if (gen !== generation) {
-          await room.disconnect();
+          await room.dispose();
           return;
         }
-        set({ room, status: "connected", canSpeak: grant.can_speak, canVideo: grant.can_video });
+        set({
+          room,
+          status: "connected",
+          canSpeak: grant.can_speak,
+          canVideo: grant.can_video,
+          encryption: encryption ? "e2ee" : "none",
+        });
         await refresh();
         // Joining is a user gesture, so audio playback may start now.
         await room.startAudio().catch(() => {});
@@ -237,7 +302,9 @@ export const useVoice = create<VoiceState>((set, get) => {
         }
       } catch (err) {
         if (gen !== generation) return;
-        await room?.disconnect().catch(() => {});
+        stopRekeying?.();
+        stopRekeying = null;
+        await room?.dispose().catch(() => {});
         set({ ...idle, error: voiceError("voice_connect_failed", err) });
       }
     },
@@ -245,11 +312,13 @@ export const useVoice = create<VoiceState>((set, get) => {
     leave: async () => {
       const room = get().room;
       generation++;
+      stopRekeying?.();
+      stopRekeying = null;
       clearTimeout(pttRelease);
       set({ ...idle });
       if (room) {
         (await loadLiveKit()).clearAudio(room);
-        await room.disconnect().catch(() => {});
+        await room.dispose().catch(() => {});
       }
     },
 

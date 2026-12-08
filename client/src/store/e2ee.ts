@@ -102,6 +102,8 @@ interface E2eeState {
   channelKeys: Record<Key, Record<string, string[]>>;
   /** Devices of my own account that I haven't acknowledged. */
   ownUnknown: Device[];
+  /** MLS epoch of each joined channel group, by channel key (calls re-key on change). */
+  epochs: Record<Key, number>;
 }
 
 const initial: E2eeState = {
@@ -114,6 +116,7 @@ const initial: E2eeState = {
   verified: {},
   channelKeys: {},
   ownUnknown: [],
+  epochs: {},
 };
 
 export const useE2ee = create<E2eeState>(() => initial);
@@ -461,6 +464,7 @@ function viaLeader<T>(fn: string, ...args: unknown[]): Promise<T> | null {
 const leaderCalls: Record<string, (...args: never[]) => unknown> = {
   openEncryptedChannel,
   sendEncrypted,
+  callKey,
   restoreHistory,
   encryptedEditsOf,
   setupBackup,
@@ -786,6 +790,15 @@ function isConflict(err: unknown) {
   return err instanceof ApiError && err.status === 409;
 }
 
+/** Publishes the group's current epoch (see `E2eeState.epochs`). */
+function noteEpoch(channel: ChannelEntryLike, gid: string) {
+  const c = ctx;
+  if (!c || !c.device.hasGroup(gid)) return;
+  const epoch = c.device.epoch(gid);
+  if (useE2ee.getState().epochs[channel.key] === epoch) return;
+  useE2ee.setState((s) => ({ epochs: { ...s.epochs, [channel.key]: epoch } }));
+}
+
 /** Submits a pending commit; merges it if accepted, drops it if not. */
 async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson): Promise<Id | null> {
   const c = ctx!;
@@ -794,6 +807,7 @@ async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson): 
     const res = await rest.submitCommit(clientFor(channel.server), channel.id, out, c.me.device_id);
     c.device.mergePending(gid);
     await persist();
+    noteEpoch(channel, gid);
     return res.message_id;
   } catch (err) {
     c.device.discardPending(gid);
@@ -819,6 +833,7 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
     try {
       c.device.joinWelcome(gid, w.welcome, trust);
       await persist();
+      noteEpoch(channel, gid);
       await setCursor(channel.key, w.commit_message_id);
       await setJoined(channel.key, w.commit_message_id);
       await rest.deleteWelcome(api, w.id).catch(() => {});
@@ -890,6 +905,7 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
     setDecrypted(channel.key, channel.server, message.id, { error: wasmCode(err) });
     return;
   }
+  if (result.kind === "commit") noteEpoch(channel, gid);
   if (result.kind === "application") {
     const payload = decodePayload(result.plaintext ?? "");
     const value: Decrypted = payload
@@ -1137,6 +1153,31 @@ function franked(wasm: Wasm, payload: Payload): { franking?: string } {
 function randomB64url(bytes: number): string {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Key material of an end-to-end encrypted call: MLS epoch and secret (base64url). */
+export interface CallKey {
+  epoch: number;
+  secret: string;
+}
+
+/**
+ * The call key of an encrypted channel for its current MLS epoch. Every
+ * member derives the same key in the same epoch; it changes with the
+ * epoch (`E2eeState.epochs`), e.g. when a device joins or leaves.
+ */
+export function callKey(channel: ChannelEntryLike): Promise<CallKey> {
+  const remote = viaLeader<CallKey>("callKey", plain(channel));
+  if (remote) return remote;
+  return enqueue(channel.key, async () => {
+    const c = ctx;
+    if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
+    if (!live.has(channel.key)) await prepare(channel);
+    await ensureMembership(channel);
+    const gid = groupIdOf(c.wasm, channel);
+    noteEpoch(channel, gid);
+    return JSON.parse(c.device.callSecret(gid)) as CallKey;
+  });
 }
 
 /** Encrypts and sends a text message or an edit. */

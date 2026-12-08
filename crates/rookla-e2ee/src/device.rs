@@ -202,6 +202,9 @@ pub(crate) fn unb64(text: &str) -> Result<Vec<u8>, Error> {
         .map_err(|_| Error::InvalidMessage("not base64url".into()))
 }
 
+/// MLS exporter label of [`Device::call_secret`].
+const CALL_SECRET_LABEL: &str = "rookla call key v1";
+
 fn mls<E: std::fmt::Display>(err: E) -> Error {
     Error::Mls(err.to_string())
 }
@@ -403,6 +406,18 @@ impl Device {
     /// Current epoch of the group.
     pub fn epoch(&self, group_id: &[u8]) -> Result<u64, Error> {
         Ok(self.load(group_id)?.epoch().as_u64())
+    }
+
+    /// The key material for end-to-end encrypted calls in the group: the
+    /// MLS exporter secret of the current epoch (bound to the group id).
+    /// Every member derives the same secret in the same epoch, so the
+    /// epoch serves as the call key's index. Returns `(epoch, secret)`.
+    pub fn call_secret(&self, group_id: &[u8]) -> Result<(u64, Vec<u8>), Error> {
+        let group = self.load(group_id)?;
+        let secret = group
+            .export_secret(self.provider.crypto(), CALL_SECRET_LABEL, group_id, 32)
+            .map_err(mls)?;
+        Ok((group.epoch().as_u64(), secret))
     }
 
     /// Devices in the group.

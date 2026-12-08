@@ -542,6 +542,7 @@ export function VoicePanel() {
   const channelKey = useVoice((s) => s.channelKey);
   const guildKey = useVoice((s) => s.guildKey);
   const channelName = useVoice((s) => s.channelName);
+  const encryption = useVoice((s) => s.encryption);
   const place = useChat((s) => {
     if (guildKey === "@me") {
       const dm = channelKey ? s.dms[channelKey] : undefined;
@@ -555,7 +556,19 @@ export function VoicePanel() {
   return (
     <section className="voice-panel" aria-label={t("voice.title")}>
       <button type="button" className="voice-panel-info" onClick={() => select(guildKey, channelKey)}>
-        <span className={`voice-status status-${status}`}>{t(`voice.status.${status}`)}</span>
+        <span className={`voice-status status-${status}`}>
+          {t(`voice.status.${status}`)}
+          {encryption !== "none" && (
+            <span
+              className={`voice-e2ee${encryption === "e2ee_error" ? " warn" : ""}`}
+              title={t(encryption === "e2ee" ? "voice.e2ee" : "voice.e2eeError")}
+              aria-label={t(encryption === "e2ee" ? "voice.e2ee" : "voice.e2eeError")}
+              role="img"
+            >
+              <Icon name={encryption === "e2ee" ? "lock" : "warning"} />
+            </span>
+          )}
+        </span>
         <span className="muted small">{place}</span>
       </button>
       <Controls compact />

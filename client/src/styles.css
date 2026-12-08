@@ -1321,6 +1321,17 @@ button.user-info[aria-expanded="true"] {
   color: var(--warn);
 }
 
+.voice-e2ee {
+  display: inline-flex;
+  vertical-align: -0.15em;
+  margin-left: 0.35rem;
+  color: var(--ok);
+}
+
+.voice-e2ee.warn {
+  color: var(--warn);
+}
+
 .voice-controls {
   display: flex;
   flex-wrap: wrap;

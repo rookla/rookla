@@ -162,6 +162,12 @@ fn dm_with_multiple_devices_and_federation() {
     let (sender, _) = app(alice1.device.process(&group, &out.data, &trust).unwrap());
     assert_eq!(sender, bob1.me);
 
+    // Both derive the same call key in the same epoch.
+    let call = alice1.device.call_secret(&group).unwrap();
+    assert_eq!(call.0, 1);
+    assert_eq!(call.1.len(), 32);
+    assert_eq!(bob1.device.call_secret(&group).unwrap(), call);
+
     // Alice's second device joins on its own with an external commit.
     let mut alice2 = client(&a, &alice, 2);
     let join = alice2
@@ -179,6 +185,13 @@ fn dm_with_multiple_devices_and_federation() {
             other => panic!("unexpected {other:?}"),
         }
     }
+    // A new epoch gives a new call key, the same for every member.
+    let call2 = alice2.device.call_secret(&group).unwrap();
+    assert_eq!(call2.0, 2);
+    assert_ne!(call2.1, call.1);
+    assert_eq!(alice1.device.call_secret(&group).unwrap(), call2);
+    assert_eq!(bob1.device.call_secret(&group).unwrap(), call2);
+
     let out = alice2.device.encrypt(&group, b"from my laptop").unwrap();
     for c in [&mut alice1, &mut bob1] {
         let (sender, _) = app(c.device.process(&group, &out.data, &trust).unwrap());

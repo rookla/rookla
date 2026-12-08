@@ -1,11 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
-import type { GuildEntry } from "./chat";
+import type { ChannelEntry, GuildEntry } from "./chat";
 import { useChat } from "./chat";
+import { useE2ee } from "./e2ee";
 import { followVoiceMove, useVoice } from "./voice";
 
 const grant = { url: "wss://lk", token: "t", can_speak: true, can_video: true };
+
+const lk = vi.hoisted(() => ({
+  callEncryption: vi.fn(),
+  createRoom: vi.fn(),
+  clearAudio: vi.fn(),
+  snapshot: vi.fn(() => ({
+    participants: [],
+    micEnabled: false,
+    cameraEnabled: false,
+    screenEnabled: false,
+    canSpeak: false,
+    canVideo: false,
+    status: "connected",
+  })),
+}));
+vi.mock("./livekit", () => lk);
+
+const e2ee = vi.hoisted(() => ({ callKey: vi.fn() }));
+vi.mock("./e2ee", async () => {
+  const { create } = await import("zustand");
+  return { callKey: e2ee.callKey, useE2ee: create(() => ({ epochs: {} as Record<string, number> })) };
+});
+
+function fakeRoom() {
+  return {
+    connect: vi.fn(() => Promise.resolve()),
+    setE2EEEnabled: vi.fn(() => Promise.resolve()),
+    startAudio: vi.fn(() => Promise.resolve()),
+    dispose: vi.fn(() => Promise.resolve()),
+  };
+}
+
+const dm = { key: "a|50", server: "a", id: "50", kind: "dm", name: "", encrypted: true } as unknown as ChannelEntry;
+const listener = { can_speak: false, can_video: false, url: "wss://lk", token: "t" };
+const secret = "A".repeat(43);
+/** The store's own join (a test below replaces it with a mock). */
+const join = useVoice.getState().join;
 
 describe("voice", () => {
   it("keeps per-person volumes per server, clamped to 0–1", () => {
@@ -43,5 +81,48 @@ describe("voice", () => {
     expect(join).not.toHaveBeenCalled();
     followVoiceMove(api, "a", { ...move, from_channel_id: "20" });
     expect(join).toHaveBeenCalledWith(target, "a|1", api, grant);
+  });
+
+  it("never joins an encrypted call without encryption", async () => {
+    lk.callEncryption.mockReturnValue(null);
+    lk.createRoom.mockClear();
+    const api = { joinVoice: vi.fn(() => Promise.resolve(listener)) } as unknown as ApiClient;
+    await join(dm, "@me", api);
+    expect(lk.createRoom).not.toHaveBeenCalled();
+    expect((useVoice.getState().error as { code: string }).code).toBe("voice_e2ee_unsupported");
+    expect(useVoice.getState().status).toBe("idle");
+  });
+
+  it("encrypts calls in encrypted channels and re-keys on a new epoch", async () => {
+    const setEpochKey = vi.fn(() => Promise.resolve());
+    const worker = { terminate: vi.fn() };
+    lk.callEncryption.mockReturnValue({ keyProvider: { setEpochKey }, worker });
+    const room = fakeRoom();
+    lk.createRoom.mockReturnValue(room);
+    e2ee.callKey.mockResolvedValue({ epoch: 3, secret });
+    const api = { joinVoice: vi.fn(() => Promise.resolve(listener)) } as unknown as ApiClient;
+
+    await join(dm, "@me", api);
+    expect(useVoice.getState().encryption).toBe("e2ee");
+    expect(setEpochKey).toHaveBeenCalledWith(expect.any(Uint8Array), 3);
+    // Encryption is on before any media can flow.
+    expect(lk.createRoom.mock.calls[0]?.[3]).toBeDefined();
+    expect(room.setE2EEEnabled).toHaveBeenCalledWith(true);
+    expect(room.setE2EEEnabled.mock.invocationCallOrder[0]).toBeLessThan(room.connect.mock.invocationCallOrder[0]!);
+
+    // A device joined the group: the call switches to the new epoch's key.
+    e2ee.callKey.mockResolvedValue({ epoch: 4, secret });
+    useE2ee.setState({ epochs: { "a|50": 4 } });
+    await vi.waitFor(() => expect(setEpochKey).toHaveBeenLastCalledWith(expect.any(Uint8Array), 4));
+
+    await useVoice.getState().leave();
+    expect(room.dispose).toHaveBeenCalled();
+    expect(useVoice.getState().encryption).toBe("none");
+    // No more re-keying after leaving.
+    setEpochKey.mockClear();
+    e2ee.callKey.mockResolvedValue({ epoch: 5, secret });
+    useE2ee.setState({ epochs: { "a|50": 5 } });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setEpochKey).not.toHaveBeenCalled();
   });
 });

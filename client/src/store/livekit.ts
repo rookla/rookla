@@ -4,8 +4,11 @@
 
 import {
   ConnectionState,
+  createKeyMaterialFromBuffer,
   createLocalAudioTrack,
   DisconnectReason,
+  ExternalE2EEKeyProvider,
+  isE2EESupported,
   LocalAudioTrack,
   Room,
   RoomEvent,
@@ -40,6 +43,42 @@ export interface RoomHandlers {
   volumeOf: (identity: string) => number;
   /** The currently chosen noise filter. */
   noise: () => NoiseSuppression;
+  /** Media of an encrypted call couldn't be encrypted or decrypted. */
+  onEncryptionError?: () => void;
+}
+
+/**
+ * Keys of an end-to-end encrypted call. Every participant derives the key
+ * of an MLS epoch from the channel's group (`e2ee.callKey`); the epoch
+ * picks the slot in LiveKit's keyring, which travels with every frame, so
+ * receivers find the right key while senders switch to a new epoch.
+ */
+const KEYRING_SIZE = 16;
+
+export class CallKeyProvider extends ExternalE2EEKeyProvider {
+  constructor() {
+    super({ keyringSize: KEYRING_SIZE });
+  }
+
+  /** Adds the key of an MLS epoch and sends with it from now on. */
+  async setEpochKey(secret: Uint8Array, epoch: number): Promise<void> {
+    const material = await createKeyMaterialFromBuffer(secret.slice().buffer);
+    this.onSetEncryptionKey(material, undefined, epoch % KEYRING_SIZE);
+  }
+}
+
+export interface CallEncryption {
+  keyProvider: CallKeyProvider;
+  worker: Worker;
+}
+
+/** Sets up end-to-end encryption for a call, or `null` if the browser can't. */
+export function callEncryption(): CallEncryption | null {
+  if (!isE2EESupported()) return null;
+  return {
+    keyProvider: new CallKeyProvider(),
+    worker: new Worker(new URL("livekit-client/e2ee-worker", import.meta.url), { type: "module" }),
+  };
 }
 
 /** Hidden container for the <audio> elements of remote participants. */
@@ -192,14 +231,24 @@ export async function publishMutedMic(room: Room, devices: VoiceDevices, noise: 
   await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
 }
 
-/** Creates a room with the saved devices and wires its events. */
-export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handlers: RoomHandlers): Room {
+/**
+ * Creates a room with the saved devices and wires its events. With
+ * `encryption`, media is end-to-end encrypted once a key is set and
+ * `room.setE2EEEnabled(true)` was called.
+ */
+export function createRoom(
+  devices: VoiceDevices,
+  noise: NoiseSuppression,
+  handlers: RoomHandlers,
+  encryption?: CallEncryption,
+): Room {
   const room = new Room({
     adaptiveStream: true,
     dynacast: true,
     audioCaptureDefaults: { ...capture(noise), deviceId: devices.audioinput },
     videoCaptureDefaults: { deviceId: devices.videoinput },
     audioOutput: { deviceId: devices.audiooutput },
+    ...(encryption ? { encryption } : {}),
   });
   room
     .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
@@ -224,6 +273,10 @@ export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handl
       track.detach().forEach((el) => el.remove());
       handlers.onChange();
     })
+    .on(RoomEvent.EncryptionError, (err: Error) => {
+      console.warn("[voice] encryption error", err);
+      handlers.onEncryptionError?.();
+    })
     .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
       clearAudio(room);
       handlers.onDisconnected(
@@ -243,6 +296,7 @@ export function createRoom(devices: VoiceDevices, noise: NoiseSuppression, handl
     RoomEvent.ParticipantPermissionsChanged,
     RoomEvent.ParticipantNameChanged,
     RoomEvent.ConnectionStateChanged,
+    RoomEvent.ParticipantEncryptionStatusChanged,
   ]) {
     room.on(ev, handlers.onChange);
   }
