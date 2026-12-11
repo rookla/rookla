@@ -9,6 +9,7 @@ import { useEnsureMembers } from "../store/members";
 import { MoreMembers } from "./MemberFilter";
 import { usePresence } from "../store/presence";
 import { keyOf } from "../store/chat";
+import { Modal } from "./common";
 import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
@@ -27,7 +28,8 @@ function MemberRow({ guildKey, user, className, children }: { guildKey: string; 
   );
 }
 
-export function MemberList({ guildId }: { guildId: string }) {
+/** The guild's members: the column on the right or, with `onClose`, an overlay for compact layouts. */
+export function MemberList({ guildId, onClose }: { guildId: string; onClose?: () => void }) {
   const { t } = useTranslation();
   const members = useGuildMembers(guildId);
   const guild = useChat((s) => s.guilds[guildId]);
@@ -63,9 +65,9 @@ export function MemberList({ guildId }: { guildId: string }) {
     return server && server !== guild.server ? server : null;
   };
 
-  return (
-    <aside className="member-list" aria-label={t("members.title", { count: total })}>
-      <h3 className="section-title">{t("members.title", { count: total })}</h3>
+  const title = t("members.title", { count: total });
+  const content = (
+    <>
       {groups.map((group) => {
         // In a large guild not every offline member is loaded yet.
         const count = group.id === "offline" ? total - (groups[0]?.id === "online" ? groups[0].list.length : 0) : group.list.length;
@@ -126,6 +128,19 @@ export function MemberList({ guildId }: { guildId: string }) {
       {target && (
         <ModerateMemberModal guild={guild} user={target} canKick={canKick} canBan={canBan} onClose={() => setTarget(null)} />
       )}
+    </>
+  );
+  if (onClose) {
+    return (
+      <Modal title={title} className="members-drawer" onClose={onClose}>
+        <div className="member-list">{content}</div>
+      </Modal>
+    );
+  }
+  return (
+    <aside className="member-list" aria-label={title}>
+      <h3 className="section-title">{title}</h3>
+      {content}
     </aside>
   );
 }

@@ -30,6 +30,7 @@ import {
 import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
 import { BackButton } from "./BackButton";
+import { MembersButton } from "./MembersButton";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { ChannelEncryptionModal } from "./e2ee/ChannelEncryptionModal";
@@ -774,6 +775,7 @@ export function ChatView() {
         >
           <Icon name={channelMuted ? "bellOff" : "bell"} />
         </button>
+        {!isDm && <MembersButton />}
         {peer && (
           <button
             type="button"

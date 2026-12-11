@@ -19,6 +19,7 @@ import {
   type VoiceParticipant,
 } from "../../store/voice";
 import { BackButton } from "../BackButton";
+import { MembersButton } from "../MembersButton";
 import { Avatar, errorText, Modal } from "../common";
 import { alertDialog } from "../dialogs";
 import { useContextMenu, useMenu, useMenuHost, type Point } from "../Menu";
@@ -669,6 +670,7 @@ export function VoiceView({ guild, channel }: { guild: GuildEntry; channel: Chan
           <Icon name="speaker" /> {channel.name}
         </h2>
         {channel.topic && <span className="muted">{channel.topic}</span>}
+        <MembersButton />
       </header>
       {here && voice.status !== "connecting" ? (
         <>

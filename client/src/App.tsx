@@ -11,7 +11,7 @@ import { MemberList } from "./components/MemberList";
 import { Sidebar } from "./components/Sidebar";
 import { IncomingCalls, VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
-import { showContent, showNav, usePane } from "./store/mobile";
+import { closeMembers, showContent, showNav, usePane } from "./store/mobile";
 import { useReadTracking } from "./store/notifications";
 import { usePushSetup } from "./store/push";
 import { useSession } from "./store/session";
@@ -63,6 +63,7 @@ function Shell() {
   const voiceChannel = guild?.channels.find((c) => c.key === channelId && c.kind === "voice");
   const opened = useChat((s) => s.opened);
   const pane = usePane((s) => s.pane);
+  const membersOpen = usePane((s) => s.members);
   useVoiceLifecycle();
   useReadTracking();
   usePushSetup();
@@ -74,6 +75,8 @@ function Shell() {
   useEffect(() => {
     if (!channelId) showNav();
   }, [channelId]);
+  // The member list belongs to the channel it was opened from.
+  useEffect(() => closeMembers, [guildId, channelId]);
 
   if (!ready) return <Splash />;
   return (
@@ -99,6 +102,7 @@ function Shell() {
         <ChatView key={channelId ?? "none"} />
       )}
       {guildId !== "@me" && <MemberList guildId={guildId} />}
+      {guildId !== "@me" && membersOpen && <MemberList guildId={guildId} onClose={closeMembers} />}
       <OwnDeviceAlert />
       <IncomingCalls />
     </div>

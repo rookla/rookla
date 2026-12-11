@@ -117,6 +117,7 @@
   },
   "members": {
     "title": "Members — {{count}}",
+    "show": "Show members",
     "owner": "Owner",
     "fromServer": "from {{server}}",
     "online_one": "Online — {{count}}",

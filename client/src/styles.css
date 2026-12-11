@@ -650,6 +650,14 @@ button.user-info[aria-expanded="true"] {
 
 .chat-header h2 {
   font-size: 1rem;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-header .icon-button {
+  flex-shrink: 0;
 }
 
 .topic {
@@ -1059,6 +1067,13 @@ button.user-info[aria-expanded="true"] {
   visibility: visible;
 }
 
+/* No hovering on touch screens. */
+@media (hover: none) {
+  .member-action {
+    visibility: visible;
+  }
+}
+
 .quote {
   margin: 0;
   padding: 8px 12px;
@@ -1182,7 +1197,8 @@ button.user-info[aria-expanded="true"] {
     grid-template-columns: 64px 200px minmax(0, 1fr);
   }
 
-  .member-list {
+  /* Opened with a button in the channel header instead (.members-drawer). */
+  .shell > .member-list {
     display: none;
   }
 }
@@ -1923,6 +1939,43 @@ button.author:hover {
 
 .chat-header .e2ee-badge + .header-search {
   margin-left: 0;
+}
+
+.voice-view .header-members {
+  margin-left: auto;
+}
+
+/* The member list in compact layouts: a panel on the right, the whole screen on phones. */
+.modal-backdrop:has(> .members-drawer) {
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 0;
+}
+
+.members-drawer {
+  display: flex;
+  flex-direction: column;
+  max-width: 320px;
+  padding: calc(12px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) env(safe-area-inset-bottom) 8px;
+  border-radius: 0;
+}
+
+.members-drawer > header {
+  margin-bottom: 0;
+  padding: 0 8px;
+}
+
+.members-drawer > .member-list {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 0;
+}
+
+@media (max-width: 600px) {
+  .members-drawer {
+    max-width: none;
+    padding-left: calc(8px + env(safe-area-inset-left));
+  }
 }
 
 /* ------------------------------------------------------------- search */
