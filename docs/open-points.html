@@ -242,7 +242,7 @@ const ITEMS = [
     note: "Done: the release workflow builds NSIS and MSI (Windows), a universal DMG (macOS) and deb/rpm/AppImage (Linux). Unsigned; code signing is its own point." },
   { area: "Desktop & distribution", status: "open", priority: "low", title: "Deep links (rookla://) for invites", note: "" },
   { area: "Desktop & distribution", status: "done", priority: "normal", title: "Release pipeline",
-    note: "Done: .github/workflows/release.yml builds installers for all three platforms into a draft release on v* tags (manual runs only build) and pushes the multi-arch server image (amd64/arm64, cross-compiled) to GHCR. One version via scripts/version.mjs (checked against the tag). The desktop app updates itself once the updater key is set as secret/variable (docs/RELEASING.md); without it builds don't update." },
+    note: "Done: .github/workflows/release.yml builds installers for all three platforms into a draft release on v* tags (manual runs only build) and pushes the multi-arch server image (amd64/arm64, cross-compiled) to GHCR. One version via scripts/version.mjs (checked against the tag). The desktop app and the Windows server app update themselves (updater key set as secret/variable, docs/RELEASING.md). First release v0.1.0 published 2026-12-12 with every job green; the repository is public, so latest.json and latest-server.json are reachable. The update path itself is first exercised by the next release." },
   { area: "Desktop & distribution", status: "done", priority: "normal", title: "Operator guide",
     note: "Done: docs/OPERATOR_GUIDE.md covers TLS/reverse proxy, backups and restore, upgrades, storage, monitoring and an overview of legal duties (not legal advice). Users can export and delete their accounts themselves." },
 
@@ -340,7 +340,7 @@ const ITEMS = [
   { area: "Mobile (M6)", status: "open", priority: "normal", title: "Android: test on a real phone",
     note: "Tested in the emulator (Android 16, x86_64); FCM delivery works on one real phone. Vendor battery savers, voice/video with camera and microphone, and older Android versions (minSdk 24) are untested." },
   { area: "Mobile (M6)", status: "open", priority: "normal", title: "Android: in-app update check",
-    note: "Updates work with Obtainium against GitHub releases. An in-app check needs a public place to ask for the latest version (the repository is private for now); decide where releases are published." },
+    note: "Updates work with Obtainium against GitHub releases. Since 2026-12-12 the repository and its releases are public, so an in-app check can ask the GitHub API (releases/latest) for the newest APK." },
   { area: "Mobile (M6)", status: "open", priority: "low", title: "Android: notification actions",
     note: "Answer/decline a call and reply or mark as read from the notification. Needs a session in the native half (today only the web view holds tokens); a decline today means opening the app." },
   { area: "Mobile (M6)", status: "open", priority: "low", title: "Android: previews of encrypted messages",
@@ -402,7 +402,7 @@ const ITEMS = [
   { area: "Review fixes", status: "open", priority: "low", title: "Push delivery receipt (8B)",
     note: "A federated push can fail (forwarding only logged) while the connected web client suppresses its notification because a push device is registered. Later: a delivery receipt so the web client only suppresses notifications that were actually pushed." },
   { area: "Review fixes", status: "open", priority: "low", title: "Website download links (10D)",
-    note: "Product decision: once releases are public, link the installers/APK from website/index.html and website/de/index.html (they still say desktop apps are coming)." },
+    note: "Releases are public since v0.1.0 (2026-12-12): link the installers/APK from website/index.html and website/de/index.html (they still say desktop apps are coming)." },
 
   // ---------------------------------------------------------------- Done (kept for reference)
   { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",
