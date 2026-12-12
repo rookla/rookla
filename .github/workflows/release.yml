@@ -103,6 +103,7 @@ jobs:
           if [ -n "$SIGNING_KEY" ] && [ -n "$PUBKEY" ]; then
             # A file: tauri-action splits `args` like a shell and would
             # mangle inline JSON.
+            node scripts/updater-config.mjs client/src-tauri/tauri.updater.conf.json
             echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
             echo "ROOKLA_UPDATER_PUBKEY=$PUBKEY" >> "$GITHUB_ENV"
             echo "ROOKLA_UPDATER_ENDPOINT=$ENDPOINT" >> "$GITHUB_ENV"
@@ -185,6 +186,7 @@ jobs:
           ENDPOINT: ${{ vars.SERVER_APP_UPDATER_ENDPOINT || format('https://github.com/{0}/releases/latest/download/latest-server.json', github.repository) }}
         run: |
           if [ -n "$SIGNING_KEY" ] && [ -n "$PUBKEY" ]; then
+            node scripts/updater-config.mjs server-app/src-tauri/tauri.updater.conf.json
             echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
             echo "ROOKLA_UPDATER_PUBKEY=$PUBKEY" >> "$GITHUB_ENV"
             echo "ROOKLA_UPDATER_ENDPOINT=$ENDPOINT" >> "$GITHUB_ENV"

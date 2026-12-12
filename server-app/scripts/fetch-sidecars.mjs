@@ -99,8 +99,10 @@ async function postgres() {
   if (!top) throw new Error("unexpected PostgreSQL archive layout");
   const dest = join(out, "postgres");
   rmSync(dest, { recursive: true, force: true });
+  // dereference: the Linux libraries are symlinks (libpq.so → libpq.so.5),
+  // which cpSync would point at the temporary folder removed below.
   for (const part of ["bin", "lib", "share"]) {
-    if (existsSync(join(top, part))) cpSync(join(top, part), join(dest, part), { recursive: true });
+    if (existsSync(join(top, part))) cpSync(join(top, part), join(dest, part), { recursive: true, dereference: true });
   }
   rmSync(tmp, { recursive: true, force: true });
   // Not needed to run a database: PL/Python with its bundled Python,
