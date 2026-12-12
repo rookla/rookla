@@ -717,7 +717,7 @@ pub fn is_public(info: &RouteInfo) -> bool {
 }
 
 /// The interface identifier (last 64 bits) of an address, like
-/// `::274:658f:ac82:87c6`: what routers such as the FRITZ!Box ask for when
+/// `::1234:5678:9abc:def0`: what routers such as the FRITZ!Box ask for when
 /// opening IPv6 ports by hand.
 pub fn interface_id(ip: Ipv6Addr) -> String {
     let s = ip.segments();
@@ -1192,19 +1192,16 @@ mod tests {
     #[test]
     fn parses_routes() {
         let info = parse_windows_route(
-            "v4|192.168.178.1|Public\r\nv6|fe80::d624:ddff:fe90:8153|15\r\n\
-             addr|2a09:a640:2000:c601:274:658f:ac82:87c6\r\naddr|fdbe:c42b:a69c::1\r\n",
+            "v4|192.168.178.1|Public\r\nv6|fe80::1|15\r\n\
+             addr|2001:db8:0:1:1234:5678:9abc:def0\r\naddr|fd00::1\r\n",
         );
         assert_eq!(info.gateway, Some("192.168.178.1".parse().unwrap()));
         assert!(is_public(&info));
-        assert_eq!(
-            info.gateway6,
-            Some(("fe80::d624:ddff:fe90:8153".parse().unwrap(), 15))
-        );
-        let stable: Ipv6Addr = "2a09:a640:2000:c601:274:658f:ac82:87c6".parse().unwrap();
+        assert_eq!(info.gateway6, Some(("fe80::1".parse().unwrap(), 15)));
+        let stable: Ipv6Addr = "2001:db8:0:1:1234:5678:9abc:def0".parse().unwrap();
         assert_eq!(info.stable_ipv6, vec![stable]);
         assert_eq!(parse_windows_route(""), RouteInfo::default());
-        assert_eq!(interface_id(stable), "::274:658f:ac82:87c6");
+        assert_eq!(interface_id(stable), "::1234:5678:9abc:def0");
 
         let v6 = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
                   fe800000000000000000000000000001 00000400 00000001 00000000 00450003 eth0\n";
@@ -1212,9 +1209,9 @@ mod tests {
             parse_proc_ipv6_route(v6),
             Some(("fe80::1".parse().unwrap(), "eth0".to_owned()))
         );
-        let inet6 = "2a09a6402000c6010274658fac8287c6 02 40 00 00 eth0\n\
-                     2a09a6402000c601842d1c2b63cd275d 02 40 00 01 eth0\n\
-                     fe800000000000000274658fac8287c6 02 40 20 80 eth0\n";
+        let inet6 = "20010db800000001123456789abcdef0 02 40 00 00 eth0\n\
+                     20010db800000001a1b2c3d4e5f60718 02 40 00 01 eth0\n\
+                     fe80000000000000123456789abcdef0 02 40 20 80 eth0\n";
         assert_eq!(parse_if_inet6(inet6), vec![stable]);
 
         let table = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
