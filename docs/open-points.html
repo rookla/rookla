@@ -78,7 +78,7 @@
 
 <script>
 // status: "open" | "progress" | "done"; priority: "high" | "normal" | "low"
-const UPDATED = "2026-12-01";
+const UPDATED = "2026-12-12";
 const ITEMS = [
   // ---------------------------------------------------------------- M2 federation (leftovers)
   { area: "Federation (M2)", status: "done", priority: "normal", title: "Federation in docker-compose",
@@ -252,8 +252,8 @@ const ITEMS = [
   // ---------------------------------------------------------------- Name: Rookla
   { area: "Name (Rookla)", status: "done", priority: "normal", title: "Move the repository to the rookla GitHub organization",
     note: "Done: the repository lives at github.com/rookla/rookla; Cargo.toml URLs and the git remote point there." },
-  { area: "Name (Rookla)", status: "open", priority: "normal", title: "Trademark check before going public",
-    note: "TMview: no identical mark; similar ones in software classes: Bookla (EUIPO, cl. 9), COOKLA (FR, cl. 9/42), ROOKLY (US, cl. 41/42). Ask a trademark lawyer before filing (EU filing from 850 EUR)." },
+  { area: "Name (Rookla)", status: "open", priority: "low", title: "Trademark check before filing a mark",
+    note: "TMview: no identical mark; similar ones in software classes: Bookla (EUIPO, cl. 9), COOKLA (FR, cl. 9/42), ROOKLY (US, cl. 41/42). Decided 2026-12-12: not a blocker for making the repository public. Ask a trademark lawyer (mainly about Bookla) before filing a mark or investing in branding; a German DPMA filing (from about 290 EUR for three classes) is cheaper than an EU one (from 850 EUR)." },
   { area: "Name (Rookla)", status: "open", priority: "low", title: "Project e-mail and website",
     note: "rookla.org is registered at Cloudflare: set up email routing (e.g. contact@rookla.org) and a simple landing page." },
 
