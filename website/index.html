@@ -20,7 +20,9 @@
         <a class="brand" href="/"><img src="/logo.svg" alt="" />Rookla</a>
         <nav class="top">
           <a class="hide-small" href="#features">Features</a>
+          <a href="#download">Download</a>
           <a class="hide-small" href="#self-host">Self-hosting</a>
+          <a class="hide-small" href="https://github.com/rookla/rookla">GitHub</a>
           <a href="https://status.rookla.org/status/rookla">Status</a>
           <a href="/de/" data-lang="de" hreflang="de">Deutsch</a>
         </nav>
@@ -36,6 +38,7 @@
           </p>
           <div class="buttons">
             <a class="button primary" href="https://chat.rookla.org">Open Rookla</a>
+            <a class="button" href="#download">Download the app</a>
             <a class="button" href="#self-host">Run your own server</a>
           </div>
           <p class="note">
@@ -114,23 +117,80 @@
           </ol>
         </section>
 
+        <section id="download">
+          <h2>Download</h2>
+          <p class="lead">
+            Rookla 0.1.0 · or use it in any modern browser at
+            <a href="https://chat.rookla.org">chat.rookla.org</a>
+          </p>
+          <div class="grid">
+            <div class="card">
+              <h3>Windows</h3>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_x64-setup.exe">Installer (.exe)</a></li>
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_x64_en-US.msi">MSI package</a></li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>macOS</h3>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_universal.dmg">Disk image (.dmg)</a></li>
+              </ul>
+              <p class="small">Apple silicon and Intel</p>
+            </div>
+            <div class="card">
+              <h3>Linux</h3>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_amd64.AppImage">AppImage</a></li>
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_amd64.deb">Debian/Ubuntu (.deb)</a></li>
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla-0.1.0-1.x86_64.rpm">Fedora/openSUSE (.rpm)</a></li>
+              </ul>
+            </div>
+            <div class="card">
+              <h3>Android</h3>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla_0.1.0_android.apk">App (.apk)</a></li>
+              </ul>
+              <p class="small">
+                Not in a store yet: allow installing from your browser, or get
+                updates with <a href="https://github.com/ImranR98/Obtainium">Obtainium</a>.
+              </p>
+            </div>
+          </div>
+          <p class="note">
+            The desktop apps update themselves. The installers aren't
+            code-signed yet, so Windows and macOS warn on first launch: on
+            Windows choose <em>More info → Run anyway</em>, on macOS
+            right-click the app and choose <em>Open</em>.
+            <a href="https://github.com/rookla/rookla/releases/latest">All downloads and release notes</a>
+          </p>
+        </section>
+
         <section id="self-host">
           <h2>Run your own server</h2>
           <div class="grid">
             <div class="card">
-              <h3>One command</h3>
+              <h3>Server app for your PC</h3>
               <p>
-                On a VPS or a Raspberry Pi with Docker, an install script sets
-                up the server, the web app, HTTPS certificates and voice. The
-                guide will be published with the first public release.
+                A wizard sets up everything on a Windows or Linux PC: database,
+                voice, HTTPS with Let's Encrypt, router port forwarding and
+                backups.
               </p>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla.Server_0.1.0_x64-setup.exe">Windows installer</a></li>
+                <li><a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla.Server_0.1.0_amd64.AppImage">Linux AppImage</a> · <a href="https://github.com/rookla/rookla/releases/download/v0.1.0/Rookla.Server_0.1.0_amd64.deb">.deb</a></li>
+                <li><a href="https://github.com/rookla/rookla/blob/main/docs/SERVER_APP.md">Guide</a></li>
+              </ul>
             </div>
             <div class="card">
-              <h3>Desktop apps</h3>
+              <h3>One command on a server</h3>
               <p>
-                Apps for Windows, macOS and Linux that update themselves are on
-                the way. Until then, Rookla runs in any modern browser.
+                On a VPS or a Raspberry Pi with Docker, an install script sets
+                up the server, the web app, HTTPS certificates and voice.
               </p>
+              <ul class="links">
+                <li><a href="https://github.com/rookla/rookla/blob/main/docs/OPERATOR_GUIDE.md">Operator guide</a></li>
+              </ul>
             </div>
           </div>
         </section>
@@ -142,6 +202,7 @@
         <span>© keksi2k · Rookla</span>
         <span>
           <a href="https://chat.rookla.org">Web app</a> ·
+          <a href="https://github.com/rookla/rookla">GitHub</a> ·
           <a href="https://status.rookla.org/status/rookla">Status</a> ·
           <a href="/de/" data-lang="de" hreflang="de">Deutsch</a>
         </span>

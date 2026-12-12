@@ -33,6 +33,14 @@ Check the draft, edit the notes, then **publish** it. Only published
 releases are "latest", which is what the desktop updater and
 `releases/latest/download/…` links see.
 
+The website (`website/`, English and German) links the release's files by
+name; `scripts/version.mjs` updates those links with the version and
+`--check` fails if they differ. Deploy the website only after the release
+is published, or its download links point at files that aren't public yet.
+Write `@everyone` and similar words in release notes as code
+(`` `@everyone` ``): GitHub turns a bare `@name` into a mention of that
+account.
+
 To try the pipeline without releasing, run the workflow manually
 (Actions → Release → Run workflow). It builds everything, pushes nothing,
 and attaches the installers to the run as artifacts.

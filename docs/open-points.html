@@ -401,8 +401,8 @@ const ITEMS = [
     note: "Done 2026-12-08. 9A Modal: initial focus skips hidden/disabled fields and falls back to the dialog; on close, a removed trigger falls back to the first control of its nearest surviving container. 9B the Android back handler is re-evaluated when the width crosses the one-pane breakpoint (rotation), and rotating into the one-pane layout with content open adds the history entry. 9C desktop updater checks every 6 h while running (30 min after a failed check), a postponed version isn't offered again in the session. 10C install.sh waits up to 2 min for /health (asked from the Caddy container) and fails with the server log and rollback hints. 2A/5C without Web Locks E2EE refuses to start (status unsupported, shown in settings and the composer), the refresh-token fallback warns once. 8B and 10D moved to their own items." },
   { area: "Review fixes", status: "open", priority: "low", title: "Push delivery receipt (8B)",
     note: "A federated push can fail (forwarding only logged) while the connected web client suppresses its notification because a push device is registered. Later: a delivery receipt so the web client only suppresses notifications that were actually pushed." },
-  { area: "Review fixes", status: "open", priority: "low", title: "Website download links (10D)",
-    note: "Releases are public since v0.1.0 (2026-12-12): link the installers/APK from website/index.html and website/de/index.html (they still say desktop apps are coming)." },
+  { area: "Review fixes", status: "done", priority: "low", title: "Website download links (10D)",
+    note: "Done 2026-12-12: website/index.html and website/de/index.html have a download section (desktop, Android, server app) and link the guides and GitHub; scripts/version.mjs keeps the versioned links in step with the release." },
 
   // ---------------------------------------------------------------- Done (kept for reference)
   { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",

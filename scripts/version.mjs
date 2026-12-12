@@ -27,6 +27,28 @@ const files = {
   serverAppLock: join(root, "server-app/package-lock.json"),
 };
 
+// The website links the release's files by name (its CSP doesn't allow
+// asking the GitHub API for the latest release).
+const websites = ["website/index.html", "website/de/index.html"];
+const DOWNLOAD = /releases\/download\/v([^/"]+)\/([^"]+)/g;
+const LEAD = /(<p class="lead">\s*Rookla )([^\s·<]+)/g;
+
+/** The one version a website page links, or a description of the mix. */
+function websiteVersion(text) {
+  const found = new Set();
+  for (const [, tag, file] of text.matchAll(DOWNLOAD)) {
+    found.add(file.includes(tag) ? tag : `${tag} (file ${file})`);
+  }
+  for (const [, , version] of text.matchAll(LEAD)) found.add(version);
+  return found.size === 1 ? [...found][0] : `mixed: ${[...found].join(", ") || "none"}`;
+}
+
+function setWebsiteVersion(text, version) {
+  return text
+    .replace(DOWNLOAD, (_, tag, file) => `releases/download/v${version}/${file.split(tag).join(version)}`)
+    .replace(LEAD, `$1${version}`);
+}
+
 const read = (path) => readFileSync(path, "utf8");
 // Keep the line endings the file has.
 const write = (path, text) => writeFileSync(path, text);
@@ -65,6 +87,7 @@ function versions() {
     "server-app/src-tauri/Cargo.toml": cargoVersion(read(files.serverApp), "package"),
     "server-app/package.json": JSON.parse(read(files.serverAppPkg)).version,
     "server-app/package-lock.json": JSON.parse(read(files.serverAppLock)).version,
+    ...Object.fromEntries(websites.map((page) => [page, websiteVersion(read(join(root, page)))])),
   };
 }
 
@@ -108,6 +131,10 @@ if (!arg) {
   write(files.serverApp, setCargoVersion(read(files.serverApp), "package", version));
   setJsonVersion(files.serverAppPkg, version);
   setJsonVersion(files.serverAppLock, version, true);
+  for (const page of websites) {
+    const path = join(root, page);
+    write(path, setWebsiteVersion(read(path), version));
+  }
   // Update the workspace crates' entries in the Cargo.lock files.
   execFileSync("cargo", ["update", "--workspace", "--offline"], { cwd: root, stdio: "inherit" });
   for (const dir of ["client/src-tauri", "server-app/src-tauri"]) {
