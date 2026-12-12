@@ -225,8 +225,10 @@ jobs:
           for i in $(seq 1 60); do gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break; sleep 20; done
           # An array, because the bundle names contain a space ("Rookla Server_…").
           shopt -s nullglob
-          files=(server-app/src-tauri/target/release/bundle/nsis/*.exe server-app/src-tauri/target/release/bundle/deb/*.deb server-app/src-tauri/target/release/bundle/appimage/*.AppImage latest-server.json)
+          files=(server-app/src-tauri/target/release/bundle/nsis/*.exe server-app/src-tauri/target/release/bundle/deb/*.deb server-app/src-tauri/target/release/bundle/appimage/*.AppImage)
           if [ ${#files[@]} -eq 0 ]; then echo "no server app bundles found" >&2; exit 1; fi
+          # Only the Windows job writes it.
+          if [ -f latest-server.json ]; then files+=(latest-server.json); fi
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
       - if: github.ref_type != 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
