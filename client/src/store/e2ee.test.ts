@@ -288,6 +288,24 @@ describe("key backup", () => {
     expect(uploadsOf("9")).toHaveLength(1);
   });
 
+  it("splits a batch the server finds too large instead of dropping it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    for (const id of ["9", "10", "11", "12"]) {
+      disk.set(`${ACCOUNT}:msg:${channelKey}|${id}`, {
+        sender: { user: "bob:chat.test", device_id: "3" },
+        payload: { v: 1, type: "text", body: "hi" },
+      });
+    }
+    vi.mocked(rest.uploadBackup).mockImplementation(async (_api, _version, entries) => {
+      if (entries.length > 1) throw new ApiError(413, "payload_too_large", "too large");
+    });
+    await startWithBackup();
+    await vi.advanceTimersByTimeAsync(60_000);
+    for (const id of ["9", "10", "11", "12"]) {
+      expect(uploadsOf(id).some(([, , entries]) => entries.length === 1)).toBe(true);
+    }
+  });
+
   describe("restoring history", () => {
     const channel = { key: channelKey, server: "chat.test", id: "5" };
     const missing = [{ id: "1", encrypted: { kind: "application" } } as unknown as Message];
@@ -340,6 +358,23 @@ describe("key backup", () => {
       await vi.waitFor(() => expect(e2ee.useE2ee.getState().decrypted["chat.test|1"]).toBeTruthy());
       expect(restoreCalls()[2]![3]).toBe("501");
       vi.mocked(Date.now).mockRestore();
+    });
+
+    it("retries a failed restore on its own after the delay", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      await startWithBackup();
+      let fail = true;
+      vi.mocked(rest.backupEntries).mockImplementation(async (_api, _server, channelId) => {
+        if (channelId !== "5") return [];
+        if (fail) throw new TypeError("network error");
+        return page(1, 1);
+      });
+      e2ee.restoreHistory(channel, missing);
+      await vi.waitFor(() => expect(restoreCalls()).toHaveLength(1));
+      fail = false;
+      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.waitFor(() => expect(e2ee.useE2ee.getState().decrypted["chat.test|1"]).toBeTruthy());
+      expect(restoreCalls()).toHaveLength(2);
     });
   });
 });

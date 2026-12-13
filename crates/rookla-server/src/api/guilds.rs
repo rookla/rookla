@@ -33,12 +33,20 @@ pub async fn create(
     let channel_id = state.ids.next();
 
     let mut tx = state.db.begin().await?;
-    sqlx::query("INSERT INTO guilds (id, name, owner_id) VALUES ($1, $2, $3)")
-        .bind(db_id(guild_id))
-        .bind(&name)
-        .bind(db_id(me))
-        .execute(&mut *tx)
-        .await?;
+    // Waits for an account deletion in progress and then refuses: a guild
+    // must not end up owned by a deleted account.
+    let created = sqlx::query(
+        "INSERT INTO guilds (id, name, owner_id)
+         SELECT $1, $2, id FROM users WHERE id = $3 AND deleted_at IS NULL FOR KEY SHARE",
+    )
+    .bind(db_id(guild_id))
+    .bind(&name)
+    .bind(db_id(me))
+    .execute(&mut *tx)
+    .await?;
+    if created.rows_affected() == 0 {
+        return Err(ApiError::unauthorized());
+    }
     // The @everyone role shares the guild's id.
     sqlx::query(
         "INSERT INTO roles (id, guild_id, name, permissions, position) VALUES ($1, $1, '@everyone', $2, 0)",
@@ -158,13 +166,20 @@ pub async fn set_owner(
     me: Snowflake,
     new_owner: Snowflake,
 ) -> ApiResult<Guild> {
-    let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
-        "UPDATE guilds SET owner_id = $2 WHERE id = $1 RETURNING {GUILD_COLUMNS}"
+    // The new owner must still be an active member when the row changes:
+    // the lock waits for an account deletion in progress and then sees it.
+    let row: Option<GuildRow> = sqlx::query_as(AssertSqlSafe(format!(
+        "UPDATE guilds SET owner_id = $2 WHERE id = $1
+           AND EXISTS (SELECT 1 FROM users u JOIN members m ON m.user_id = u.id AND m.guild_id = $1
+                       WHERE u.id = $2 AND u.deleted_at IS NULL AND u.suspended_at IS NULL
+                       FOR KEY SHARE OF u)
+         RETURNING {GUILD_COLUMNS}"
     )))
     .bind(db_id(guild_id))
     .bind(db_id(new_owner))
-    .fetch_one(&state.db)
+    .fetch_optional(&state.db)
     .await?;
+    let row = row.ok_or_else(|| ApiError::not_found("member"))?;
     let guild = Guild::from(row);
     state.bus.publish(
         Topic::Guild(guild_id),

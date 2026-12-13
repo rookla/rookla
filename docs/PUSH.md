@@ -27,7 +27,10 @@ how that works and what operators can decide. Wire formats are in
    participants.
 3. Its own users are pushed directly; for users of other servers it sends
    a signed `POST /s2s/push` to their home server. A home server only
-   accepts notices from servers its user actually uses.
+   accepts notices from servers its user actually uses. If that request
+   fails, the hosting server sends `PUSH_UNDELIVERED` to the users' clients
+   connected to it, and those notify locally (they otherwise leave it to
+   the push while a push device is registered).
 4. The home server skips users in Do Not Disturb and users who blocked
    the author, encrypts the notification for each device (RFC 8291,
    the same scheme as Web Push and UnifiedPush) and hands it to the push

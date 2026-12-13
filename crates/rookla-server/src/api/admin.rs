@@ -467,14 +467,15 @@ pub async fn suspend(
         .bind(&reason)
         .execute(&mut *tx)
         .await?;
-    super::account::lock_sessions(&mut tx, user_id).await?;
-    sqlx::query("DELETE FROM refresh_tokens WHERE user_id = $1")
-        .bind(db_id(user_id))
-        .execute(&mut *tx)
-        .await?;
+    // Its sessions stay revoked even if the suspension is lifted before
+    // their tokens have expired.
+    let revoked = super::account::delete_other_sessions(&mut tx, user_id, None).await?;
     tx.commit().await?;
     // Rejects all access tokens and closes gateway connections.
     state.guard.set_suspended(user_id, true);
+    state
+        .guard
+        .revoke_sessions(user_id, revoked.into_iter().map(sf), None);
     crate::voice::disconnect_everywhere(&state, user_id).await;
     tracing::warn!(%user_id, operator = %me, "user suspended");
     record_operator(

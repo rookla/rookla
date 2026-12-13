@@ -153,6 +153,36 @@ ROOKLA_PUSH_UNIFIEDPUSH=$ROOKLA_PUSH_UNIFIEDPUSH
 EOF
 umask 022
 
+# ------------------------------------------------------- PostgreSQL 17
+
+# Installations from before PostgreSQL 18 keep the database in the volume
+# rookla_postgres; the compose file below uses rookla_pgdata. Without moving
+# the data over, the server would start on an empty database. The old
+# database is dumped here (with the old compose file, server stopped) and
+# imported after the new database started; the old volume stays untouched.
+PG_MIGRATION=.pg17-migration
+PG_DUMP=postgres17.dump
+if docker volume inspect rookla_postgres > /dev/null 2>&1 \
+  && ! docker volume inspect rookla_pgdata > /dev/null 2>&1 \
+  && [ ! -f "$PG_MIGRATION" ]; then
+  [ -f docker-compose.yml ] || die "Found the volume rookla_postgres (PostgreSQL 17) but no docker-compose.yml in $DIR to read it with."
+  say "Moving the database from PostgreSQL 17 to 18: dumping it to $DIR/$PG_DUMP…"
+  docker compose stop rookla > /dev/null 2>&1 || true
+  docker compose up -d postgres
+  tries=0
+  until docker compose exec -T postgres pg_isready -h 127.0.0.1 -U rookla > /dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -ge 60 ] && die "The PostgreSQL 17 database didn't start; nothing was changed."
+    sleep 2
+  done
+  docker compose exec -T postgres pg_dump -U rookla -Fc rookla > "$PG_DUMP.tmp" \
+    || die "Dumping the PostgreSQL 17 database failed; nothing was changed."
+  mv "$PG_DUMP.tmp" "$PG_DUMP"
+  docker compose stop postgres
+  # From here on a rerun imports the dump again, even if rookla_pgdata exists.
+  : > "$PG_MIGRATION"
+fi
+
 # ------------------------------------------------------------- files
 
 cat > docker-compose.yml <<'EOF'
@@ -359,6 +389,26 @@ EOF
 if $PULL; then
   say "Pulling images…"
   docker compose pull
+fi
+if [ -f "$PG_MIGRATION" ]; then
+  say "Importing $PG_DUMP into PostgreSQL 18…"
+  docker compose up -d --remove-orphans postgres
+  # Over TCP: the image's first-start setup runs a socket-only server.
+  tries=0
+  until docker compose exec -T postgres pg_isready -h 127.0.0.1 -U rookla > /dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -ge 60 ] && die "PostgreSQL 18 didn't start. Run install.sh again to retry the import."
+    sleep 2
+  done
+  # A fresh database each time, so an interrupted import can be retried.
+  docker compose exec -T postgres psql -q -U rookla -d postgres \
+    -c "DROP DATABASE IF EXISTS rookla WITH (FORCE)" -c "CREATE DATABASE rookla" \
+    || die "Preparing the PostgreSQL 18 database failed. Run install.sh again to retry the import."
+  docker compose exec -T postgres pg_restore -U rookla -d rookla --no-owner --exit-on-error < "$PG_DUMP" \
+    || die "Importing $PG_DUMP failed. Run install.sh again to retry; the old volume rookla_postgres is unchanged."
+  rm -f "$PG_MIGRATION"
+  say "Database moved to PostgreSQL 18. Once everything works, remove the old volume"
+  say "(docker volume rm rookla_postgres) and $DIR/$PG_DUMP."
 fi
 docker compose up -d --remove-orphans
 

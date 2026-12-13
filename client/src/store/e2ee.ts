@@ -15,7 +15,7 @@ import { create } from "zustand";
 import { ApiError, type ApiClient } from "../api/client";
 import { fetchWellKnown } from "../api/discovery";
 import * as rest from "../api/e2ee";
-import type { BackupInfo, Device, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
+import type { BackupEntry, BackupInfo, Device, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
 import { decodePayload, encodePayload, type Decrypted, type Payload } from "../e2ee/payload";
 import { verificationStatus } from "../e2ee/safety";
 import {
@@ -755,6 +755,7 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   membersChecked.clear();
   restored.clear();
   restoreFrom.clear();
+  clearRestoreRetries();
   clearBackupQueue();
   keyCache.clear();
   if (trustTimer) clearInterval(trustTimer);
@@ -1087,8 +1088,15 @@ const restored = new Set<Key>();
 /** Restores in flight, and where an interrupted one continues (older than). */
 const restoring = new Set<Key>();
 const restoreFrom = new Map<Key, { before: Id; failedAt: number }>();
+/** Retries of failed restores, so an open but idle chat still gets them. */
+const restoreRetries = new Map<Key, ReturnType<typeof setTimeout>>();
 const RESTORE_RETRY_MS = 30_000;
 const BACKUP_PAGE = 500;
+
+function clearRestoreRetries() {
+  for (const timer of restoreRetries.values()) clearTimeout(timer);
+  restoreRetries.clear();
+}
 
 /** Loads backed-up history of a channel (needs the recovery key). */
 export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): void {
@@ -1137,7 +1145,17 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
     } catch (err) {
       console.warn("[e2ee] backup restore failed", err);
       // An empty cursor starts again from the newest page.
-      if (ctx === c) restoreFrom.set(channel.key, { before: before ?? "", failedAt: Date.now() });
+      if (ctx === c) {
+        restoreFrom.set(channel.key, { before: before ?? "", failedAt: Date.now() });
+        clearTimeout(restoreRetries.get(channel.key));
+        restoreRetries.set(
+          channel.key,
+          setTimeout(() => {
+            restoreRetries.delete(channel.key);
+            if (ctx === c) restoreHistory(channel, messages);
+          }, RESTORE_RETRY_MS),
+        );
+      }
     } finally {
       restoring.delete(channel.key);
     }
@@ -1332,6 +1350,12 @@ let backupTimer: ReturnType<typeof setTimeout> | null = null;
 /** Consecutive failed uploads; the retry delay doubles with each. */
 let backupFailures = 0;
 const BACKUP_RETRY_MAX_MS = 5 * 60_000;
+/** Mirrors the server's limits (rookla-proto `e2ee::limits`). */
+const BACKUP_ENTRIES_PER_UPLOAD = 100;
+const BACKUP_ENTRY_BYTES_MAX = 24 * 1024;
+/** Sealed bytes per upload; halved when a server answers 413. */
+const BACKUP_BATCH_BYTES = 1024 * 1024;
+let backupBatchBytes = BACKUP_BATCH_BYTES;
 
 function backupLater(channel: ChannelEntryLike, id: Id, value: Decrypted) {
   if (!ctx?.recoveryKey) return;
@@ -1348,6 +1372,7 @@ function clearBackupQueue() {
   if (backupTimer) clearTimeout(backupTimer);
   backupTimer = null;
   backupFailures = 0;
+  backupBatchBytes = BACKUP_BATCH_BYTES;
 }
 
 /**
@@ -1361,20 +1386,44 @@ async function flushBackup(): Promise<boolean> {
   const c = ctx;
   const info = useE2ee.getState().backup.info;
   if (!c?.recoveryKey || !info || !pendingBackup.length) return true;
-  const batch = pendingBackup.splice(0, 100);
-  const entries = batch.flatMap(({ channel, id, value }) => {
+  // Sealed entries are taken until the batch is full by count or by size,
+  // so the request stays within the server's body limit.
+  const batch: typeof pendingBackup = [];
+  const entries: BackupEntry[] = [];
+  let bytes = 0;
+  while (pendingBackup.length && entries.length < BACKUP_ENTRIES_PER_UPLOAD) {
+    const { channel, id, value } = pendingBackup[0]!;
+    let data: string;
     try {
-      const data = c.device.backupSeal(c.recoveryKey!, channel.server, channel.id, id, JSON.stringify(value));
-      return [{ server: channel.server, channel_id: channel.id, message_id: id, data }];
+      data = c.device.backupSeal(c.recoveryKey, channel.server, channel.id, id, JSON.stringify(value));
     } catch (err) {
       console.warn("[e2ee] backup seal failed", err);
-      return [];
+      pendingBackup.shift();
+      continue;
     }
-  });
+    if (data.length > BACKUP_ENTRY_BYTES_MAX) {
+      // The server refuses it, and with it the rest of the batch.
+      console.warn("[e2ee] message too large for the backup", id);
+      pendingBackup.shift();
+      continue;
+    }
+    if (entries.length && bytes + data.length > backupBatchBytes) break;
+    batch.push(pendingBackup.shift()!);
+    entries.push({ server: channel.server, channel_id: channel.id, message_id: id, data });
+    bytes += data.length;
+  }
   try {
     if (entries.length) await rest.uploadBackup(c.home, info.version, entries);
   } catch (err) {
     if (ctx !== c) return false;
+    if (err instanceof ApiError && err.status === 413 && batch.length > 1) {
+      // An older server with a smaller body limit: send smaller batches.
+      pendingBackup.unshift(...batch);
+      backupBatchBytes = Math.max(1, Math.floor(bytes / 2));
+      console.warn("[e2ee] backup batch too large, splitting it");
+      scheduleBackup(0);
+      return false;
+    }
     const permanent =
       err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
     if (permanent) {
@@ -1449,6 +1498,7 @@ export async function enterRecoveryKey(input: string): Promise<boolean> {
   c.recoveryKey = recovery;
   restored.clear();
   restoreFrom.clear();
+  clearRestoreRetries();
   useE2ee.setState({ backup: { info, hasKey: true } });
   void backfill();
   void syncTrust();

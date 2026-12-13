@@ -93,6 +93,7 @@
   "chat": {
     "noChannel": "Pick a channel or conversation.",
     "historyFailed": "Messages could not be loaded.",
+    "noHistoryPermission": "You can't see the earlier messages of this channel, only new ones.",
     "retry": "Try again",
     "welcome": "This is the beginning of #{{name}}.",
     "welcomeDm": "This is the beginning of your conversation with {{name}}.",
@@ -180,6 +181,7 @@
     "registration_invite_required": "This server is invite-only: enter the invite code you were given.",
     "invalid_registration_invite": "This invite is invalid, expired or used up.",
     "missing_permissions": "You lack the permissions for this action.",
+    "role_grants_channel_permissions": "This role would give the member channel permissions you don't have yourself.",
     "not_found": "Not found.",
     "invalid_field": "Please check your input.",
     "invalid_content": "Messages must be between 1 and 4000 characters.",

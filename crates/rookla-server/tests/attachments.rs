@@ -1051,3 +1051,51 @@ async fn strips_image_metadata(db: PgPool) {
     let bytes = res.bytes().await.unwrap();
     assert!(!bytes.windows(3).any(|w| w == b"GPS"));
 }
+
+/// The cleanup selects an old unsent upload while a send links it: the
+/// send wins and the attachment stays.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn cleanup_spares_an_upload_linked_meanwhile(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let (alice, _bob, _, channel) = setup(&srv).await;
+    let late = upload(&srv, &alice.token, &channel, "late.txt", b"late").await;
+    sqlx::query("UPDATE attachments SET created_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(late.id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    let message: Message = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            &alice.token,
+            Some(json!({"content": "carrier"})),
+            StatusCode::CREATED,
+        )
+        .await;
+
+    // A send's transaction has linked the upload but not committed yet.
+    let mut send = db.begin().await.unwrap();
+    rookla_server::api::attachments::link(&mut send, message.id, &[late.id])
+        .await
+        .unwrap();
+    let state = srv.state.clone();
+    let cleanup = tokio::spawn(async move {
+        rookla_server::api::attachments::cleanup_once(&state)
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    send.commit().await.unwrap();
+    assert_eq!(cleanup.await.unwrap(), 0);
+
+    let row: (Option<i64>, bool) =
+        sqlx::query_as("SELECT message_id, deleted FROM attachments WHERE id = $1")
+            .bind(late.id.0 as i64)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(row, (Some(message.id.0 as i64), false));
+    let res = download(&srv, &alice.token, late.id).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type ApiClient } from "../api/client";
-import { loadPreview, loadPreviewImage } from "./previews";
+import { loadPreview, loadPreviewImage, NO_PREVIEW_TTL_MS } from "./previews";
 import { useSession } from "./session";
 
 const preview = { url: "https://a.example/", title: "A" };
@@ -33,6 +33,22 @@ describe("link preview cache", () => {
     expect(await loadPreview("https://b.example/")).toBeNull();
     expect(await loadPreview("https://b.example/")).toBeNull();
     expect(api.linkPreview).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks again once the server would fetch a failed page again", async () => {
+    vi.useFakeTimers();
+    try {
+      api.linkPreview.mockRejectedValueOnce(new ApiError(404, "no_preview", "none"));
+      expect(await loadPreview("https://c.example/")).toBeNull();
+      await vi.advanceTimersByTimeAsync(NO_PREVIEW_TTL_MS - 1000);
+      expect(await loadPreview("https://c.example/")).toBeNull();
+      expect(api.linkPreview).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await loadPreview("https://c.example/")).toEqual(preview);
+      expect(api.linkPreview).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is per home account and releases image URLs on sign-out", async () => {

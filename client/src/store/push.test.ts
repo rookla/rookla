@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { nativeError } from "./push";
+import type { PushDevice } from "../api/push";
+import { nativeError, pushActive, usePush } from "./push";
+import { useSession } from "./session";
+
+describe("push registration", () => {
+  it("is forgotten on sign-out", async () => {
+    usePush.setState({ device: { id: "1" } as PushDevice });
+    expect(pushActive()).toBe(true);
+    await useSession.getState().signOut();
+    expect(pushActive()).toBe(false);
+  });
+});
 
 describe("nativeError", () => {
   it("keeps Errors", () => {

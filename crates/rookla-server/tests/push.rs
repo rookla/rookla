@@ -573,4 +573,37 @@ async fn remote_users_are_pushed_by_their_home_server(db: PgPool) {
         (s, body["code"].as_str()),
         (StatusCode::BAD_REQUEST, Some("not_home_server"))
     );
+
+    // B can't be reached: Bob's client connected to A learns that the
+    // push for this message won't come.
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    let (mut ws, _) = tokio_tungstenite::connect_async(a.ws_url()).await.unwrap();
+    ws.send(Ws::text(
+        json!({"op":"identify","d":{"token":bob_at_a.token}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET home_server = '127.0.0.1:1' WHERE id = $1")
+        .bind(bob_at_a.id.parse::<i64>().unwrap())
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    send(&a, &alice, dm.id, "anyone?").await;
+    let event = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("timed out waiting for PUSH_UNDELIVERED")
+            .unwrap()
+            .unwrap();
+        if let Ws::Text(text) = msg {
+            let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if event["t"] == "PUSH_UNDELIVERED" {
+                break event["d"].clone();
+            }
+        }
+    };
+    assert_eq!(event["event"], "message");
+    assert_eq!(event["channel_id"], dm.id.to_string());
+    assert!(event["message_id"].is_string());
 }

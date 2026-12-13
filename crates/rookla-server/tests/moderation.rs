@@ -1312,8 +1312,14 @@ async fn operator_actions_are_logged(db: PgPool) {
     assert_eq!(page.len(), 2);
     assert_eq!(page[0]["action"], "quota_set");
 
+    // The suspension ended Bob's sessions, lifting it doesn't revive them.
     let (s, _) = srv
         .call(Method::GET, "/admin/audit-log", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let carol = srv.register("carol").await;
+    let (s, _) = srv
+        .call(Method::GET, "/admin/audit-log", Some(&carol.token), None)
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }

@@ -48,8 +48,9 @@ export function usePreviewsEnabled(encryptedChannel: boolean): boolean {
 }
 
 // Keyed by home server and URL. Only definite answers are cached: "no
-// preview" (404) is, a failed request (offline, server error) isn't, so
-// the next render tries again.
+// preview" (404) is, for as long as the server keeps a failed fetch, and a
+// failed request (offline, server error) isn't, so the next render tries
+// again.
 const previews = new Map<string, Promise<LinkPreview | null>>();
 const images = new Map<string, Promise<string | null>>();
 /** Object URLs handed out for preview images, released on sign-out. */
@@ -72,12 +73,24 @@ function homeApi() {
   return useSession.getState().api;
 }
 
-/** Caches `load()` under `key`; a failure other than 404 is not kept. */
+/**
+ * How long "no preview" is kept. The server answers it for a failed fetch
+ * (maybe a site that was down) and fetches again after an hour.
+ */
+export const NO_PREVIEW_TTL_MS = 60 * 60_000;
+
+/** Caches `load()` under `key`; a 404 is kept for a while, other failures not. */
 function cached<T>(cache: Map<string, Promise<T | null>>, key: string, load: () => Promise<T | null>) {
   let p = cache.get(key);
   if (!p) {
     const pending: Promise<T | null> = load().catch((err: unknown) => {
-      if (!(err instanceof ApiError && err.status === 404) && cache.get(key) === pending) cache.delete(key);
+      if (cache.get(key) === pending) {
+        if (err instanceof ApiError && err.status === 404) {
+          setTimeout(() => cache.get(key) === pending && cache.delete(key), NO_PREVIEW_TTL_MS);
+        } else {
+          cache.delete(key);
+        }
+      }
       return null;
     });
     p = pending;

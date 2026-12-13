@@ -73,6 +73,10 @@ pub mod limits {
     pub const BACKUP_ENTRIES_PER_UPLOAD: usize = 100;
     /// Encoded size of one backup entry.
     pub const BACKUP_ENTRY_BYTES_MAX: usize = 24 * 1024;
+    /// Body of a backup upload: a full batch of maximum-size entries plus
+    /// their server names and ids.
+    pub const BACKUP_UPLOAD_BYTES_MAX: usize =
+        BACKUP_ENTRIES_PER_UPLOAD * (BACKUP_ENTRY_BYTES_MAX + 512) + 4 * 1024;
 }
 
 /// MLS group id of a DM channel: binds the group to the hosting server and

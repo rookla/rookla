@@ -376,6 +376,7 @@ pub async fn refresh(
             .bind(family_id)
             .execute(&mut *tx)
             .await?;
+        crate::guard::persist_revoked(&mut tx, &[family_id]).await?;
         tx.commit().await?;
         tracing::warn!(user_id, "refresh token reuse detected, family revoked");
         state.guard.revoke_session(sf(user_id), sf(family_id));
@@ -395,7 +396,7 @@ pub async fn refresh(
 }
 
 /// Deletes expired refresh tokens (rotated ones stay until then for reuse
-/// detection) and expired password reset tokens.
+/// detection), expired password reset tokens and finished revocations.
 pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
     let tokens = sqlx::query("DELETE FROM refresh_tokens WHERE expires_at < now()")
         .execute(&state.db)
@@ -403,8 +404,11 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
     let resets = sqlx::query("DELETE FROM password_resets WHERE expires_at < now()")
         .execute(&state.db)
         .await?;
+    let revoked = sqlx::query("DELETE FROM revoked_sessions WHERE expires_at < now()")
+        .execute(&state.db)
+        .await?;
     let devices = crate::push::purge_stale(&state.db).await?;
-    Ok(tokens.rows_affected() + resets.rows_affected() + devices)
+    Ok(tokens.rows_affected() + resets.rows_affected() + revoked.rows_affected() + devices)
 }
 
 /// Runs [`purge_expired`] every few hours.
@@ -445,6 +449,9 @@ pub async fn logout(
     .bind(&hash)
     .fetch_all(&mut *tx)
     .await?;
+    if let Some((_, family_id)) = revoked.first() {
+        crate::guard::persist_revoked(&mut tx, &[*family_id]).await?;
+    }
     tx.commit().await?;
     // Reject the session's access tokens and close its gateway connections.
     if let Some((user_id, family_id)) = revoked.first() {

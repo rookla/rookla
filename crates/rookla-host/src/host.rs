@@ -223,6 +223,12 @@ impl Host {
         pg.init_if_needed(&self.logs).await?;
         pg.start(&self.logs).await?;
         pg_upgrade::remove_leftovers(&pg, &self.logs);
+        if let Err(e) = backup::recover(&self.layout, &pg, &self.logs).await {
+            let _ = pg.stop(&self.logs).await;
+            return Err(e);
+        }
+        // Undoing a restore may have put the previous settings back.
+        let settings = self.settings()?.context("the server is not set up yet")?;
 
         let result = self.start_services(&settings, pg.clone()).await;
         if result.is_err() {
@@ -634,6 +640,10 @@ impl Host {
             pg.init_if_needed(&self.logs).await?;
             pg.start(&self.logs).await?;
             pg_upgrade::remove_leftovers(&pg, &self.logs);
+            if let Err(e) = backup::recover(&self.layout, &pg, &self.logs).await {
+                let _ = pg.stop(&self.logs).await;
+                return Err(e);
+            }
             let restored = backup::restore(&self.layout, &pg, &current, archive, &self.logs).await;
             let _ = pg.stop(&self.logs).await;
             restored

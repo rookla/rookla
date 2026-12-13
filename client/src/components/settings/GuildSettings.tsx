@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { setGuildIcon } from "../../api/files";
-import { hasPermission, Permission, type Guild, type Role } from "../../api/types";
+import { CHANNEL_SCOPED, hasPermission, Permission, type Guild, type Role } from "../../api/types";
 import { useChat, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useApiFor } from "../../store/session";
@@ -437,6 +437,21 @@ function Roles({ guild }: { guild: GuildEntry }) {
   );
 }
 
+/**
+ * Whether a role's channel overwrites allow something I lack in that
+ * channel: the server refuses handing it to a member who would gain it.
+ * Only channels I see are known here, so the server may still refuse.
+ */
+function grantsChannelPermissionsILack(guild: GuildEntry, roleId: string): boolean {
+  if (hasPermission(guild.my_permissions, Permission.ADMINISTRATOR)) return false;
+  return guild.channels.some((c) => {
+    const ow = c.overwrites?.find((o) => o.kind === "role" && o.id === roleId);
+    if (!ow) return false;
+    const mine = BigInt(c.my_permissions ?? guild.my_permissions);
+    return (BigInt(ow.allow) & CHANNEL_SCOPED & ~mine) !== 0n;
+  });
+}
+
 function Members({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
@@ -447,7 +462,11 @@ function Members({ guild }: { guild: GuildEntry }) {
   // Roles I may hand out: below my highest role, with no permission I lack.
   const manageable = (id: string) => (guild.roles.find((r) => r.id === id)?.position ?? myRank) < myRank;
   const assignable = sortRoles(guild.roles).filter(
-    (r) => r.id !== guild.id && manageable(r.id) && hasPermission(guild.my_permissions, BigInt(r.permissions)),
+    (r) =>
+      r.id !== guild.id &&
+      manageable(r.id) &&
+      hasPermission(guild.my_permissions, BigInt(r.permissions)) &&
+      !grantsChannelPermissionsILack(guild, r.id),
   );
   const roleName = (id: string) => guild.roles.find((r) => r.id === id)?.name ?? "?";
   const [filter, setFilter] = useState("");

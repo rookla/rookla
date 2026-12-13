@@ -93,6 +93,7 @@
   "chat": {
     "noChannel": "Wähle einen Kanal oder eine Unterhaltung.",
     "historyFailed": "Nachrichten konnten nicht geladen werden.",
+    "noHistoryPermission": "Du kannst die früheren Nachrichten dieses Kanals nicht sehen, nur neue.",
     "retry": "Erneut versuchen",
     "welcome": "Das ist der Anfang von #{{name}}.",
     "welcomeDm": "Das ist der Anfang deiner Unterhaltung mit {{name}}.",
@@ -180,6 +181,7 @@
     "registration_invite_required": "Auf diesem Server kann man sich nur mit Einladung registrieren: Gib den Einladungscode ein, den du bekommen hast.",
     "invalid_registration_invite": "Diese Einladung ist ungültig, abgelaufen oder aufgebraucht.",
     "missing_permissions": "Dir fehlen die Berechtigungen für diese Aktion.",
+    "role_grants_channel_permissions": "Diese Rolle würde dem Mitglied Kanalberechtigungen geben, die du selbst nicht hast.",
     "not_found": "Nicht gefunden.",
     "invalid_field": "Bitte überprüfe deine Eingabe.",
     "invalid_content": "Nachrichten müssen zwischen 1 und 4000 Zeichen lang sein.",

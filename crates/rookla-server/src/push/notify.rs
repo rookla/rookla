@@ -9,12 +9,13 @@
 //! server, which applies its own operator's choice, Do Not Disturb and the
 //! user's block list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rookla_proto::api::Message;
 use rookla_proto::e2ee::EncryptedKind;
 use rookla_proto::federation::Empty;
+use rookla_proto::gateway::ServerEvent;
 use rookla_proto::push::{
     PushAuthor, PushEvent, PushNotice, PushNotification, PUSH_BODY_MAX, PUSH_NOTICE_MAX_USERS,
 };
@@ -23,6 +24,7 @@ use rookla_proto::{Snowflake, UserId};
 use crate::api::read_states::parse_mentions;
 use crate::api::ChannelAccess;
 use crate::error::ApiResult;
+use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
 
 /// Shortens a body to [`PUSH_BODY_MAX`] characters.
@@ -307,16 +309,19 @@ async fn send(state: &AppState, users: &[i64], n: &PushNotification) -> ApiResul
     .await?;
     let mut local = Vec::new();
     let mut remote: BTreeMap<String, Vec<UserId>> = BTreeMap::new();
+    let mut ids: HashMap<UserId, Snowflake> = HashMap::new();
     for (id, username, home) in rows {
         match home {
             None => local.push(sf(id)),
             Some(server) => {
                 if let Ok(handle) = UserId::new(&username, &server) {
+                    ids.insert(handle.clone(), sf(id));
                     remote.entry(server).or_default().push(handle);
                 }
             }
         }
     }
+    let ids = &ids;
     let notices = remote.into_iter().flat_map(|(server, handles)| {
         handles
             .chunks(PUSH_NOTICE_MAX_USERS)
@@ -336,6 +341,18 @@ async fn send(state: &AppState, users: &[i64], n: &PushNotification) -> ApiResul
             crate::federation::s2s::post::<_, Empty>(state, &server, "/s2s/push", &notice).await
         {
             tracing::debug!(%server, code = e.code, "push notice not delivered");
+            // Their clients connected here would wait for a push that
+            // doesn't come: they notify themselves instead.
+            for user in notice.users.iter().filter_map(|h| ids.get(h)) {
+                state.bus.publish(
+                    Topic::User(*user),
+                    ServerEvent::PushUndelivered {
+                        event: notice.notification.event,
+                        channel_id: notice.notification.channel_id,
+                        message_id: notice.notification.message_id,
+                    },
+                );
+            }
         }
     });
     tokio::join!(

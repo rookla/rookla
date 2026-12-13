@@ -17,6 +17,7 @@ import type {
   User,
   VoiceState,
 } from "../api/types";
+import { hasPermission, Permission } from "../api/types";
 import { mentionsMe } from "../mentions";
 import { sidebarOrder, sortCategories } from "./layout";
 
@@ -312,6 +313,14 @@ export function channelEntry(channel: Channel, server: string): ChannelEntry {
   return { ...channel, server, key: keyOf(server, channel.id) };
 }
 
+/** Whether my permissions let me read a guild channel's history. */
+export function canReadHistory(
+  guild: { my_permissions: string },
+  channel: { my_permissions?: string | null },
+): boolean {
+  return hasPermission(channel.my_permissions ?? guild.my_permissions, Permission.READ_HISTORY);
+}
+
 export function guildEntry(guild: GuildDetail | GuildEntry, server: string): GuildEntry {
   return {
     ...guild,
@@ -405,14 +414,28 @@ export const useChat = create<ChatState>((set, get) => {
         // Channels that disappeared (deleted or no longer visible) take their
         // cached history and unread mentions with them; a later grant loads
         // them fresh.
+        const previous = s.guilds[entry.key];
         const kept = new Set(entry.channels.map((c) => c.key));
-        const removed = (s.guilds[entry.key]?.channels ?? []).map((c) => c.key).filter((k) => !kept.has(k));
+        const removed = (previous?.channels ?? []).map((c) => c.key).filter((k) => !kept.has(k));
+        // Where READ_HISTORY changed, the loaded messages go: without it what
+        // was loaded before stops showing (new messages still arrive), with
+        // it again the history loads anew.
+        const historyChanged = previous
+          ? entry.channels
+              .filter((c) => {
+                const old = previous.channels.find((o) => o.key === c.key);
+                return old && canReadHistory(previous, old) !== canReadHistory(entry, c);
+              })
+              .map((c) => c.key)
+          : [];
         return {
           guilds,
           guildOrder: s.guildOrder.includes(entry.key) ? s.guildOrder : [...s.guildOrder, entry.key],
+          ...(removed.length || historyChanged.length
+            ? { messages: omitKeys(s.messages, [...removed, ...historyChanged]) }
+            : {}),
           ...(removed.length
             ? {
-                messages: omitKeys(s.messages, removed),
                 readStates: omitKeys(s.readStates, removed),
                 selection: validSelection(s.selection, guilds, s.dms),
               }

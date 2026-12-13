@@ -192,21 +192,7 @@ pub async fn delete_account(
             "the password is wrong",
         ));
     }
-    let owned: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM guilds WHERE owner_id = $1 ORDER BY name")
-            .bind(id)
-            .fetch_all(&state.db)
-            .await?;
-    if !owned.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "owns_guilds",
-            format!(
-                "transfer or delete these guilds first: {}",
-                owned.join(", ")
-            ),
-        ));
-    }
+    check_owns_none(&mut *state.db.acquire().await?, me).await?;
 
     let (avatar, queued) = erase(&state, me, req.delete_messages, true).await?;
     if let Some(hash) = avatar {
@@ -218,6 +204,29 @@ pub async fn delete_account(
     super::users::profile_changed(&state, me, queued).await?;
     tracing::info!(user_id = %me, "account deleted by its owner");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Refuses with `owns_guilds` while the user owns a guild.
+async fn check_owns_none(
+    conn: &mut sqlx::PgConnection,
+    me: rookla_proto::Snowflake,
+) -> ApiResult<()> {
+    let owned: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM guilds WHERE owner_id = $1 ORDER BY name")
+            .bind(db_id(me))
+            .fetch_all(conn)
+            .await?;
+    if !owned.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "owns_guilds",
+            format!(
+                "transfer or delete these guilds first: {}",
+                owned.join(", ")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Removes an account's memberships, sessions, devices and personal data
@@ -240,6 +249,14 @@ pub async fn erase(
     crate::voice::disconnect_everywhere(state, me).await;
     let mut tx = state.db.begin().await?;
     super::account::lock_sessions(&mut tx, me).await?;
+    // Blocks guild creation and ownership transfers to this user (their
+    // foreign key check locks the row), then checks again: one that
+    // committed since the caller's check would be left without an owner.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    check_owns_none(&mut tx, me).await?;
     let guilds: Vec<i64> =
         sqlx::query_scalar("DELETE FROM members WHERE user_id = $1 RETURNING guild_id")
             .bind(id)

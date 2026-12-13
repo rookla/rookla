@@ -412,7 +412,11 @@ async fn change_assignment(
                 & touched
                 & Permissions::CHANNEL_SCOPED.0;
             if gained & !editor.channel_permissions(ows).0 != 0 {
-                return Err(ApiError::forbidden());
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "role_grants_channel_permissions",
+                    "the role would give the member channel permissions you lack",
+                ));
             }
         }
     }

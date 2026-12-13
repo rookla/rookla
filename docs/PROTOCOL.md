@@ -903,7 +903,10 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `ROLE_UPDATE`, `ROLE_DELETE`, `MEMBER_ADD`, `MEMBER_UPDATE`,
 `MEMBER_REMOVE`, `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
 `ATTACHMENT_DELETE`, `MESSAGE_ACK`, `NOTIFICATION_SETTING_UPDATE`,
-`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `CALL_DECLINE`, `VOICE_MOVE`, `MLS_WELCOME`,
+`VOICE_STATE_UPDATE`, `VOICE_STATE_REMOVE`, `CALL_DECLINE`, `VOICE_MOVE`,
+`PUSH_UNDELIVERED` (`{event: "message"|"call", channel_id, message_id?}`, only
+to the user: the hosting server couldn't hand a push for them to their home
+server, so a client that leaves notifying to pushes notifies itself), `MLS_WELCOME`,
 `REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM
 partners), `DEVICES_UPDATE` (no payload: an

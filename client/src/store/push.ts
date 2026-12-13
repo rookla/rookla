@@ -56,6 +56,14 @@ interface PushState {
 
 export const usePush = create<PushState>(() => ({ status: null, device: null, error: null, lastFailure: null }));
 
+/**
+ * Called on sign-out: the registration belongs to the signed-in account and
+ * must not keep the next account's local notifications quiet.
+ */
+export function forgetPushDevice(): void {
+  if (usePush.getState().device) usePush.setState({ device: null });
+}
+
 /** Whether pushes reach this device; the web client then doesn't notify itself. */
 export function pushActive(): boolean {
   return usePush.getState().device !== null;
@@ -142,6 +150,8 @@ async function announce(registration: NativeRegistration): Promise<void> {
   if (!api) return;
   const previous = usePush.getState().device;
   const device = await registerPushDevice(api, registration);
+  // Signed out (or into another account) meanwhile: not this session's device.
+  if (useSession.getState().api !== api) return;
   if (previous && previous.id !== device.id) await deletePushDevice(api, previous.id).catch(() => {});
   usePush.setState({ device, error: null });
 }

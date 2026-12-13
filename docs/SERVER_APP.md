@@ -120,7 +120,10 @@ app there and choose **Restore from a backup instead** in the wizard, or
 everything on that server with the backup. The backup is checked and
 imported next to the current database first, so a damaged backup leaves
 the server as it was; backups without the server's signing key are
-refused, since the server would come back with a different identity.
+refused, since the server would come back with a different identity. If
+the app is closed or crashes while the restored data is swapped in, the
+next start puts the previous database, server files and settings back
+(`.restore-journal` in the data folder marks an unfinished swap).
 
 ## Updates
 

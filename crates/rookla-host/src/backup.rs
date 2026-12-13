@@ -198,6 +198,81 @@ fn key_fingerprint(path: &Path) -> Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Marks a restore between swapping in the first part and committing.
+const RESTORE_JOURNAL: &str = ".restore-journal";
+/// The server files while a restore finishes.
+const SERVER_BEFORE_RESTORE: &str = ".server-before-restore";
+/// The settings while a restore finishes.
+const SETTINGS_BEFORE_RESTORE: &str = ".settings-before-restore.json";
+
+/// Finishes or undoes a restore that a crash interrupted. Runs on every
+/// start once the database is up, before anything uses the data: with the
+/// journal still there the previous database, server files and settings
+/// come back; otherwise only leftovers of a finished restore are removed.
+pub async fn recover(layout: &Layout, pg: &Postgres, logs: &Logs) -> Result<()> {
+    if layout.root.join(RESTORE_JOURNAL).exists() {
+        logs.push(
+            "host",
+            "a restore was interrupted, putting the previous data back",
+        );
+        roll_back(layout, pg)
+            .await
+            .context("undoing the interrupted restore")?;
+        logs.push("host", "previous data put back");
+    } else {
+        clean_up(layout, pg, logs).await;
+    }
+    Ok(())
+}
+
+/// Puts back the database, server files and settings a restore replaced
+/// (each step is skipped if it hadn't happened), then drops the journal.
+async fn roll_back(layout: &Layout, pg: &Postgres) -> Result<()> {
+    pg.undo_swap().await?;
+    roll_back_files(layout)?;
+    let _ = std::fs::remove_file(layout.root.join(RESTORE_JOURNAL));
+    Ok(())
+}
+
+fn roll_back_files(layout: &Layout) -> Result<()> {
+    let old = layout.root.join(SERVER_BEFORE_RESTORE);
+    let server_data = layout.server_data();
+    if old.exists() {
+        // The server files moved aside: what is in their place (if
+        // anything) came from the backup.
+        if server_data.exists() {
+            std::fs::remove_dir_all(&server_data).context("removing the restored server files")?;
+        }
+        std::fs::rename(&old, &server_data).context("putting the server files back")?;
+    }
+    let settings_before = layout.root.join(SETTINGS_BEFORE_RESTORE);
+    if settings_before.exists() {
+        std::fs::rename(&settings_before, layout.settings())
+            .context("putting the settings back")?;
+    }
+    Ok(())
+}
+
+/// Removes what a finished restore kept for undoing it.
+async fn clean_up(layout: &Layout, pg: &Postgres, logs: &Logs) {
+    if let Err(e) = pg.drop_previous().await {
+        logs.push(
+            "host",
+            format!("restore: dropping the previous database failed: {e:#}"),
+        );
+    }
+    let _ = std::fs::remove_dir_all(layout.root.join(SERVER_BEFORE_RESTORE));
+    let _ = std::fs::remove_file(layout.root.join(SETTINGS_BEFORE_RESTORE));
+}
+
+fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 /// Restores an archive. The database must run and the server must be
 /// stopped. Returns the restored settings; the database password of the
 /// current installation is kept, since it belongs to this cluster.
@@ -270,47 +345,88 @@ async fn restore_staged(
     pg.restore_side(&staging.join("database.dump"), logs)
         .await
         .context("importing the database dump")?;
-    pg.swap_in().await?;
-
-    let server_data = layout.server_data();
-    let old = layout.root.join(".server-before-restore");
-    let swapped = (|| -> Result<()> {
-        let _ = std::fs::remove_dir_all(&old);
+    // From here on the journal marks the swap: until it is removed (the
+    // commit point), a crash makes the next start put the previous data
+    // back instead of running on half-swapped or empty data.
+    let old = layout.root.join(SERVER_BEFORE_RESTORE);
+    let _ = std::fs::remove_dir_all(&old);
+    let settings_before = layout.root.join(SETTINGS_BEFORE_RESTORE);
+    if layout.settings().exists() {
+        std::fs::copy(layout.settings(), &settings_before)
+            .context("keeping the current settings")?;
+    }
+    write_synced(&layout.root.join(RESTORE_JOURNAL), b"restore\n")?;
+    let swapped = async {
+        pg.swap_in().await?;
+        let server_data = layout.server_data();
         if server_data.exists() {
             std::fs::rename(&server_data, &old)?;
         }
-        if let Err(e) = std::fs::rename(&restored, &server_data) {
-            if old.exists() {
-                std::fs::rename(&old, &server_data)?;
-            }
-            return Err(e.into());
-        }
-        if let Err(e) = settings.save(&layout.settings()) {
-            std::fs::rename(&server_data, &restored)?;
-            if old.exists() {
-                std::fs::rename(&old, &server_data)?;
-            }
-            return Err(e);
-        }
-        Ok(())
-    })();
+        std::fs::rename(&restored, &server_data)?;
+        settings.save(&layout.settings())
+    }
+    .await;
     if let Err(e) = swapped {
-        if let Err(back) = pg.swap_back().await {
+        if let Err(back) = roll_back(layout, pg).await {
             logs.push(
                 "host",
-                format!("restore: putting the previous database back failed: {back:#}"),
+                format!("restore: putting the previous data back failed: {back:#}"),
             );
         }
-        return Err(e.context("replacing the server files"));
+        return Err(e.context("replacing the database and server files"));
     }
-
-    if let Err(e) = pg.drop_previous().await {
-        logs.push(
-            "host",
-            format!("restore: dropping the previous database failed: {e:#}"),
-        );
-    }
-    let _ = std::fs::remove_dir_all(&old);
+    std::fs::remove_file(layout.root.join(RESTORE_JOURNAL)).context("finishing the restore")?;
+    clean_up(layout, pg, logs).await;
     logs.push("host", "backup restored");
     Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(name: &str) -> Layout {
+        let root = std::env::temp_dir().join(format!("rookla-host-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Layout::new(root)
+    }
+
+    fn read(path: PathBuf) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn rolls_back_files_after_a_crash_mid_swap() {
+        // Crashed after the restored files moved in, before the settings.
+        let l = layout("swapped");
+        std::fs::create_dir_all(l.root.join(SERVER_BEFORE_RESTORE)).unwrap();
+        std::fs::write(l.root.join(SERVER_BEFORE_RESTORE).join(KEY_FILE), "old").unwrap();
+        std::fs::create_dir_all(l.server_data()).unwrap();
+        std::fs::write(l.server_data().join(KEY_FILE), "restored").unwrap();
+        std::fs::write(l.settings(), "restored").unwrap();
+        std::fs::write(l.root.join(SETTINGS_BEFORE_RESTORE), "old").unwrap();
+        roll_back_files(&l).unwrap();
+        assert_eq!(read(l.server_data().join(KEY_FILE)), "old");
+        assert_eq!(read(l.settings()), "old");
+        assert!(!l.root.join(SERVER_BEFORE_RESTORE).exists());
+        assert!(!l.root.join(SETTINGS_BEFORE_RESTORE).exists());
+
+        // Crashed between moving the old files aside and moving the
+        // restored ones in.
+        let l = layout("aside");
+        std::fs::create_dir_all(l.root.join(SERVER_BEFORE_RESTORE)).unwrap();
+        std::fs::write(l.root.join(SERVER_BEFORE_RESTORE).join(KEY_FILE), "old").unwrap();
+        roll_back_files(&l).unwrap();
+        assert_eq!(read(l.server_data().join(KEY_FILE)), "old");
+
+        // Crashed before any file moved: nothing changes.
+        let l = layout("untouched");
+        std::fs::create_dir_all(l.server_data()).unwrap();
+        std::fs::write(l.server_data().join(KEY_FILE), "old").unwrap();
+        std::fs::write(l.settings(), "old").unwrap();
+        roll_back_files(&l).unwrap();
+        assert_eq!(read(l.server_data().join(KEY_FILE)), "old");
+        assert_eq!(read(l.settings()), "old");
+    }
 }

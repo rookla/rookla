@@ -731,7 +731,7 @@ async fn dm_calls(db: PgPool) {
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn user_limit(db: PgPool) {
-    let (srv, _mock) = spawn_voice(db).await;
+    let (srv, mock) = spawn_voice(db).await;
     let owner = srv.register("owner").await;
     let bob = srv.register("bob").await;
     let carol = srv.register("carol").await;
@@ -783,6 +783,15 @@ async fn user_limit(db: PgPool) {
         .call(Method::POST, &join, Some(&owner.token), None)
         .await;
     assert_eq!(status, StatusCode::OK);
+
+    // Carol got her token before Bob's join was recorded: her join is the
+    // one too many and leaves again.
+    joined(&srv, &small.id.to_string(), &carol.id, "PA_c").await;
+    mock.wait_for("RemoveParticipant", |b| b["identity"] == carol.id.as_str())
+        .await;
+    let states = voice_states(&srv, &owner, &s.guild).await;
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0]["user"]["id"], bob.id.as_str());
 
     // Removing the limit lets Carol in.
     let open: Channel = srv

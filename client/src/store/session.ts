@@ -16,9 +16,10 @@ import { keyOf, selectedServer, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
 import { forgetMembers } from "./members";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
+import { forgetPushDevice } from "./push";
 import { useTyping } from "./typing";
 import { followVoiceMove } from "./voice";
-import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage } from "./notifications";
+import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
 
 interface SessionState {
   /** Client of the home server (the account the user logged in with). */
@@ -104,12 +105,28 @@ const restoring = new Set<string>();
 
 /** In-flight remote connections, to avoid opening two sessions at once. */
 const connecting = new Map<string, Promise<ApiClient>>();
+/** Per guild (`server|id`): the newest reload after a permission change. */
+const guildReloads = new Map<string, number>();
+let reloadSeq = 0;
 
 /**
  * Bumped by sign-out: a remote connection that started before must not
  * come back to life afterwards (or in the next account's session).
  */
 let generation = 0;
+
+/**
+ * Reloads a guild after my permissions in it changed. Several changes in a
+ * row each reload it: only the newest request's answer replaces the guild,
+ * an older one arriving late must not.
+ */
+export async function reloadGuild(api: Pick<ApiClient, "getGuild">, server: string, guildId: string): Promise<void> {
+  const key = keyOf(server, guildId);
+  const seq = ++reloadSeq;
+  guildReloads.set(key, seq);
+  const guild = await api.getGuild(guildId);
+  if (guildReloads.get(key) === seq) useChat.getState().upsertGuild(guild, server);
+}
 
 /** Thrown for a remote connection that finished after sign-out. */
 class SignedOutError extends Error {
@@ -158,6 +175,7 @@ export const useSession = create<SessionState>((set, get) => {
       useTyping.getState().started(server, event.d.channel_id, event.d.user);
       return;
     }
+    if (event.t === "PUSH_UNDELIVERED") onPushUndelivered(server, event.d);
     if (event.t === "MESSAGE_CREATE") {
       notifyMessage(server, event.d);
       useTyping.getState().stopped(server, event.d.channel_id, event.d.author.id);
@@ -173,9 +191,7 @@ export const useSession = create<SessionState>((set, get) => {
           ? event.d.guild_id
           : null;
     if (guildId) {
-      api
-        .getGuild(guildId)
-        .then((g) => useChat.getState().upsertGuild(g, server))
+      reloadGuild(api, server, guildId)
         // Without the new detail the sidebar and selection could show
         // channels I no longer see: reconnect for a fresh READY instead.
         .catch(() => get().gateways[server]?.resync());
@@ -415,6 +431,8 @@ export const useSession = create<SessionState>((set, get) => {
       for (const timer of retryTimers.values()) clearTimeout(timer);
       retryTimers.clear();
       restoring.clear();
+      guildReloads.clear();
+      forgetPushDevice();
       for (const server of Object.keys(clients)) forgetMembers(server);
       useChat.getState().reset();
       set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });

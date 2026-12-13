@@ -146,6 +146,7 @@ pub(crate) async fn delete_other_sessions(
     .await?;
     revoked.sort_unstable();
     revoked.dedup();
+    crate::guard::persist_revoked(tx, &revoked).await?;
     Ok(revoked)
 }
 

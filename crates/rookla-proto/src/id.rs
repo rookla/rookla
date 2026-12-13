@@ -63,11 +63,29 @@ impl fmt::Display for Snowflake {
     }
 }
 
-impl FromStr for Snowflake {
-    type Err = std::num::ParseIntError;
+/// A string that is not a decimal id from 0 to `i64::MAX`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSnowflake;
 
+impl fmt::Display for InvalidSnowflake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid id")
+    }
+}
+
+impl std::error::Error for InvalidSnowflake {}
+
+impl FromStr for Snowflake {
+    type Err = InvalidSnowflake;
+
+    /// Accepts what an id can be: generated ids fit in 63 bits (they are
+    /// stored as `BIGINT`), so larger numbers are refused rather than
+    /// wrapping around to negative values.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse().map(Self)
+        match s.parse::<u64>() {
+            Ok(v) if i64::try_from(v).is_ok() => Ok(Self(v)),
+            _ => Err(InvalidSnowflake),
+        }
     }
 }
 
@@ -112,10 +130,18 @@ mod tests {
 
     #[test]
     fn json_is_string() {
-        let id = Snowflake(u64::MAX);
+        let id = Snowflake(i64::MAX as u64);
         let json = serde_json::to_string(&id).unwrap();
-        assert_eq!(json, format!("\"{}\"", u64::MAX));
+        assert_eq!(json, format!("\"{}\"", i64::MAX));
         let back: Snowflake = serde_json::from_str(&json).unwrap();
         assert_eq!(back, id);
+    }
+
+    #[test]
+    fn refuses_ids_beyond_i64() {
+        let too_big = format!("\"{}\"", i64::MAX as u64 + 1);
+        assert!(serde_json::from_str::<Snowflake>(&too_big).is_err());
+        assert!("-1".parse::<Snowflake>().is_err());
+        assert!("".parse::<Snowflake>().is_err());
     }
 }

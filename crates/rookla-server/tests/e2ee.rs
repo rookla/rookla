@@ -742,6 +742,26 @@ async fn key_backup(db: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // A full batch of maximum-size entries fits the request body limit.
+    let count = rookla_proto::e2ee::limits::BACKUP_ENTRIES_PER_UPLOAD;
+    let big = "A".repeat(rookla_proto::e2ee::limits::BACKUP_ENTRY_BYTES_MAX);
+    let full: Vec<Value> = (0..count)
+        .map(|i| {
+            json!({"server": srv.server_name, "channel_id": "5",
+                   "message_id": (100 + i).to_string(), "data": big})
+        })
+        .collect();
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            "/users/@me/backup/entries",
+            Some(&alice.token),
+            Some(json!({"version": backup.version, "entries": full})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
     let entries: Vec<BackupEntry> = srv
         .ok(
             Method::GET,
@@ -1629,4 +1649,38 @@ async fn mls_endpoints_accept_large_bodies(db: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn parallel_registrations_respect_the_device_limit(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let max = rookla_proto::e2ee::limits::DEVICES_MAX;
+    let keys: Vec<String> = (0..max + 10)
+        .map(|i| URL_SAFE_NO_PAD.encode([i as u8 + 1; 32]))
+        .collect();
+    let results = futures_util::future::join_all(keys.iter().enumerate().map(|(i, key)| {
+        srv.call(
+            Method::POST,
+            "/users/@me/devices",
+            Some(&alice.token),
+            Some(json!({"name": format!("d{i}"), "signature_key": key})),
+        )
+    }))
+    .await;
+    let created = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, max);
+    let devices: Vec<Device> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/devices",
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(devices.len(), max);
 }

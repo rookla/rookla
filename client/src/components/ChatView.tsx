@@ -467,11 +467,18 @@ export function ChatView() {
   const [readMarker] = useState(() => (channel ? useChat.getState().readStates[channel.key]?.lastReadId : null));
   const nameOf = (handle: string) => people.find((u) => u.handle === handle)?.display_name ?? handle;
 
+  // Without READ_HISTORY only messages arriving while the channel is open show.
+  const canReadOld = !channel?.guild_id || perms === null || hasPermission(perms, Permission.READ_HISTORY);
   const loadOlder = useCallback(async () => {
     if (!channel) return;
     const state = useChat.getState();
     const current = state.messages[channel.key];
     if (current?.loading || current?.hasMore === false) return;
+    if (!canReadOld) {
+      state.setLoading(channel.key, false);
+      state.prependHistory(channel.key, [], false);
+      return;
+    }
     // A page requested before a reconnect is dropped when it arrives after.
     const generation = state.generations[channel.server] ?? 0;
     state.setLoading(channel.key, true);
@@ -483,7 +490,7 @@ export function ChatView() {
     } catch {
       useChat.getState().historyFailed(channel.key, generation);
     }
-  }, [api, channel]);
+  }, [api, channel, canReadOld]);
 
   // Initial load when a channel is opened (again after a failed load). The
   // component is keyed by channel id, so local state (draft, errors,
@@ -812,11 +819,12 @@ export function ChatView() {
         aria-label={t("a11y.messages", { name: title })}
         tabIndex={0}
       >
-        {history && !history.hasMore && (
+        {history && !history.hasMore && canReadOld && (
           <p className="channel-start">
             {isDm ? t("chat.welcomeDm", { name: title }) : t("chat.welcome", { name: title })}
           </p>
         )}
+        {!canReadOld && <p className="muted center">{t("chat.noHistoryPermission")}</p>}
         {history?.loading && <p className="muted center">{t("common.loading")}</p>}
         {history?.failed && !history.loading && (
           <p className="muted center">

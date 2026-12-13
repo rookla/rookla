@@ -209,3 +209,62 @@ async fn export_transfer_and_delete(db: PgPool) {
     assert_eq!(kept[0].author.display_name, "Deleted user");
     assert_eq!(kept[0].author.avatar, None);
 }
+
+/// A guild created (or handed over) after the deletion request checked for
+/// owned guilds must still stop the deletion, not end up without an owner.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deletion_rechecks_owned_guilds(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let bob = srv.register("bob").await;
+    let bob_id: rookla_proto::Snowflake = bob.id.parse().unwrap();
+    sqlx::query("INSERT INTO guilds (id, name, owner_id) VALUES (4242, 'late', $1)")
+        .bind(bob_id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    let err = rookla_server::api::data::erase(&srv.state, bob_id, false, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "owns_guilds");
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE id = $1 AND deleted_at IS NULL")
+            .bind(bob_id.0 as i64)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(active, 1, "the account stays");
+
+    // A deleted account can't be handed a guild.
+    sqlx::query("DELETE FROM guilds WHERE id = 4242")
+        .execute(&db)
+        .await
+        .unwrap();
+    rookla_server::api::data::erase(&srv.state, bob_id, false, true)
+        .await
+        .unwrap();
+    let alice = srv.register("alice").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name": "g"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    sqlx::query("INSERT INTO members (guild_id, user_id) VALUES ($1, $2)")
+        .bind(guild.guild.id.0 as i64)
+        .bind(bob_id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    let err = rookla_server::api::guilds::set_owner(
+        &srv.state,
+        guild.guild.id,
+        alice.id.parse().unwrap(),
+        bob_id,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "not_found");
+}

@@ -3,7 +3,8 @@
 //! Access tokens are stateless, so revocation needs a fast side channel:
 //! - suspended users are kept in memory (loaded from the database on start),
 //! - revoked sessions (refresh token families) are remembered until every
-//!   access and media token issued for them has expired,
+//!   access and media token issued for them has expired (and stored in
+//!   `revoked_sessions`, so a restart doesn't forget them),
 //! - [`Control`] signals tell gateway connections to close.
 //!
 //! This state is per process. A multi-node deployment must propagate it
@@ -134,6 +135,16 @@ impl Guard {
         let _ = self.control.send(Control::RevokeUser { user, except });
     }
 
+    /// Restores revocations persisted by [`persist_revoked`] (on start),
+    /// each with the time it still has to run.
+    pub fn load_revoked(&self, sessions: impl IntoIterator<Item = (Snowflake, Duration)>) {
+        let now = Instant::now();
+        let mut revoked = self.revoked.lock().unwrap_or_else(|e| e.into_inner());
+        for (s, left) in sessions {
+            revoked.insert(s, now + left.min(REVOKED_FOR));
+        }
+    }
+
     fn remember_revoked(&self, sessions: impl IntoIterator<Item = Snowflake>) {
         let until = Instant::now() + REVOKED_FOR;
         let mut revoked = self.revoked.lock().unwrap_or_else(|e| e.into_inner());
@@ -171,6 +182,40 @@ impl Guard {
             counts: Arc::clone(&self.gateway),
         })
     }
+}
+
+/// Stores revoked sessions so a restart doesn't make their tokens valid
+/// again. Runs in the transaction that deletes their refresh tokens; the
+/// in-memory side follows with [`Guard::revoke_session`] or
+/// [`Guard::revoke_sessions`] after the commit.
+pub async fn persist_revoked(conn: &mut sqlx::PgConnection, sessions: &[i64]) -> sqlx::Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO revoked_sessions (session_id, expires_at)
+         SELECT unnest($1::bigint[]), now() + make_interval(secs => $2)
+         ON CONFLICT (session_id) DO UPDATE SET expires_at = EXCLUDED.expires_at",
+    )
+    .bind(sessions)
+    .bind(REVOKED_FOR.as_secs_f64())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Revocations that are still running, with the time they have left.
+pub async fn load_persisted_revoked(db: &sqlx::PgPool) -> sqlx::Result<Vec<(Snowflake, Duration)>> {
+    let rows: Vec<(i64, f64)> = sqlx::query_as(
+        "SELECT session_id, EXTRACT(EPOCH FROM expires_at - now())::float8
+         FROM revoked_sessions WHERE expires_at > now()",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(s, left)| (crate::state::sf(s), Duration::from_secs_f64(left.max(0.0))))
+        .collect())
 }
 
 pub struct GatewaySlot {

@@ -286,7 +286,8 @@ pub async fn link(
     }
     let ids: Vec<i64> = ids.iter().copied().map(db_id).collect();
     let linked = sqlx::query(
-        "UPDATE attachments SET message_id = $1, linked = true WHERE id = ANY($2) AND NOT linked",
+        "UPDATE attachments SET message_id = $1, linked = true
+         WHERE id = ANY($2) AND NOT linked AND NOT deleted",
     )
     .bind(db_id(message_id))
     .bind(&ids)
@@ -918,38 +919,49 @@ async fn publish_delete(
 /// Deletes expired blobs and blobs of unsent or deleted attachments.
 /// Returns how many were removed.
 pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
-    let rows: Vec<(i64, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT id, message_id, thumbnail FROM attachments
-         WHERE NOT deleted
-           AND ((expires_at IS NOT NULL AND expires_at <= now())
-                OR (message_id IS NULL
-                    AND (linked OR created_at < now() - make_interval(secs => $1))))
-         LIMIT $2",
-    )
+    let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT id FROM attachments WHERE {CLEANUP_DUE} LIMIT $2"
+    )))
     .bind(UNSENT_TTL_SECS as f64)
     .bind(CLEANUP_BATCH)
     .fetch_all(&state.db)
     .await?;
     let mut removed = 0;
-    for (id, message_id, thumbnail) in rows {
-        // The row is only marked (or removed) once every blob is gone, so a
-        // failed deletion is retried on the next run (deleting is idempotent).
+    for id in ids {
+        // Claims the row first, checking again under its lock: a send may
+        // have linked the upload since the selection, and a claimed row
+        // can't be linked any more (`link` skips deleted rows).
+        let claimed: Option<(Option<i64>, bool)> = sqlx::query_as(AssertSqlSafe(format!(
+            "UPDATE attachments SET deleted = true WHERE id = $2 AND {CLEANUP_DUE}
+             RETURNING message_id, thumbnail"
+        )))
+        .bind(UNSENT_TTL_SECS as f64)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+        let Some((message_id, thumbnail)) = claimed else {
+            continue;
+        };
+        // A failed deletion gives the row back, so the next run retries
+        // (deleting is idempotent).
+        let mut failed = false;
         if let Err(e) = state.storage.delete(&key(id)).await {
             tracing::warn!(error = %e, attachment = id, "deleting attachment blob failed");
-            continue;
-        }
-        if thumbnail {
+            failed = true;
+        } else if thumbnail {
             if let Err(e) = state.storage.delete(&thumbnail_key(id)).await {
                 tracing::warn!(error = %e, attachment = id, "deleting thumbnail failed");
-                continue;
+                failed = true;
             }
         }
-        if message_id.is_some() {
-            sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")
+        if failed {
+            sqlx::query("UPDATE attachments SET deleted = false WHERE id = $1")
                 .bind(id)
                 .execute(&state.db)
                 .await?;
-        } else {
+            continue;
+        }
+        if message_id.is_none() {
             sqlx::query("DELETE FROM attachments WHERE id = $1")
                 .bind(id)
                 .execute(&state.db)
@@ -959,6 +971,13 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
     }
     Ok(removed)
 }
+
+/// Attachments whose blobs [`cleanup_once`] removes: expired ones, unsent
+/// uploads older than `$1` seconds and those of deleted messages.
+const CLEANUP_DUE: &str = "NOT deleted
+    AND ((expires_at IS NOT NULL AND expires_at <= now())
+         OR (message_id IS NULL
+             AND (linked OR created_at < now() - make_interval(secs => $1))))";
 
 pub fn spawn_background(state: Arc<AppState>) {
     tokio::spawn(async move {

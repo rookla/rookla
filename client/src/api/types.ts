@@ -389,6 +389,7 @@ export type ServerEvent =
   | { t: "CALL_DECLINE"; d: { channel_id: Id; user_id: Id } }
   /** A moderator moved me to another voice channel; connect with `voice`. */
   | { t: "VOICE_MOVE"; d: { guild_id: Id; from_channel_id: Id; channel_id: Id; voice: VoiceJoinResponse } }
+  | { t: "PUSH_UNDELIVERED"; d: { event: "message" | "call"; channel_id: Id; message_id?: Id | null } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "DEVICES_UPDATE" }
   | { t: "USER_UPDATE"; d: User }

@@ -135,9 +135,15 @@ impl Postgres {
                 .fetch_one(&mut conn)
                 .await?;
         if !exists {
-            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
-                .execute(&mut conn)
-                .await?;
+            // Never start on an empty database while the real one waits
+            // under another name (an interrupted restore).
+            if database_exists(&mut conn, PREVIOUS_DATABASE).await? {
+                rename_database(&mut conn, PREVIOUS_DATABASE, DATABASE).await?;
+            } else {
+                sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
+                    .execute(&mut conn)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -206,22 +212,27 @@ impl Postgres {
         Ok(())
     }
 
-    /// Undoes [`Self::swap_in`]: the previous database becomes the live
-    /// one again and the restored one is dropped.
-    pub async fn swap_back(&self) -> Result<()> {
+    /// Undoes [`Self::swap_in`] however far it got: the previous database
+    /// becomes the live one again and the restored one is dropped.
+    pub async fn undo_swap(&self) -> Result<()> {
         let mut conn = PgConnection::connect(&self.url("postgres")).await?;
-        anyhow::ensure!(
-            database_exists(&mut conn, PREVIOUS_DATABASE).await?,
-            "the previous database is gone"
-        );
-        drop_database(&mut conn, DATABASE).await?;
-        rename_database(&mut conn, PREVIOUS_DATABASE, DATABASE).await
+        if database_exists(&mut conn, PREVIOUS_DATABASE).await? {
+            drop_database(&mut conn, DATABASE).await?;
+            rename_database(&mut conn, PREVIOUS_DATABASE, DATABASE).await?;
+        }
+        drop_database(&mut conn, RESTORE_DATABASE).await
     }
 
-    /// Drops the database [`Self::swap_in`] kept.
+    /// Drops the database [`Self::swap_in`] kept, once the restore is
+    /// committed, and an unfinished import.
     pub async fn drop_previous(&self) -> Result<()> {
         let mut conn = PgConnection::connect(&self.url("postgres")).await?;
-        drop_database(&mut conn, PREVIOUS_DATABASE).await
+        anyhow::ensure!(
+            database_exists(&mut conn, DATABASE).await?,
+            "the live database is missing"
+        );
+        drop_database(&mut conn, PREVIOUS_DATABASE).await?;
+        drop_database(&mut conn, RESTORE_DATABASE).await
     }
 }
 

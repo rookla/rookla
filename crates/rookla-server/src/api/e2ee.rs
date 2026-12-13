@@ -75,7 +75,8 @@ pub fn router() -> Router<Arc<AppState>> {
             "/users/@me/backup/entries",
             get(backup_entries)
                 .put(upload_backup_entries)
-                .delete(delete_backup_entries),
+                .delete(delete_backup_entries)
+                .layer(DefaultBodyLimit::max(limits::BACKUP_UPLOAD_BYTES_MAX)),
         )
         .route("/channels/{channel_id}/encryption", post(enable_encryption))
         .route("/channels/{channel_id}/mls", get(group_state))
@@ -340,9 +341,16 @@ async fn register_device(
             "signature_key must be an Ed25519 public key",
         ));
     }
+    // Registrations of one account take turns (row lock), so two of them
+    // can't both pass the count with the last free slot.
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(db_id(me))
+        .execute(&mut *tx)
+        .await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM devices WHERE user_id = $1")
         .bind(db_id(me))
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
     if count as usize >= limits::DEVICES_MAX {
         return Err(bad(
@@ -363,8 +371,9 @@ async fn register_device(
     .bind(&name)
     .bind(&req.signature_key)
     .bind(&cert_json)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if inserted.rows_affected() == 0 {
         return Err(ApiError::conflict(
             "device_exists",

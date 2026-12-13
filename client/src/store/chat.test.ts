@@ -457,6 +457,25 @@ describe("channels that disappear", () => {
     expectGone();
   });
 
+  it("drops loaded history when READ_HISTORY goes, keeping the channel", () => {
+    const g = { ...guild(), my_permissions: "65535" };
+    const { upsertGuild, setLoading, prependHistory } = useChat.getState();
+    // Gaining READ_HISTORY reloads the history.
+    upsertGuild(g, HOME);
+    expect(useChat.getState().messages[k("12")]).toBeUndefined();
+    setLoading(k("12"), true);
+    prependHistory(k("12"), [{ ...msg("4"), channel_id: "12" }], false);
+    upsertGuild(g, HOME);
+    expect(useChat.getState().messages[k("12")]?.items).toHaveLength(1);
+
+    const noHistory = (65535n & ~4n).toString();
+    upsertGuild({ ...g, channels: g.channels.map((c) => (c.id === "12" ? { ...c, my_permissions: noHistory } : c)) }, HOME);
+    const s = useChat.getState();
+    expect(s.messages[k("12")]).toBeUndefined();
+    expect(s.selection).toEqual({ guildId: k("100"), channelId: k("12") });
+    expect(s.readStates[k("12")]?.mentions).toBe(1);
+  });
+
   it("does the same on CHANNEL_DELETE", () => {
     useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: "12", guild_id: "100" } });
     expectGone();

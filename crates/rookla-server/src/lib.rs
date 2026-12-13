@@ -48,12 +48,8 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .await
         .context("connecting to database")?;
     MIGRATOR.run(&db).await.context("running migrations")?;
-    let suspended: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM users WHERE suspended_at IS NOT NULL")
-            .fetch_all(&db)
-            .await
-            .context("loading suspended users")?;
     let state = build_state(config, key, db)?;
+    load_guard(&state).await?;
     let recertified = api::e2ee::recertify_devices(&state)
         .await
         .map_err(|e| anyhow::anyhow!("re-certifying devices: {}", e.message))?;
@@ -63,9 +59,6 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
             "re-certified devices with the new signing key"
         );
     }
-    state
-        .guard
-        .load_suspended(suspended.into_iter().map(state::sf));
     voice::spawn_background(state.clone());
     federation::outbox::spawn_background(state.clone());
     api::attachments::spawn_background(state.clone());
@@ -76,6 +69,25 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
 }
 
 /// Builds the state from already prepared parts (used by tests).
+/// Fills the session guard from the database: suspended users and
+/// revocations whose tokens may not have expired yet. Runs on start,
+/// before the server accepts requests.
+pub async fn load_guard(state: &AppState) -> Result<()> {
+    let suspended: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM users WHERE suspended_at IS NOT NULL")
+            .fetch_all(&state.db)
+            .await
+            .context("loading suspended users")?;
+    state
+        .guard
+        .load_suspended(suspended.into_iter().map(state::sf));
+    let revoked = guard::load_persisted_revoked(&state.db)
+        .await
+        .context("loading revoked sessions")?;
+    state.guard.load_revoked(revoked);
+    Ok(())
+}
+
 pub fn build_state(config: Config, key: ServerKey, db: PgPool) -> Result<Arc<AppState>> {
     let tokens = TokenService::new(key.signing_key(), &config.server_name)?;
     let voice = config.voice.clone().map(voice::Voice::new);

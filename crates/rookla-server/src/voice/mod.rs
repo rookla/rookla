@@ -44,13 +44,34 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
 /// The server's LiveKit connection, present when voice is configured.
 pub struct Voice {
     pub rooms: RoomService,
+    /// Members moved into a channel (channel, user) and until when: the
+    /// user limit doesn't apply to their join.
+    moves: std::sync::Mutex<HashMap<(Snowflake, Snowflake), std::time::Instant>>,
 }
+
+/// How long a move may take until the member joins the new room.
+const MOVE_GRACE: Duration = Duration::from_secs(120);
 
 impl Voice {
     pub fn new(config: VoiceConfig) -> Self {
         Self {
             rooms: RoomService::new(config),
+            moves: std::sync::Mutex::default(),
         }
+    }
+
+    fn allow_move(&self, channel_id: Snowflake, user_id: Snowflake) {
+        let mut moves = self.moves.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        moves.retain(|_, until| *until > now);
+        moves.insert((channel_id, user_id), now + MOVE_GRACE);
+    }
+
+    fn take_move(&self, channel_id: Snowflake, user_id: Snowflake) -> bool {
+        let mut moves = self.moves.lock().unwrap_or_else(|e| e.into_inner());
+        moves
+            .remove(&(channel_id, user_id))
+            .is_some_and(|until| until > std::time::Instant::now())
     }
 }
 
@@ -399,6 +420,7 @@ pub async fn move_member(
                 "the member cannot connect to that channel",
             )
         })?;
+    voice.allow_move(target, user_id);
     state.bus.publish(
         Topic::User(user_id),
         ServerEvent::VoiceMove {
@@ -687,6 +709,19 @@ async fn on_join(
                 .await?;
         present == 0
     };
+    let mut tx = state.db.begin().await?;
+    if guild_id.is_some() && over_limit(state, &mut tx, channel_id, user_id).await? {
+        // Two members got a token for the last free place: the later join
+        // leaves again.
+        drop(tx);
+        if let Some(voice) = &state.voice {
+            let _ = voice
+                .rooms
+                .remove_participant(&room_name(state, channel_id), &p.identity)
+                .await;
+        }
+        return Ok(None);
+    }
     sqlx::query(
         "INSERT INTO voice_states (channel_id, user_id, guild_id, participant_sid)
          VALUES ($1, $2, $3, $4)
@@ -697,8 +732,9 @@ async fn on_join(
     .bind(db_id(user_id))
     .bind(guild_id.map(db_id))
     .bind(&p.sid)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if let Some(vs) = load_voice_state(state, channel_id, user_id).await? {
         publish(
             state,
@@ -721,6 +757,47 @@ async fn on_join(
         remove(state, other_guild.map(sf), sf(other), user_id).await;
     }
     Ok(starts_call.then_some(user_id))
+}
+
+/// Whether a joining member exceeds the channel's user limit. Joins of a
+/// channel take turns (row lock held by `tx` until the voice state is
+/// written), so the limit holds even for tokens issued at the same time.
+/// Members with MOVE_MEMBERS, moved members and reconnects don't count.
+async fn over_limit(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<bool> {
+    let (row, access) = channel_access(state, channel_id, user_id).await?;
+    let Some(limit) = row.user_limit else {
+        return Ok(false);
+    };
+    if let ChannelAccess::Guild { access, .. } = &access {
+        if access.permissions.has(Permissions::MOVE_MEMBERS) {
+            return Ok(false);
+        }
+    }
+    if state
+        .voice
+        .as_ref()
+        .is_some_and(|v| v.take_move(channel_id, user_id))
+    {
+        return Ok(false);
+    }
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(db_id(channel_id))
+        .execute(&mut **tx)
+        .await?;
+    let (present, others): (bool, i64) = sqlx::query_as(
+        "SELECT bool_or(user_id = $2) IS TRUE, count(*) FILTER (WHERE user_id <> $2)
+         FROM voice_states WHERE channel_id = $1",
+    )
+    .bind(db_id(channel_id))
+    .bind(db_id(user_id))
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(!present && others >= i64::from(limit))
 }
 
 async fn on_leave(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) -> ApiResult<()> {

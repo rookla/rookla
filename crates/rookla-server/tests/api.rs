@@ -206,6 +206,41 @@ async fn auth_lifecycle(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn revocation_survives_restart(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/auth/logout",
+            None,
+            Some(json!({ "refresh_token": bob.refresh })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // The same server (name and signing key) started again on the database.
+    let name = srv.server_name.clone();
+    let key = srv.signing_key.clone();
+    let restarted = common::spawn_full(
+        db,
+        |c| c.server_name = name,
+        |_| rookla_server::keys::ServerKey::from_signing_key(key),
+    )
+    .await;
+    rookla_server::load_guard(&restarted.state).await.unwrap();
+    let (s, _) = restarted
+        .call(Method::GET, "/users/@me", Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = restarted
+        .call(Method::GET, "/users/@me", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn guild_invite_and_messages(db: PgPool) {
     let srv = spawn(db).await;
     let alice = srv.register("alice").await;

@@ -138,11 +138,41 @@ function show(server: string, message: Message, body: string): void {
   }
 }
 
+/**
+ * Notifications left to the push (the Android app shows those), by
+ * `server|message id` or `call:server|channel id`, in case the server
+ * hosting the channel reports that the push didn't go out.
+ */
+const leftToPush = new Map<string, () => void>();
+const LEFT_TO_PUSH_MAX = 100;
+
+/** Shows now, or with pushes active leaves it to the push (keeping it in case that fails). */
+function showOrLeaveToPush(id: string, display: () => void): void {
+  if (!pushActive()) return display();
+  leftToPush.set(id, display);
+  if (leftToPush.size > LEFT_TO_PUSH_MAX) leftToPush.delete(leftToPush.keys().next().value!);
+}
+
+/** `PUSH_UNDELIVERED`: the push for a message or call won't come, so notify here. */
+export function onPushUndelivered(
+  server: string,
+  d: { event: "message" | "call"; channel_id: Id; message_id?: Id | null },
+): void {
+  const id = d.event === "call" ? `call:${keyOf(server, d.channel_id)}` : d.message_id && keyOf(server, d.message_id);
+  const display = id ? leftToPush.get(id) : undefined;
+  if (!id || !display) return;
+  leftToPush.delete(id);
+  display();
+}
+
 /** Tells about an incoming DM call if the user isn't looking. */
 export function notifyCall(key: Key, caller: string): void {
   if (!useNotifications.getState().enabled || currentPermission() !== "granted") return;
-  // The Android app's push notification rings instead.
-  if (pushActive()) return;
+  // The Android app's push notification rings instead (unless it fails).
+  showOrLeaveToPush(`call:${key}`, () => showCall(key, caller));
+}
+
+function showCall(key: Key, caller: string): void {
   if (doNotDisturb() || looking()) return;
   try {
     const n = new Notification(caller, { body: i18n.t("voice.callingYou"), tag: `rookla:call:${key}` });
@@ -159,8 +189,6 @@ export function notifyCall(key: Key, caller: string): void {
 /** Common checks: notifications on, not mine, author not blocked. */
 function mayNotify(server: string, message: Message): boolean {
   if (!useNotifications.getState().enabled || currentPermission() !== "granted") return false;
-  // The Android app shows the push notification instead.
-  if (pushActive()) return false;
   const chat = useChat.getState();
   const myId = chat.meByServer[server]?.id;
   if (!myId || message.author.id === myId) return false;
@@ -183,13 +211,18 @@ export function notifyMessage(server: string, message: Message): void {
   if (prefs.muted || prefs.level === "nothing") return;
   if (message.encrypted) {
     if (useE2ee.getState().status === "ready") return;
-    if (prefs.level === "all") show(server, message, i18n.t("notifications.encryptedMessage"));
+    if (prefs.level === "all") {
+      showOrLeaveToPush(keyOf(server, message.id), () =>
+        show(server, message, i18n.t("notifications.encryptedMessage")),
+      );
+    }
     return;
   }
   const myId = chat.meByServer[server]?.id;
   const myRoles = guildOfChannel(chat, key)?.my_roles;
   if (prefs.level === "mentions" && !mentionsMe(message, myId, myRoles, true)) return;
-  void showWithNames(server, key, message, message.content);
+  // The Android app shows the push notification instead (unless it fails).
+  showOrLeaveToPush(keyOf(server, message.id), () => void showWithNames(server, key, message, message.content));
 }
 
 /** Shows a notification once the people it mentions are known (large guilds). */
@@ -278,7 +311,9 @@ function onDecrypted(channel: { key: Key; server: string }, message: Message, pa
   const prefs = channelPrefs(chat, key);
   if (prefs.muted || prefs.level === "nothing") return;
   if (prefs.level === "mentions" && !mentioned) return;
-  void showWithNames(channel.server, key, message, payload.body);
+  showOrLeaveToPush(keyOf(channel.server, message.id), () =>
+    void showWithNames(channel.server, key, message, payload.body),
+  );
 }
 
 setDecryptListener(onDecrypted);

@@ -200,6 +200,15 @@ pub enum ServerEvent {
         channel_id: Snowflake,
         voice: crate::voice::VoiceJoinResponse,
     },
+    /// A push notification for me could not be handed to my home server.
+    /// Sent only to me, by the server hosting the channel: a connected
+    /// client that leaves notifying to pushes shows this one itself.
+    PushUndelivered {
+        event: crate::push::PushEvent,
+        channel_id: Snowflake,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<Snowflake>,
+    },
 
     /// The user's DM policy or block list changed (home server only).
     PrivacyUpdate(crate::moderation::PrivacySettings),
