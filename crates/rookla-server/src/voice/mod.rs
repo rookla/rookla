@@ -693,7 +693,7 @@ async fn on_join(
     };
     let Some((guild_id, _)) = rights_for(state, channel_id, user_id).await? else {
         // Token was valid but access is gone (or never existed): kick.
-        kick_joined(state, channel_id, &p.identity).await;
+        kick_joined(state, channel_id, p).await;
         return Ok(None);
     };
     let starts_call = guild_id.is_none() && {
@@ -709,7 +709,7 @@ async fn on_join(
         // Two members got a token for the last free place: the later join
         // leaves again.
         drop(tx);
-        kick_joined(state, channel_id, &p.identity).await;
+        kick_joined(state, channel_id, p).await;
         return Ok(None);
     }
     sqlx::query(
@@ -753,20 +753,37 @@ async fn on_join(
 /// access gone). LiveKit has already let them in, so a failed removal is
 /// retried a few times in the background instead of leaving them there
 /// until the next reconcile.
-async fn kick_joined(state: &AppState, channel_id: Snowflake, identity: &str) {
+///
+/// LiveKit removes by identity only, so a retry first checks that the
+/// connection is still the refused one (same participant SID): the user
+/// may have left and joined again with a place, which must stay.
+async fn kick_joined(state: &AppState, channel_id: Snowflake, p: &ParticipantInfo) {
     let Some(voice) = &state.voice else {
         return;
     };
     let room = room_name(state, channel_id);
-    let Err(err) = voice.rooms.remove_participant(&room, identity).await else {
+    let identity = p.identity.clone();
+    let Err(err) = voice.rooms.remove_participant(&room, &identity).await else {
         return;
     };
     tracing::warn!(error = %err, %channel_id, identity, "removing a voice participant failed, retrying");
     let rooms = voice.rooms.clone();
-    let identity = identity.to_owned();
+    let sid = p.sid.clone();
     tokio::spawn(async move {
         for delay in KICK_RETRIES {
             tokio::time::sleep(delay).await;
+            match rooms.list_participants(&room).await {
+                Ok(list) => {
+                    if !list.iter().any(|x| x.identity == identity && x.sid == sid) {
+                        // Gone, or connected again since.
+                        return;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, room, identity, "listing voice participants failed");
+                    continue;
+                }
+            }
             match rooms.remove_participant(&room, &identity).await {
                 Ok(()) => return,
                 Err(err) => {

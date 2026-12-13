@@ -311,7 +311,7 @@ async fn clean_up(layout: &Layout, pg: &Postgres, logs: &Logs) {
     let _ = std::fs::remove_file(layout.root.join(SETTINGS_BEFORE_RESTORE));
 }
 
-fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
     file.write_all(data)?;

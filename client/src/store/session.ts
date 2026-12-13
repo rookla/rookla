@@ -133,6 +133,39 @@ export async function reloadGuild(api: Pick<ApiClient, "getGuild">, server: stri
   }
 }
 
+/** The guild whose stored detail an event changes (what a reload replaces). */
+function guildChangedBy(event: ServerEvent): string | null {
+  switch (event.t) {
+    case "GUILD_UPDATE":
+      return event.d.id;
+    case "CATEGORIES_UPDATE":
+    case "CHANNEL_CREATE":
+    case "CHANNEL_UPDATE":
+    case "CHANNEL_DELETE":
+    case "ROLE_CREATE":
+    case "ROLE_UPDATE":
+    case "ROLE_DELETE":
+    case "MEMBER_ADD":
+    case "MEMBER_UPDATE":
+    case "MEMBER_REMOVE":
+    case "VOICE_STATE_UPDATE":
+    case "VOICE_STATE_REMOVE":
+      return event.d.guild_id ?? null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The guild a pending reload must be repeated for, after `event` changed
+ * it: the pending answer may have been read before the change and would
+ * undo it (bring back a deleted channel, say). A new reload replaces it.
+ */
+export function guildToReloadAgain(server: string, event: ServerEvent): string | null {
+  const guildId = guildChangedBy(event);
+  return guildId && guildReloads.has(keyOf(server, guildId)) ? guildId : null;
+}
+
 /** Drops pending guild reloads of a server (READY) or of one guild. */
 function cancelGuildReloads(server: string, guildId?: string): void {
   for (const key of [...guildReloads.keys()]) {
@@ -162,6 +195,7 @@ export const useSession = create<SessionState>((set, get) => {
   }
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
     const chat = useChat.getState();
+    const reloadAgain = guildToReloadAgain(server, event);
     chat.apply(event, server);
     if (event.t === "READY") cancelGuildReloads(server);
     else if (event.t === "GUILD_DELETE") cancelGuildReloads(server, event.d.id);
@@ -203,7 +237,7 @@ export const useSession = create<SessionState>((set, get) => {
         ? event.d.guild_id
         : event.t === "MEMBER_UPDATE" && event.d.member.user.id === myId
           ? event.d.guild_id
-          : null;
+          : reloadAgain;
     if (guildId) {
       reloadGuild(api, server, guildId)
         // Without the new detail the sidebar and selection could show

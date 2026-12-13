@@ -22,6 +22,11 @@ impl Layout {
     pub fn pg_data(&self) -> PathBuf {
         self.root.join("postgres")
     }
+    /// The cluster's password while no settings hold it yet (a first
+    /// restore that didn't finish).
+    pub fn pg_password(&self) -> PathBuf {
+        self.root.join("postgres-password")
+    }
     /// `ROOKLA_DATA_DIR` of the server: signing keys and uploads.
     pub fn server_data(&self) -> PathBuf {
         self.root.join("server")

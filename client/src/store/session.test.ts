@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GuildDetail } from "../api/types";
 import { keyOf, useChat } from "./chat";
-import { reloadGuild } from "./session";
+import { guildToReloadAgain, reloadGuild } from "./session";
 
 const HOME = "home.example";
 
@@ -38,6 +38,28 @@ describe("reloadGuild", () => {
     await older;
     const channels = useChat.getState().guilds[keyOf(HOME, "100")]!.channels.map((c) => c.id);
     expect(channels).toEqual(["11"]);
+  });
+
+  it("reloads again after a guild event, so an older answer can't undo it", async () => {
+    const answers: ((g: GuildDetail) => void)[] = [];
+    const api = {
+      getGuild: () => new Promise<GuildDetail>((resolve) => answers.push(resolve)),
+    };
+    useChat.getState().upsertGuild(detail(["11", "12"]), HOME);
+    const older = reloadGuild(api, HOME, "100");
+    const deleted = { t: "CHANNEL_DELETE", d: { id: "12", guild_id: "100" } } as const;
+    expect(guildToReloadAgain(HOME, deleted)).toBe("100");
+    expect(guildToReloadAgain(HOME, { t: "CHANNEL_DELETE", d: { id: "9", guild_id: "200" } })).toBeNull();
+    useChat.getState().apply(deleted, HOME);
+    const newer = reloadGuild(api, HOME, "100");
+    // Read before the channel was deleted.
+    answers[0]!(detail(["11", "12"]));
+    await older;
+    answers[1]!(detail(["11"]));
+    await newer;
+    const channels = useChat.getState().guilds[keyOf(HOME, "100")]!.channels.map((c) => c.id);
+    expect(channels).toEqual(["11"]);
+    expect(guildToReloadAgain(HOME, deleted)).toBeNull();
   });
 
   it("doesn't bring back a guild left while the answer was on its way", async () => {

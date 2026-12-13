@@ -166,9 +166,14 @@ umask 022
 # data, so both volumes may exist. Then the old data is moved over only if
 # the new database is empty; if both hold accounts and the new one doesn't
 # descend from the old one, ROOKLA_PG17=import (replace the new database
-# with the old one) or ROOKLA_PG17=keep (keep the new one) decides.
+# with the old one) or ROOKLA_PG17=keep (keep the new one) decides. A
+# database that can't be read stops the installer instead of counting as
+# empty, and a replaced one is always dumped first.
 PG_MIGRATION=.pg17-migration
 PG_CHECKED=.pg17-checked
+# Set once the PostgreSQL 18 database was saved and is being replaced: a
+# retry then sees a partial import, which needs no saving.
+PG18_REPLACING=.pg18-replacing
 PG_DUMP=postgres17.dump
 PG17=rookla-pg17-export
 ROOKLA_PG17="${ROOKLA_PG17:-}"
@@ -206,8 +211,19 @@ pg18_value() {
   docker compose exec -T postgres psql -U rookla -d rookla -tAc "$1" 2> /dev/null || true
 }
 
+# Prints how many accounts the new database holds: 0 if the server never
+# created its tables, empty if it can't be read.
+pg18_users() {
+  case "$(pg18_value "SELECT to_regclass('public.users') IS NOT NULL")" in
+    t) pg18_value "SELECT count(*) FROM users" ;;
+    f) echo 0 ;;
+  esac
+}
+
 pg17_dump() {
   say "Moving the database from PostgreSQL 17 to 18: dumping it to $DIR/$PG_DUMP…"
+  # A temporary file left by an interrupted run would keep its permissions.
+  rm -f "$PG_DUMP.tmp"
   if ! (umask 077 && docker exec "$PG17" pg_dump -U rookla -Fc rookla > "$PG_DUMP.tmp"); then
     pg17_stop
     rm -f "$PG_DUMP.tmp"
@@ -244,18 +260,22 @@ if docker volume inspect rookla_postgres > /dev/null 2>&1 \
       fi
       sleep 2
     done
-    new_users=$(pg18_value "SELECT count(*) FROM users")
+    new_users=$(pg18_users)
     new_has_old=$(pg18_value "SELECT count(*) FROM users WHERE id = $old_newest")
     docker compose stop postgres > /dev/null 2>&1 || true
     case "$old_users" in '' | *[!0-9]*) pg17_stop; die "Couldn't read the PostgreSQL 17 database in rookla_postgres; nothing was changed." ;; esac
-    case "$new_users" in '' | *[!0-9]*) new_users=0 ;; esac
-    if [ "$ROOKLA_PG17" = keep ] || [ "$old_users" -eq 0 ] || [ "${new_has_old:-0}" = 1 ]; then
-      # Nothing in the old one, or the new one already holds its data.
+    case "$new_users" in '' | *[!0-9]*) pg17_stop; die "Couldn't read the PostgreSQL 18 database in rookla_pgdata; nothing was changed." ;; esac
+    if [ "$ROOKLA_PG17" = import ]; then
+      # Asked for: the PostgreSQL 18 database is dumped before it is replaced.
+      pg17_dump
+    elif [ "$ROOKLA_PG17" = keep ] || [ "$old_users" -eq 0 ] || [ "$new_has_old" = 1 ]; then
+      # Nothing in the old one, or the new one already holds its newest
+      # account (snowflake ids don't repeat): keeping changes nothing.
       pg17_stop
       say "Keeping the PostgreSQL 18 database. Once everything works, remove the old volume"
       say "(docker volume rm rookla_postgres)."
       : > "$PG_CHECKED"
-    elif [ "$ROOKLA_PG17" = import ] || [ "$new_users" -eq 0 ]; then
+    elif [ "$new_users" -eq 0 ]; then
       pg17_dump
     else
       pg17_stop
@@ -483,14 +503,22 @@ if [ -f "$PG_MIGRATION" ]; then
   done
   # What the PostgreSQL 18 database held before (ROOKLA_PG17=import) is
   # kept in a dump; not again on a retry, which would see a partial import.
-  PG18_DUMP=postgres18-replaced.dump
-  if [ ! -f "$PG18_DUMP" ] && [ -n "$(pg18_value "SELECT 1 FROM users LIMIT 1")" ]; then
-    say "Saving the PostgreSQL 18 database it replaces to $DIR/$PG18_DUMP…"
-    if ! (umask 077 && docker compose exec -T postgres pg_dump -U rookla -Fc rookla > "$PG18_DUMP.tmp"); then
+  if [ ! -f "$PG18_REPLACING" ]; then
+    replaced_users=$(pg18_users)
+    case "$replaced_users" in
+      '' | *[!0-9]*) die "Couldn't read the PostgreSQL 18 database; nothing was changed. Run install.sh again to retry the import." ;;
+    esac
+    if [ "$replaced_users" -gt 0 ]; then
+      PG18_DUMP="postgres18-replaced-$(date +%Y%m%d-%H%M%S).dump"
+      say "Saving the PostgreSQL 18 database it replaces to $DIR/$PG18_DUMP…"
       rm -f "$PG18_DUMP.tmp"
-      die "Saving the PostgreSQL 18 database failed; nothing was changed."
+      if ! (umask 077 && docker compose exec -T postgres pg_dump -U rookla -Fc rookla > "$PG18_DUMP.tmp"); then
+        rm -f "$PG18_DUMP.tmp"
+        die "Saving the PostgreSQL 18 database failed; nothing was changed."
+      fi
+      mv "$PG18_DUMP.tmp" "$PG18_DUMP"
     fi
-    mv "$PG18_DUMP.tmp" "$PG18_DUMP"
+    : > "$PG18_REPLACING"
   fi
   # A fresh database each time, so an interrupted import can be retried.
   docker compose exec -T postgres psql -q -U rookla -d postgres \
@@ -499,7 +527,7 @@ if [ -f "$PG_MIGRATION" ]; then
   docker compose exec -T postgres pg_restore -U rookla -d rookla --no-owner --exit-on-error < "$PG_DUMP" \
     || die "Importing $PG_DUMP failed. Run install.sh again to retry; the old volume rookla_postgres is unchanged."
   : > "$PG_CHECKED"
-  rm -f "$PG_MIGRATION"
+  rm -f "$PG_MIGRATION" "$PG18_REPLACING"
   say "Database moved to PostgreSQL 18. Once everything works, remove the old volume"
   say "(docker volume rm rookla_postgres) and $DIR/$PG_DUMP."
 fi

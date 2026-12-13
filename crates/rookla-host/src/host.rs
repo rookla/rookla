@@ -119,13 +119,20 @@ impl Host {
     }
 
     /// Saves new settings; a running instance is restarted.
-    pub async fn configure(&self, settings: Settings) -> Result<()> {
+    pub async fn configure(&self, mut settings: Settings) -> Result<()> {
         settings.validate()?;
+        let first = self.settings()?.is_none();
+        if first {
+            self.adopt_cluster(&mut settings)?;
+        }
         let was_running = self.running.lock().await.is_some();
         if was_running {
             self.stop().await;
         }
         settings.save(&self.layout.settings())?;
+        if first {
+            let _ = std::fs::remove_file(self.layout.pg_password());
+        }
         self.logs.push("host", "settings saved");
         if was_running {
             self.start().await?;
@@ -175,6 +182,41 @@ impl Host {
             started_at,
             voice_available: self.voice_available(),
         }
+    }
+
+    /// For an installation without settings: a cluster that exists was
+    /// created by a first restore that didn't finish, so `settings` take
+    /// its password, kept in [`Layout::pg_password`]. One without it (left
+    /// by an older version) can't be opened and holds no installation; it
+    /// is moved aside so a new one can be created.
+    fn adopt_cluster(&self, settings: &mut Settings) -> Result<()> {
+        let file = self.layout.pg_password();
+        match std::fs::read_to_string(&file) {
+            Ok(password) if !password.is_empty() => {
+                settings.secrets.db_password = password;
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        }
+        let data = self.layout.pg_data();
+        if data.join("PG_VERSION").exists() {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let aside = self.layout.root.join(format!("postgres-unused-{secs}"));
+            std::fs::rename(&data, &aside)
+                .context("moving aside a database without a known password")?;
+            self.logs.push(
+                "host",
+                format!(
+                    "the database folder had no known password (an interrupted restore), moved it to {}",
+                    aside.display()
+                ),
+            );
+        }
+        Ok(())
     }
 
     fn postgres(&self, settings: &Settings) -> Postgres {
@@ -621,7 +663,11 @@ impl Host {
         let _op = self.ops.lock().await;
         self.set_phase("starting", None);
         let result = async {
-            // A fresh installation restores into a new cluster.
+            // A fresh installation restores into a new cluster. Its
+            // password is kept before the cluster is created: a retry
+            // after an interruption (or after undoing the restore, which
+            // removes the settings again) needs it to open the cluster.
+            let fresh = current.is_none();
             let current = match current {
                 Some(c) => c,
                 None => {
@@ -632,6 +678,12 @@ impl Host {
                         "admin",
                     )?;
                     s.voice = false;
+                    self.adopt_cluster(&mut s)?;
+                    backup::write_synced(
+                        &self.layout.pg_password(),
+                        s.secrets.db_password.as_bytes(),
+                    )
+                    .context("keeping the database password")?;
                     s
                 }
             };
@@ -646,6 +698,10 @@ impl Host {
             }
             let restored = backup::restore(&self.layout, &pg, &current, archive, &self.logs).await;
             let _ = pg.stop(&self.logs).await;
+            if fresh && restored.is_ok() {
+                // The restored settings hold the password now.
+                let _ = std::fs::remove_file(self.layout.pg_password());
+            }
             restored
         }
         .await;
@@ -894,4 +950,61 @@ webhook:
         secret = s.livekit_secret,
         server = p.server,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(name: &str) -> Host {
+        let root = std::env::temp_dir().join(format!("rookla-host-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Host::new(Layout::new(&root), Binaries::in_dir(&root.join("bin")))
+    }
+
+    fn fresh_settings() -> Settings {
+        Settings::new(
+            Mode::Lan {
+                host: "localhost".into(),
+            },
+            "admin",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn adopts_the_password_of_an_unfinished_first_restore() {
+        let h = host("adopt");
+        let cluster = h.layout.pg_data();
+        std::fs::create_dir_all(&cluster).unwrap();
+        std::fs::write(cluster.join("PG_VERSION"), "18").unwrap();
+        std::fs::write(h.layout.pg_password(), "kept-password").unwrap();
+        let mut s = fresh_settings();
+        h.adopt_cluster(&mut s).unwrap();
+        assert_eq!(s.secrets.db_password, "kept-password");
+        assert!(cluster.join("PG_VERSION").exists());
+    }
+
+    #[test]
+    fn moves_aside_a_cluster_without_a_known_password() {
+        let h = host("aside");
+        let cluster = h.layout.pg_data();
+        std::fs::create_dir_all(&cluster).unwrap();
+        std::fs::write(cluster.join("PG_VERSION"), "18").unwrap();
+        let mut s = fresh_settings();
+        let generated = s.secrets.db_password.clone();
+        h.adopt_cluster(&mut s).unwrap();
+        assert_eq!(s.secrets.db_password, generated);
+        assert!(!cluster.exists());
+        let aside = std::fs::read_dir(&h.layout.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("postgres-unused-")
+            });
+        assert!(aside);
+    }
 }
