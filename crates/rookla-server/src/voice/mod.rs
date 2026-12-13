@@ -693,12 +693,7 @@ async fn on_join(
     };
     let Some((guild_id, _)) = rights_for(state, channel_id, user_id).await? else {
         // Token was valid but access is gone (or never existed): kick.
-        if let Some(voice) = &state.voice {
-            let _ = voice
-                .rooms
-                .remove_participant(&room_name(state, channel_id), &p.identity)
-                .await;
-        }
+        kick_joined(state, channel_id, &p.identity).await;
         return Ok(None);
     };
     let starts_call = guild_id.is_none() && {
@@ -714,12 +709,7 @@ async fn on_join(
         // Two members got a token for the last free place: the later join
         // leaves again.
         drop(tx);
-        if let Some(voice) = &state.voice {
-            let _ = voice
-                .rooms
-                .remove_participant(&room_name(state, channel_id), &p.identity)
-                .await;
-        }
+        kick_joined(state, channel_id, &p.identity).await;
         return Ok(None);
     }
     sqlx::query(
@@ -758,6 +748,43 @@ async fn on_join(
     }
     Ok(starts_call.then_some(user_id))
 }
+
+/// Removes a participant that joined without a place (limit reached,
+/// access gone). LiveKit has already let them in, so a failed removal is
+/// retried a few times in the background instead of leaving them there
+/// until the next reconcile.
+async fn kick_joined(state: &AppState, channel_id: Snowflake, identity: &str) {
+    let Some(voice) = &state.voice else {
+        return;
+    };
+    let room = room_name(state, channel_id);
+    let Err(err) = voice.rooms.remove_participant(&room, identity).await else {
+        return;
+    };
+    tracing::warn!(error = %err, %channel_id, identity, "removing a voice participant failed, retrying");
+    let rooms = voice.rooms.clone();
+    let identity = identity.to_owned();
+    tokio::spawn(async move {
+        for delay in KICK_RETRIES {
+            tokio::time::sleep(delay).await;
+            match rooms.remove_participant(&room, &identity).await {
+                Ok(()) => return,
+                Err(err) => {
+                    tracing::warn!(error = %err, room, identity, "removing a voice participant failed")
+                }
+            }
+        }
+    });
+}
+
+/// Pauses between attempts of [`kick_joined`]; the reconcile every
+/// [`RECONCILE_INTERVAL`] tries again after that.
+const KICK_RETRIES: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 
 /// Whether a joining member exceeds the channel's user limit. Joins of a
 /// channel take turns (row lock held by `tx` until the voice state is

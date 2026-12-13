@@ -54,6 +54,8 @@ export interface ChannelMessages {
   deleted?: Id[];
   /** The last history request failed; opening the channel tries again. */
   failed?: boolean;
+  /** Id of the history request in flight (see `setLoading`). */
+  request?: number;
 }
 
 /** Read position of one channel. */
@@ -230,12 +232,15 @@ interface ChatState {
   upsertMessage: (message: Message, server?: string) => void;
   /**
    * Merges a history page. With `generation` (from `generations` when the
-   * request started) a page from before a reconnect is dropped.
+   * request started) a page from before a reconnect is dropped; with
+   * `request` (from `setLoading`) one whose entry was dropped and created
+   * again meanwhile, e.g. when READ_HISTORY was taken away.
    */
-  prependHistory: (channelKey: Key, older: Message[], hasMore: boolean, generation?: number) => void;
-  setLoading: (channelKey: Key, loading: boolean) => void;
+  prependHistory: (channelKey: Key, older: Message[], hasMore: boolean, generation?: number, request?: number) => void;
+  /** Marks a channel loading; starting a request returns its id. */
+  setLoading: (channelKey: Key, loading: boolean) => number;
   /** A history request failed: marks the entry so opening the channel loads again. */
-  historyFailed: (channelKey: Key, generation?: number) => void;
+  historyFailed: (channelKey: Key, generation?: number, request?: number) => void;
   /** Marks a channel read up to `messageId` (never moves back). */
   markRead: (channelKey: Key, messageId: Id) => void;
   /** Counts an unread mention found by the client (encrypted channels). */
@@ -266,6 +271,9 @@ const initial = {
   notificationSettings: {} as Record<Key, NotificationSetting>,
   generations: {} as Record<string, number>,
 };
+
+/** Counter for `ChannelMessages.request`. */
+let historyRequests = 0;
 
 /** Whether `b` is newer than `a` (anything is newer than nothing). */
 const later = (a: Id | null, b: Id) => !a || BigInt(b) > BigInt(a);
@@ -462,13 +470,13 @@ export const useChat = create<ChatState>((set, get) => {
         };
       }),
 
-    prependHistory: (channelKey, older, hasMore, generation) =>
+    prependHistory: (channelKey, older, hasMore, generation, request) =>
       set((s) => {
         if (generation !== undefined && (s.generations[serverOf(channelKey)] ?? 0) !== generation) return s;
         const entry = s.messages[channelKey];
-        // The entry is created when loading starts; gone means the channel
-        // was removed (or hidden) meanwhile.
-        if (!entry) return s;
+        // The entry is created when loading starts; gone (or created anew)
+        // means the channel was removed, hidden or lost READ_HISTORY meanwhile.
+        if (!entry || (request !== undefined && entry.request !== request)) return s;
         const deleted = new Set(entry.deleted ?? []);
         const merged = older.filter((m) => !deleted.has(m.id)).reduce(mergeHistoric, entry.items);
         return {
@@ -476,21 +484,30 @@ export const useChat = create<ChatState>((set, get) => {
         };
       }),
 
-    historyFailed: (channelKey, generation) =>
+    historyFailed: (channelKey, generation, request) =>
       set((s) => {
         if (generation !== undefined && (s.generations[serverOf(channelKey)] ?? 0) !== generation) return s;
         const entry = s.messages[channelKey];
-        if (!entry) return s;
+        if (!entry || (request !== undefined && entry.request !== request)) return s;
         return { messages: { ...s.messages, [channelKey]: { ...entry, loading: false, failed: true } } };
       }),
 
-    setLoading: (channelKey, loading) =>
+    setLoading: (channelKey, loading) => {
+      const request = loading ? ++historyRequests : 0;
       set((s) => ({
         messages: {
           ...s.messages,
-          [channelKey]: { items: [], hasMore: true, ...s.messages[channelKey], loading },
+          [channelKey]: {
+            items: [],
+            hasMore: true,
+            ...s.messages[channelKey],
+            loading,
+            ...(loading ? { request } : {}),
+          },
         },
-      })),
+      }));
+      return request;
+    },
 
     markRead: (channelKey, messageId) =>
       set((s) => {

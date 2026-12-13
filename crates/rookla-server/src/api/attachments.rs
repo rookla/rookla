@@ -839,34 +839,41 @@ pub async fn delete(
     AuthUser(me): AuthUser,
     Path(id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
+    // Marked first, so a concurrent send can't link the file while its
+    // blobs go (`link` skips deleted rows).
     let row: AttachmentRow = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM attachments WHERE id = $1 AND uploader_id = $2 AND NOT deleted"
+        "UPDATE attachments SET deleted = true
+         WHERE id = $1 AND uploader_id = $2 AND NOT deleted
+         RETURNING {COLUMNS}"
     )))
     .bind(db_id(id))
     .bind(db_id(me))
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("attachment"))?;
-    remove_blobs(&state, &row).await.map_err(|e| {
-        tracing::error!(error = %e, attachment = row.id, "deleting attachment blob failed");
-        ApiError::internal()
-    })?;
-    match row.message_id {
-        Some(message_id) => {
-            sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")
-                .bind(row.id)
-                .execute(&state.db)
-                .await?;
-            publish_delete(&state, row.id, row.channel_id, message_id).await?;
-        }
-        None => {
-            sqlx::query("DELETE FROM attachments WHERE id = $1")
-                .bind(row.id)
-                .execute(&state.db)
-                .await?;
+    match remove_blobs(&state, &row).await {
+        Ok(()) => purged(&state, row.id, row.message_id.is_some()).await?,
+        // The row stays deleted but not purged: the cleanup task retries.
+        Err(e) => {
+            tracing::warn!(error = %e, attachment = row.id, "deleting attachment blob failed")
         }
     }
+    if let Some(message_id) = row.message_id {
+        publish_delete(&state, row.id, row.channel_id, message_id).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Records that a deleted attachment's blobs are gone: the row of a sent
+/// one stays (its message lists the file as gone), others are removed.
+async fn purged(state: &AppState, id: i64, sent: bool) -> Result<(), sqlx::Error> {
+    let query = if sent {
+        "UPDATE attachments SET purged = true WHERE id = $1"
+    } else {
+        "DELETE FROM attachments WHERE id = $1"
+    };
+    sqlx::query(query).bind(id).execute(&state.db).await?;
+    Ok(())
 }
 
 async fn remove_blobs(
@@ -920,7 +927,7 @@ async fn publish_delete(
 /// Returns how many were removed.
 pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
     let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT id FROM attachments WHERE {CLEANUP_DUE} LIMIT $2"
+        "SELECT id FROM attachments WHERE ({CLEANUP_DUE}) OR (deleted AND NOT purged) LIMIT $2"
     )))
     .bind(UNSENT_TTL_SECS as f64)
     .bind(CLEANUP_BATCH)
@@ -930,9 +937,12 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
     for id in ids {
         // Claims the row first, checking again under its lock: a send may
         // have linked the upload since the selection, and a claimed row
-        // can't be linked any more (`link` skips deleted rows).
+        // can't be linked any more (`link` skips deleted rows). Rows
+        // claimed before whose blobs are still there (a failed deletion,
+        // a crash) are claimed again.
         let claimed: Option<(Option<i64>, bool)> = sqlx::query_as(AssertSqlSafe(format!(
-            "UPDATE attachments SET deleted = true WHERE id = $2 AND {CLEANUP_DUE}
+            "UPDATE attachments SET deleted = true
+             WHERE id = $2 AND (({CLEANUP_DUE}) OR (deleted AND NOT purged))
              RETURNING message_id, thumbnail"
         )))
         .bind(UNSENT_TTL_SECS as f64)
@@ -942,8 +952,9 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
         let Some((message_id, thumbnail)) = claimed else {
             continue;
         };
-        // A failed deletion gives the row back, so the next run retries
-        // (deleting is idempotent).
+        // A failed deletion leaves the row deleted but not purged, so the
+        // next run retries (deleting is idempotent) and it can't be sent
+        // meanwhile.
         let mut failed = false;
         if let Err(e) = state.storage.delete(&key(id)).await {
             tracing::warn!(error = %e, attachment = id, "deleting attachment blob failed");
@@ -955,18 +966,9 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
             }
         }
         if failed {
-            sqlx::query("UPDATE attachments SET deleted = false WHERE id = $1")
-                .bind(id)
-                .execute(&state.db)
-                .await?;
             continue;
         }
-        if message_id.is_none() {
-            sqlx::query("DELETE FROM attachments WHERE id = $1")
-                .bind(id)
-                .execute(&state.db)
-                .await?;
-        }
+        purged(state, id, message_id.is_some()).await?;
         removed += 1;
     }
     Ok(removed)

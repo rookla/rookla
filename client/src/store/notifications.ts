@@ -145,10 +145,21 @@ function show(server: string, message: Message, body: string): void {
  */
 const leftToPush = new Map<string, () => void>();
 const LEFT_TO_PUSH_MAX = 100;
+/**
+ * `PUSH_UNDELIVERED` reports that arrived before the notification was due
+ * (an encrypted message still being decrypted), with their arrival time.
+ */
+const undelivered = new Map<string, number>();
+const UNDELIVERED_TTL_MS = 10 * 60_000;
 
 /** Shows now, or with pushes active leaves it to the push (keeping it in case that fails). */
 function showOrLeaveToPush(id: string, display: () => void): void {
   if (!pushActive()) return display();
+  const reported = undelivered.get(id);
+  if (reported !== undefined) {
+    undelivered.delete(id);
+    if (Date.now() - reported < UNDELIVERED_TTL_MS) return display();
+  }
   leftToPush.set(id, display);
   if (leftToPush.size > LEFT_TO_PUSH_MAX) leftToPush.delete(leftToPush.keys().next().value!);
 }
@@ -159,8 +170,14 @@ export function onPushUndelivered(
   d: { event: "message" | "call"; channel_id: Id; message_id?: Id | null },
 ): void {
   const id = d.event === "call" ? `call:${keyOf(server, d.channel_id)}` : d.message_id && keyOf(server, d.message_id);
-  const display = id ? leftToPush.get(id) : undefined;
-  if (!id || !display) return;
+  if (!id) return;
+  const display = leftToPush.get(id);
+  if (!display) {
+    // Not due yet (still decrypting): show it right away once it is.
+    undelivered.set(id, Date.now());
+    if (undelivered.size > LEFT_TO_PUSH_MAX) undelivered.delete(undelivered.keys().next().value!);
+    return;
+  }
   leftToPush.delete(id);
   display();
 }

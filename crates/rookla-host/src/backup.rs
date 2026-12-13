@@ -230,6 +230,7 @@ pub async fn recover(layout: &Layout, pg: &Postgres, logs: &Logs) -> Result<()> 
 async fn roll_back(layout: &Layout, pg: &Postgres) -> Result<()> {
     pg.undo_swap().await?;
     roll_back_files(layout)?;
+    remove_fresh(layout)?;
     let _ = std::fs::remove_file(layout.root.join(RESTORE_JOURNAL));
     Ok(())
 }
@@ -249,6 +250,51 @@ fn roll_back_files(layout: &Layout) -> Result<()> {
     if settings_before.exists() {
         std::fs::rename(&settings_before, layout.settings())
             .context("putting the settings back")?;
+    }
+    Ok(())
+}
+
+/// What the journal records about the installation before the restore.
+#[derive(Debug, PartialEq, Eq)]
+struct Before {
+    server_files: bool,
+    settings: bool,
+}
+
+impl Before {
+    fn journal(&self) -> String {
+        let flag = |b: bool| if b { "yes" } else { "no" };
+        format!(
+            "restore\nserver_files={}\nsettings={}\n",
+            flag(self.server_files),
+            flag(self.settings)
+        )
+    }
+
+    /// A journal without these lines (written by an older version) counts
+    /// as both having been there, which leaves them as they are.
+    fn parse(journal: &str) -> Self {
+        let absent = |key: &str| journal.lines().any(|l| l == format!("{key}=no"));
+        Self {
+            server_files: !absent("server_files"),
+            settings: !absent("settings"),
+        }
+    }
+}
+
+/// After undoing the swap of a restore into an installation that had no
+/// server files or settings yet (the first one): what is there now came
+/// from the backup and goes, so the empty database isn't run under the
+/// restored server's identity.
+fn remove_fresh(layout: &Layout) -> Result<()> {
+    let journal = std::fs::read_to_string(layout.root.join(RESTORE_JOURNAL)).unwrap_or_default();
+    let before = Before::parse(&journal);
+    let server_data = layout.server_data();
+    if !before.server_files && server_data.exists() {
+        std::fs::remove_dir_all(&server_data).context("removing the restored server files")?;
+    }
+    if !before.settings && layout.settings().exists() {
+        std::fs::remove_file(layout.settings()).context("removing the restored settings")?;
     }
     Ok(())
 }
@@ -351,11 +397,18 @@ async fn restore_staged(
     let old = layout.root.join(SERVER_BEFORE_RESTORE);
     let _ = std::fs::remove_dir_all(&old);
     let settings_before = layout.root.join(SETTINGS_BEFORE_RESTORE);
-    if layout.settings().exists() {
+    let before = Before {
+        server_files: layout.server_data().exists(),
+        settings: layout.settings().exists(),
+    };
+    if before.settings {
         std::fs::copy(layout.settings(), &settings_before)
             .context("keeping the current settings")?;
     }
-    write_synced(&layout.root.join(RESTORE_JOURNAL), b"restore\n")?;
+    write_synced(
+        &layout.root.join(RESTORE_JOURNAL),
+        before.journal().as_bytes(),
+    )?;
     let swapped = async {
         pg.swap_in().await?;
         let server_data = layout.server_data();
@@ -428,5 +481,38 @@ mod tests {
         roll_back_files(&l).unwrap();
         assert_eq!(read(l.server_data().join(KEY_FILE)), "old");
         assert_eq!(read(l.settings()), "old");
+    }
+
+    #[test]
+    fn rolls_back_the_first_restore_to_nothing() {
+        // Crashed after the settings were saved: the files came from the
+        // backup and must not stay with the empty database put back.
+        let l = layout("first");
+        let before = Before {
+            server_files: false,
+            settings: false,
+        };
+        std::fs::write(l.root.join(RESTORE_JOURNAL), before.journal()).unwrap();
+        std::fs::create_dir_all(l.server_data()).unwrap();
+        std::fs::write(l.server_data().join(KEY_FILE), "restored").unwrap();
+        std::fs::write(l.settings(), "restored").unwrap();
+        roll_back_files(&l).unwrap();
+        remove_fresh(&l).unwrap();
+        assert!(!l.server_data().exists());
+        assert!(!l.settings().exists());
+
+        // A journal of an older version leaves the files alone.
+        assert_eq!(
+            Before::parse("restore\n"),
+            Before {
+                server_files: true,
+                settings: true
+            }
+        );
+        let both = Before {
+            server_files: true,
+            settings: false,
+        };
+        assert_eq!(Before::parse(&both.journal()), both);
     }
 }

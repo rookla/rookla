@@ -152,8 +152,9 @@ async function announce(registration: NativeRegistration): Promise<void> {
   const device = await registerPushDevice(api, registration);
   // Signed out (or into another account) meanwhile: not this session's device.
   if (useSession.getState().api !== api) return;
-  if (previous && previous.id !== device.id) await deletePushDevice(api, previous.id).catch(() => {});
+  // Stored before the next await, which a sign-out could overtake.
   usePush.setState({ device, error: null });
+  if (previous && previous.id !== device.id) await deletePushDevice(api, previous.id).catch(() => {});
 }
 
 async function forget(): Promise<void> {

@@ -1099,3 +1099,38 @@ async fn cleanup_spares_an_upload_linked_meanwhile(db: PgPool) {
     let res = download(&srv, &alice.token, late.id).await;
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+/// A cleanup that claimed an upload but didn't remove its blobs (a failed
+/// deletion, a crash) leaves it unsendable, and the next run finishes it.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn cleanup_retries_a_claimed_upload_without_reopening_it(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let (alice, _bob, _, channel) = setup(&srv).await;
+    let stuck = upload(&srv, &alice.token, &channel, "stuck.txt", b"stuck").await;
+    sqlx::query("UPDATE attachments SET deleted = true WHERE id = $1")
+        .bind(stuck.id.0 as i64)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{channel}/messages"),
+            Some(&alice.token),
+            Some(json!({"content": "late", "attachments": [stuck.id]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_attachment");
+
+    let removed = rookla_server::api::attachments::cleanup_once(&srv.state)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE id = $1")
+        .bind(stuck.id.0 as i64)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

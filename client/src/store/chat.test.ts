@@ -494,6 +494,20 @@ describe("channels that disappear", () => {
     prependHistory(k("11"), [{ ...msg("3"), channel_id: "11" }], false);
     expect(useChat.getState().messages[k("11")]).toBeUndefined();
   });
+
+  it("drops a page requested before READ_HISTORY went once the channel shows live messages", () => {
+    const g = { ...guild(), my_permissions: "65535" };
+    const { upsertGuild, setLoading, prependHistory } = useChat.getState();
+    upsertGuild(g, HOME);
+    const request = setLoading(k("12"), true);
+    const noHistory = (65535n & ~4n).toString();
+    upsertGuild({ ...g, channels: g.channels.map((c) => (c.id === "12" ? { ...c, my_permissions: noHistory } : c)) }, HOME);
+    // The open channel starts over with live messages only (as ChatView does).
+    useChat.getState().setLoading(k("12"), false);
+    useChat.getState().prependHistory(k("12"), [], false);
+    prependHistory(k("12"), [{ ...msg("4"), channel_id: "12" }], true, undefined, request);
+    expect(useChat.getState().messages[k("12")]?.items).toEqual([]);
+  });
 });
 
 describe("history pages", () => {

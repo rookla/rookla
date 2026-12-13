@@ -12,7 +12,7 @@ import {
 import { fetchWellKnown, normalizeServerUrl } from "../api/discovery";
 import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
-import { keyOf, selectedServer, useChat } from "./chat";
+import { keyOf, selectedServer, serverOf, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
 import { forgetMembers } from "./members";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
@@ -125,7 +125,19 @@ export async function reloadGuild(api: Pick<ApiClient, "getGuild">, server: stri
   const seq = ++reloadSeq;
   guildReloads.set(key, seq);
   const guild = await api.getGuild(guildId);
-  if (guildReloads.get(key) === seq) useChat.getState().upsertGuild(guild, server);
+  // Left (GUILD_DELETE) or reconnected (READY) meanwhile: the answer is
+  // older than what the store has now.
+  if (guildReloads.get(key) === seq && useChat.getState().guilds[key]) {
+    guildReloads.delete(key);
+    useChat.getState().upsertGuild(guild, server);
+  }
+}
+
+/** Drops pending guild reloads of a server (READY) or of one guild. */
+function cancelGuildReloads(server: string, guildId?: string): void {
+  for (const key of [...guildReloads.keys()]) {
+    if (guildId ? key === keyOf(server, guildId) : serverOf(key) === server) guildReloads.delete(key);
+  }
 }
 
 /** Thrown for a remote connection that finished after sign-out. */
@@ -151,6 +163,8 @@ export const useSession = create<SessionState>((set, get) => {
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
     const chat = useChat.getState();
     chat.apply(event, server);
+    if (event.t === "READY") cancelGuildReloads(server);
+    else if (event.t === "GUILD_DELETE") cancelGuildReloads(server, event.d.id);
     if (event.t === "READY" && server === chat.homeServer) {
       void startE2ee(api, event.d.user.handle);
     }

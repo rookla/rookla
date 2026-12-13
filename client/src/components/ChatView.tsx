@@ -481,14 +481,15 @@ export function ChatView() {
     }
     // A page requested before a reconnect is dropped when it arrives after.
     const generation = state.generations[channel.server] ?? 0;
-    state.setLoading(channel.key, true);
+    // An answer for an entry dropped meanwhile (READ_HISTORY taken away) is dropped too.
+    const request = state.setLoading(channel.key, true);
     prevHeight.current = listRef.current?.scrollHeight ?? 0;
     try {
       const before = current?.items[0]?.id;
       const page = await api.history(channel.id, before, PAGE_SIZE);
-      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE, generation);
+      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE, generation, request);
     } catch {
-      useChat.getState().historyFailed(channel.key, generation);
+      useChat.getState().historyFailed(channel.key, generation, request);
     }
   }, [api, channel, canReadOld]);
 
