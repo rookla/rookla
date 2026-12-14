@@ -27,6 +27,7 @@ import { ReportList } from "../moderation/ReportList";
 import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
 import { PushSettings } from "./PushSettings";
+import { VersionInfo } from "./Version";
 import { isAndroidApp } from "../../external";
 
 export type AccountTab =
@@ -459,21 +460,24 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
   return (
     <Modal title={t("account.title")} onClose={onClose} wide className="settings-modal">
       <div className="settings-layout">
-        <nav className="settings-nav" role="tablist" aria-orientation="vertical" onKeyDown={onTabListKey}>
-          {tabs.map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              tabIndex={tab === id ? 0 : -1}
-              className={tab === id ? "active" : ""}
-              onClick={() => setTab(id)}
-            >
-              {t(`account.tabs.${id}`)}
-            </button>
-          ))}
-        </nav>
+        <div className="settings-side">
+          <nav className="settings-nav" role="tablist" aria-orientation="vertical" onKeyDown={onTabListKey}>
+            {tabs.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                tabIndex={tab === id ? 0 : -1}
+                className={tab === id ? "active" : ""}
+                onClick={() => setTab(id)}
+              >
+                {t(`account.tabs.${id}`)}
+              </button>
+            ))}
+          </nav>
+          <VersionInfo />
+        </div>
         <div className="stack settings-content">
           {tab === "profile" && <Profile />}
           {tab === "appearance" && <Appearance />}

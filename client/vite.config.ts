@@ -1,6 +1,8 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
+import pkg from "./package.json" with { type: "json" };
+
 // Strict Content-Security-Policy for production builds. Not applied in dev,
 // because the React refresh runtime needs an inline script there.
 const CSP = [
@@ -35,5 +37,7 @@ function cspPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), cspPlugin()],
+  // The app's version (scripts/version.mjs keeps package.json current).
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   server: { port: 5173, strictPort: true },
 });

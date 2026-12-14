@@ -822,13 +822,31 @@ button.user-info[aria-expanded="true"] {
   min-height: 0;
 }
 
+.settings-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
 .settings-nav {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding-right: 12px;
-  border-right: 1px solid var(--border);
+}
+
+/* App and server version under the navigation. */
+.settings-version {
+  margin: 0;
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 0.8em;
+  overflow-wrap: anywhere;
 }
 
 .settings-nav button {
@@ -870,13 +888,16 @@ button.user-info[aria-expanded="true"] {
     grid-template-rows: auto minmax(0, 1fr);
   }
 
+  .settings-side {
+    padding: 0 0 8px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
   .settings-nav {
     flex-direction: row;
     flex-wrap: wrap;
     overflow: visible;
-    padding: 0 0 8px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
   }
 }
 

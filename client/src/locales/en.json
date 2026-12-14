@@ -477,6 +477,8 @@
     }
   },
   "account": {
+    "appVersion": "Rookla {{version}}",
+    "serverVersion": "Server {{server}}: {{version}}",
     "open": "Account",
     "title": "Account",
     "tabs": {
