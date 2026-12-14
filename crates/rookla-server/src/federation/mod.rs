@@ -5,6 +5,7 @@
 //! federation token issued by their home server (`/federation/session`).
 //! Servers talk to each other only through signed S2S requests.
 
+pub mod cleanup;
 mod discovery;
 pub(crate) mod http;
 pub mod outbox;
@@ -116,7 +117,8 @@ pub async fn upsert_remote_user(
         "INSERT INTO users (id, username, home_server, display_name, avatar_hash)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT ON CONSTRAINT users_handle_unique
-         DO UPDATE SET display_name = CASE WHEN users.deleted_at IS NULL
+         DO UPDATE SET pruned_at = NULL,
+                       display_name = CASE WHEN users.deleted_at IS NULL
                                            THEN EXCLUDED.display_name
                                            ELSE users.display_name END,
                        avatar_hash = CASE WHEN $6 AND users.deleted_at IS NULL
@@ -254,9 +256,12 @@ async fn receive_profile(
         ));
     }
     let known: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")
-            .bind(update.user.localpart())
-            .bind(&origin)
+        // Pruned users get their profile back when they return here.
+        sqlx::query_scalar(
+            "SELECT id FROM users WHERE username = $1 AND home_server = $2 AND pruned_at IS NULL",
+        )
+        .bind(update.user.localpart())
+        .bind(&origin)
             .fetch_optional(&state.db)
             .await?;
     if known.is_some() {

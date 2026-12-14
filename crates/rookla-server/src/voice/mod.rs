@@ -305,6 +305,8 @@ pub async fn join(
             if crate::api::privacy::dm_blocked(&state, channel_id).await? {
                 return Err(crate::api::privacy::dm_blocked_error());
             }
+            // A call rings on the other side: the DM must be listed there.
+            crate::api::users::reveal_dm(&state, channel_id, None).await?;
         }
     }
     let grant = grant_for(&state, voice, channel_id, me)

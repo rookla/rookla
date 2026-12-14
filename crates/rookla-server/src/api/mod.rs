@@ -83,6 +83,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/users/@me/channels",
             get(users::my_dms).post(users::create_dm),
         )
+        .route(
+            "/users/@me/channels/{channel_id}",
+            axum::routing::delete(users::close_dm),
+        )
         .route("/guilds", post(guilds::create))
         .route(
             "/guilds/{guild_id}",

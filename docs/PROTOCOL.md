@@ -132,6 +132,7 @@ existence is not revealed.
 | GET    | `/users/@me/guilds` | – |
 | GET    | `/users/@me/channels` | – (DM channels) |
 | POST   | `/users/@me/channels` `{recipient}` | – (opens or returns DM) |
+| DELETE | `/users/@me/channels/{id}` | participant: closes the DM for the caller only (204, 404 if not theirs). It leaves their list (`GET`, `READY.dm_channels`) and their gateway gets `CHANNEL_DELETE` `{id, guild_id: null}`; nothing is deleted and the other side keeps it. It comes back (`CHANNEL_CREATE` before the event that brought it) for whoever closed it when a message is sent or a call is started in it, and for the caller on `POST /users/@me/channels` with the same recipient. Events of a closed DM still reach its participants; clients ignore them |
 | POST   | `/guilds` `{name}` | – |
 | GET    | `/guilds/{id}` | member |
 | PATCH  | `/guilds/{id}` `{name?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
@@ -992,6 +993,17 @@ gets a local record (`home_server` set, no password); password login and
 registration never apply to it. Everything else (REST, gateway, permissions)
 works as for local users. Remote users cannot request federation tokens from
 a server they only visit (403 `remote_user`).
+
+A remote user who is in no guild and no DM on the server anymore is marked
+inactive; after `ROOKLA_REMOTE_USER_RETENTION` (default 30 days, `off` keeps
+them) and once no session of theirs was refreshed in the last hour, the
+server ends their sessions and deletes the record. If messages, bans, voice
+mutes, reports or audit entries still refer to it, the record stays with id,
+handle and display name only (devices, key backups, read states, settings,
+invites, avatar and profile are removed) and ignores `/s2s/profile` until the
+user opens a session or a DM there again. Clients log out of a federated
+server and stop reconnecting to it once nothing of theirs is left there (no
+guild, no listed DM, no DM hosted there in `remote_dms`).
 
 ### Invites across servers
 

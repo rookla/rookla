@@ -99,6 +99,10 @@ const ITEMS = [
     note: "Done: home server lists servers the user federated with (GET /users/@me/federated-servers); clients reconnect after login and forget servers with nothing left." },
   { area: "Federation (M2)", status: "done", priority: "low", title: "Retry/backoff and error UI for lost remote sessions",
     note: "Done: background reconnects retry with exponential backoff (2 s to 5 min, 8 attempts); sidebar lists unreachable servers with a retry button." },
+  { area: "Federation (M2)", status: "done", priority: "normal", title: "Forget remote users with nothing left on a server",
+    note: "Done: a background task marks users of other servers who are in no guild and no DM anymore; after ROOKLA_REMOTE_USER_RETENTION (default 30d) it ends their sessions and deletes the row, or keeps id, handle and name only where messages, bans, voice mutes, reports or audit entries refer to it. Clients log out of a federated server once nothing is left there." },
+  { area: "Client features", status: "done", priority: "normal", title: "Close DMs",
+    note: "Done: DELETE /users/@me/channels/{id} hides a DM for the caller only (all their devices, CHANNEL_DELETE); a new message, a call or opening it again brings it back with its history. Context menu item and close button in the DM list." },
     { area: "Federation (M2)", status: "open", priority: "normal", title: "Account migration between home servers",
     note: "Planned for M6; keys and handles need a move/redirect mechanism." },
 

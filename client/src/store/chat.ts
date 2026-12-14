@@ -667,7 +667,20 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         }
         case "CHANNEL_DELETE": {
-          const g = event.d.guild_id ? s.guilds[gk(event.d.guild_id)] : undefined;
+          if (!event.d.guild_id) {
+            // A DM I closed (here or on another device). Its history is
+            // loaded afresh when it comes back.
+            const key = gk(event.d.id);
+            if (!(key in s.dms)) return;
+            const dms = omitKeys(s.dms, [key]);
+            set({
+              dms,
+              messages: omitKeys(s.messages, [key]),
+              selection: validSelection(s.selection, s.guilds, dms),
+            });
+            return;
+          }
+          const g = s.guilds[gk(event.d.guild_id)];
           if (!g) return;
           // upsertGuild drops its history and moves the selection away.
           s.upsertGuild({ ...g, channels: g.channels.filter((c) => c.id !== event.d.id) }, server);

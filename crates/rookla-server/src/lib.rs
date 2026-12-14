@@ -61,6 +61,7 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
     }
     voice::spawn_background(state.clone());
     federation::outbox::spawn_background(state.clone());
+    federation::cleanup::spawn_background(state.clone());
     api::attachments::spawn_background(state.clone());
     api::admin::spawn_background(state.clone());
     api::e2ee::spawn_background(state.clone());

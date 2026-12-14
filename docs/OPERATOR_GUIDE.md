@@ -314,9 +314,12 @@ apply depends on your country and audience, so check them for your case
 - **Data subject requests**: users can download a JSON export of their
   data and delete their account themselves (Account → Your data). Deleted
   accounts stay as anonymous tombstones so the name can't be taken over;
-  closed reports involving them follow the report retention. Rows other
-  servers keep about a user (memberships in communities hosted there) are not
-  removed yet and need a request to those operators.
+  closed reports involving them follow the report retention. Users of
+  other servers who have no community and no DM left on yours are forgotten
+  after `ROOKLA_REMOTE_USER_RETENTION` (default 30 days): sessions end and
+  the record is deleted, or reduced to id, address and display name where
+  their messages, bans, reports or audit entries still refer to it. The
+  same applies to records other Rookla servers keep about your users.
 - **Notice and action** (e.g. the EU Digital Services Act for hosting
   services): reports with the category "illegal" go straight to the
   operators; decisions are recorded in the operator audit log, and the

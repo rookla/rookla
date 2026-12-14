@@ -75,6 +75,7 @@
     "directMessages": "Direct messages",
     "newDm": "New message",
     "noDms": "No conversations yet.",
+    "closeDm": "Close conversation with {{name}}",
     "logout": "Log out",
     "settings": "Community settings",
     "remoteDm": "Hosted on {{server}}",
@@ -1097,6 +1098,7 @@
     "codesSaved": "I have stored the recovery codes"
   },
   "contextMenu": {
+    "closeDm": "Close conversation",
     "label": "Options",
     "user": "Options for {{name}}",
     "message": "Message options",

@@ -44,6 +44,10 @@ pub struct Config {
     /// Closed reports are deleted this long after they were resolved
     /// (`ROOKLA_REPORT_RETENTION`, default `365d`; `off` keeps them).
     pub report_retention: Option<std::time::Duration>,
+    /// Users of other servers who are in no guild and no DM here anymore
+    /// are forgotten this long after (`ROOKLA_REMOTE_USER_RETENTION`,
+    /// default `30d`; `off` keeps them).
+    pub remote_user_retention: Option<std::time::Duration>,
     /// Push notifications for mobile devices (`ROOKLA_PUSH_*`).
     pub push: crate::push::PushConfig,
 }
@@ -59,6 +63,20 @@ fn report_retention_from_env() -> Result<Option<std::time::Duration>> {
             parse_duration(&v).context("invalid ROOKLA_REPORT_RETENTION")?,
         )),
         Err(_) => Ok(Some(DEFAULT_REPORT_RETENTION)),
+    }
+}
+
+/// Default for [`Config::remote_user_retention`].
+pub const DEFAULT_REMOTE_USER_RETENTION: std::time::Duration =
+    std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+fn remote_user_retention_from_env() -> Result<Option<std::time::Duration>> {
+    match std::env::var("ROOKLA_REMOTE_USER_RETENTION") {
+        Ok(v) if v.trim() == "off" => Ok(None),
+        Ok(v) => Ok(Some(
+            parse_duration(&v).context("invalid ROOKLA_REMOTE_USER_RETENTION")?,
+        )),
+        Err(_) => Ok(Some(DEFAULT_REMOTE_USER_RETENTION)),
     }
 }
 
@@ -178,6 +196,7 @@ impl Config {
     /// | `ROOKLA_STORAGE_QUOTA_GB` | none |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     /// | `ROOKLA_REPORT_RETENTION` | `365d` (`off` keeps closed reports) |
+    /// | `ROOKLA_REMOTE_USER_RETENTION` | `30d` (`off` keeps users of other servers) |
     /// | `ROOKLA_PUSH_GATEWAY` | `off` (push gateway URL for FCM, e.g. `https://push.rookla.org`) |
     /// | `ROOKLA_PUSH_UNIFIEDPUSH` | `on` or `off` |
     pub fn from_env() -> Result<Self> {
@@ -258,6 +277,7 @@ impl Config {
             storage,
             uploads: uploads_from_env()?,
             report_retention: report_retention_from_env()?,
+            remote_user_retention: remote_user_retention_from_env()?,
             push: crate::push::PushConfig::from_env()?,
         })
     }

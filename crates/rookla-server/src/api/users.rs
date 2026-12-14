@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{Channel, CreateDmRequest, Guild, User};
 use rookla_proto::gateway::ServerEvent;
@@ -36,11 +37,12 @@ pub async fn my_guilds(
     Ok(Json(rows.into_iter().map(Guild::from).collect()))
 }
 
-/// Lists the DM channels of a user.
+/// Lists the DM channels of a user (without the ones they closed).
 pub async fn list_dms(state: &AppState, user: rookla_proto::Snowflake) -> ApiResult<Vec<Channel>> {
     let rows: Vec<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {CHANNEL_COLUMNS} FROM channels
-         WHERE kind = {KIND_DM} AND id IN (SELECT channel_id FROM dm_participants WHERE user_id = $1)
+         WHERE kind = {KIND_DM}
+           AND id IN (SELECT channel_id FROM dm_participants WHERE user_id = $1 AND NOT hidden)
          ORDER BY id DESC"
     )))
     .bind(db_id(user))
@@ -222,8 +224,76 @@ pub async fn create_dm(
             }
         }
     };
+    // Opening a DM I closed brings it back (for me, not the other side).
+    reveal_dm(&state, sf(channel_id), Some(me)).await?;
     let row = fetch_channel(&state, channel_id).await?;
     Ok(Json(load_channel(&state, row).await?))
+}
+
+/// `DELETE /users/@me/channels/{channel_id}`: closes a DM. It leaves my
+/// list (on all my devices) but nothing is deleted: the other participant
+/// keeps it, and it comes back when either side writes or calls, or when I
+/// open it again.
+pub async fn close_dm(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+) -> ApiResult<StatusCode> {
+    // Old value of `hidden`: no row = not my DM, already closed = no news.
+    let was_hidden: Option<bool> = sqlx::query_scalar(
+        "UPDATE dm_participants p SET hidden = true FROM dm_participants o
+         WHERE p.channel_id = $1 AND p.user_id = $2
+           AND o.channel_id = p.channel_id AND o.user_id = p.user_id
+         RETURNING o.hidden",
+    )
+    .bind(db_id(channel_id))
+    .bind(db_id(me))
+    .fetch_optional(&state.db)
+    .await?;
+    match was_hidden {
+        None => return Err(ApiError::not_found("channel")),
+        Some(true) => return Ok(StatusCode::NO_CONTENT),
+        Some(false) => {}
+    }
+    state.bus.publish(
+        Topic::User(me),
+        ServerEvent::ChannelDelete {
+            id: channel_id,
+            guild_id: None,
+        },
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shows a DM again to the participants who closed it (only to `only`, if
+/// given), with a `CHANNEL_CREATE` before whatever brought it back. Does
+/// nothing for guild channels.
+pub async fn reveal_dm(
+    state: &AppState,
+    channel_id: Snowflake,
+    only: Option<Snowflake>,
+) -> ApiResult<()> {
+    let revealed: Vec<i64> = sqlx::query_scalar(
+        "UPDATE dm_participants SET hidden = false
+         WHERE channel_id = $1 AND hidden AND ($2::bigint IS NULL OR user_id = $2)
+         RETURNING user_id",
+    )
+    .bind(db_id(channel_id))
+    .bind(only.map(db_id))
+    .fetch_all(&state.db)
+    .await?;
+    if revealed.is_empty() {
+        return Ok(());
+    }
+    let row = fetch_channel(state, db_id(channel_id)).await?;
+    let channel = load_channel(state, row).await?;
+    for user in revealed {
+        state.bus.publish(
+            Topic::User(sf(user)),
+            ServerEvent::ChannelCreate(channel.clone()),
+        );
+    }
+    Ok(())
 }
 
 /// Tells everyone who sees `user_id` on this server (the user, guild

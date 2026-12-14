@@ -3,7 +3,7 @@
 
 import { blockUser, unblockUser, updatePrivacy } from "../api/moderation";
 import type { DmPolicy } from "../api/types";
-import { keyOf, useChat } from "./chat";
+import { keyOf, useChat, type ChannelEntry } from "./chat";
 import { useSession } from "./session";
 
 function homeApi() {
@@ -35,18 +35,34 @@ export function toHandle(input: string, homeServer: string): string {
   return handle;
 }
 
-/** Opens (or creates) the DM with `handle` and selects it. */
+/** Opens (or creates) the DM with `handle` and selects it (also one I closed). */
 export async function openDmWith(handle: string): Promise<void> {
   const api = homeApi();
   const server = api.serverName;
   // Reuse a DM with this person that is hosted on their server.
   const hosted = useChat.getState().remoteDms.find((d) => d.with === handle);
   if (hosted) {
-    await useSession.getState().connectRemote(hosted.server);
+    const remote = await useSession.getState().connectRemote(hosted.server);
+    // Opening it there also brings it back if I closed it.
+    if (!(keyOf(hosted.server, hosted.channel_id) in useChat.getState().dms)) {
+      useChat.getState().upsertDm(await remote.openDm(handle), hosted.server);
+    }
     useChat.getState().select("@me", keyOf(hosted.server, hosted.channel_id));
     return;
   }
   const channel = await api.openDm(handle);
   useChat.getState().upsertDm(channel, server);
   useChat.getState().select("@me", keyOf(server, channel.id));
+}
+
+/**
+ * Closes a DM: it leaves my list (on all my devices) until someone writes
+ * or I open it again. Nothing is deleted, the other side keeps it.
+ */
+export async function closeDm(dm: ChannelEntry): Promise<void> {
+  const api = useSession.getState().clients[dm.server];
+  if (!api) throw new Error("not connected");
+  await api.closeDm(dm.id);
+  // The gateway confirms it; don't wait for that.
+  useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: dm.id, guild_id: null } }, dm.server);
 }

@@ -173,6 +173,20 @@ function cancelGuildReloads(server: string, guildId?: string): void {
   }
 }
 
+/**
+ * Whether I have nothing on another server anymore: no guild, no DM listed
+ * and no DM hosted there (a closed one stays: it comes back when the other
+ * side writes, and only that server can tell me).
+ */
+export function nothingLeftAt(server: string): boolean {
+  const s = useChat.getState();
+  return (
+    !Object.values(s.guilds).some((g) => g.server === server) &&
+    !Object.values(s.dms).some((d) => d.server === server) &&
+    !s.remoteDms.some((d) => d.server === server)
+  );
+}
+
 /** Thrown for a remote connection that finished after sign-out. */
 class SignedOutError extends Error {
   constructor() {
@@ -245,16 +259,15 @@ export const useSession = create<SessionState>((set, get) => {
         .catch(() => get().gateways[server]?.resync());
     }
 
-    // A server reconnected on startup where nothing is left (all guilds
-    // left, no DMs): don't reconnect there next time.
-    if (event.t === "READY" && restoring.delete(server)) {
-      const home = get().api;
-      const hostsDm = chat.remoteDms.some((d) => d.server === server);
-      if (home && !event.d.guilds.length && !event.d.dm_channels.length && !hostsDm) {
-        setRemoteServers(listRemoteServers().filter((s) => s !== server));
-        home.forgetFederatedServer(server).catch(() => {});
-      }
-    }
+    // Another server where nothing is left (all guilds left, no DMs): log
+    // out there and don't reconnect, so it can forget me. Checked when a
+    // reconnect on startup finds nothing, and when the last guild or DM
+    // there goes away.
+    const emptied =
+      (event.t === "READY" && restoring.delete(server)) ||
+      event.t === "GUILD_DELETE" ||
+      (event.t === "CHANNEL_DELETE" && !event.d.guild_id);
+    if (emptied && server !== chat.homeServer && nothingLeftAt(server)) leaveServer(server, api);
 
     // DMs hosted elsewhere: connect to their servers so they show up.
     if (server === chat.homeServer) {
@@ -296,6 +309,16 @@ export const useSession = create<SessionState>((set, get) => {
       ...(isHome ? { api } : {}),
     }));
     gateway.start();
+  }
+
+  /** Logs out of another server and stops reconnecting there. */
+  function leaveServer(server: string, client: ApiClient) {
+    stopServer(server);
+    setRemoteServers(listRemoteServers().filter((s) => s !== server));
+    void client.discard();
+    get()
+      .api?.forgetFederatedServer(server)
+      .catch(() => {});
   }
 
   function stopServer(server: string) {

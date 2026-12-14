@@ -111,7 +111,8 @@ pub async fn load_message(
     complete(state, row, None).await
 }
 
-/// Publishes an event to everyone who can see the channel.
+/// Publishes an event to everyone who can see the channel (DM participants
+/// who closed it too: their clients ignore it).
 fn publish(state: &AppState, access: &ChannelAccess, event: ServerEvent) {
     match access {
         ChannelAccess::Guild { guild_id, .. } => state.bus.publish(Topic::Guild(*guild_id), event),
@@ -396,6 +397,7 @@ pub async fn send(
         tx.commit().await?;
         let row = fetch_message(&state, channel_id, id).await?;
         let message = complete(&state, row, req.nonce).await?;
+        reveal(&state, &access, channel_id).await?;
         publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
         crate::push::notify::message_created(&state, &access, &message);
         return Ok((StatusCode::CREATED, Json(message)));
@@ -435,9 +437,18 @@ pub async fn send(
     tx.commit().await?;
     let row = fetch_message(&state, channel_id, id).await?;
     let message = complete(&state, row, req.nonce).await?;
+    reveal(&state, &access, channel_id).await?;
     publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
     crate::push::notify::message_created(&state, &access, &message);
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+/// A new message brings a DM back for participants who closed it.
+async fn reveal(state: &AppState, access: &ChannelAccess, channel_id: Snowflake) -> ApiResult<()> {
+    if matches!(access, ChannelAccess::Dm { .. }) {
+        super::users::reveal_dm(state, channel_id, None).await?;
+    }
+    Ok(())
 }
 
 pub async fn edit(

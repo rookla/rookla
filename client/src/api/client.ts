@@ -476,6 +476,8 @@ export class ApiClient {
 
   openDm = (recipient: string) =>
     this.request<Channel>("POST", "/users/@me/channels", { recipient });
+  /** Closes a DM: it leaves my list until someone writes or I open it again. */
+  closeDm = (channelId: string) => this.request<void>("DELETE", `/users/@me/channels/${channelId}`);
 
   history = (channelId: string, before?: string, limit = 50) => {
     const q = new URLSearchParams({ limit: String(limit) });

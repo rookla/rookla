@@ -190,6 +190,27 @@ describe("chat store", () => {
     expect(useChat.getState().meByServer[REMOTE]).toBeUndefined();
   });
 
+  it("removes a closed DM and brings it back", () => {
+    const { apply, select } = useChat.getState();
+    const dm = { id: "50", kind: "dm" as const, guild_id: null, name: null, topic: null, position: 0, recipients: [user] };
+    apply(ready([guild()]));
+    apply({ t: "CHANNEL_CREATE", d: dm }, REMOTE);
+    const key = keyOf(REMOTE, "50");
+    select("@me", key);
+    useChat.getState().setLoading(key, true);
+    expect(useChat.getState().messages[key]).toBeDefined();
+    apply({ t: "CHANNEL_DELETE", d: { id: "50", guild_id: null } }, REMOTE);
+    let s = useChat.getState();
+    expect(s.dms[key]).toBeUndefined();
+    expect(s.messages[key]).toBeUndefined();
+    expect(s.selection).toEqual({ guildId: "@me", channelId: null });
+    // The guild channel with the same id on the home server is untouched.
+    expect(s.guilds[keyOf(HOME, "100")]?.channels).toHaveLength(2);
+    apply({ t: "CHANNEL_CREATE", d: dm }, REMOTE);
+    s = useChat.getState();
+    expect(s.dms[key]?.id).toBe("50");
+  });
+
   it("records remote DM announcements once", () => {
     const { apply } = useChat.getState();
     const link = { server: REMOTE, channel_id: "5", with: "@b:remote.example:8443", with_display_name: "B" };

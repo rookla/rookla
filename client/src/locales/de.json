@@ -75,6 +75,7 @@
     "directMessages": "Direktnachrichten",
     "newDm": "Neue Nachricht",
     "noDms": "Noch keine Unterhaltungen.",
+    "closeDm": "Unterhaltung mit {{name}} schließen",
     "logout": "Abmelden",
     "settings": "Community-Einstellungen",
     "remoteDm": "Liegt auf {{server}}",
@@ -1097,6 +1098,7 @@
     "codesSaved": "Ich habe die Wiederherstellungscodes gespeichert"
   },
   "contextMenu": {
+    "closeDm": "Unterhaltung schließen",
     "label": "Optionen",
     "user": "Optionen für {{name}}",
     "message": "Nachrichtenoptionen",

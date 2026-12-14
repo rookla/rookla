@@ -32,6 +32,7 @@ import { Icon } from "./icons";
 import { ackChannel } from "../store/notifications";
 import { NotificationSettingsModal, setMuted } from "./NotificationSettings";
 import { UserMenuItems } from "./UserMenu";
+import { closeDm } from "../store/privacy";
 import { useVoice } from "../store/voice";
 
 /** Mark as read, mute and notification settings of a text channel or DM. */
@@ -140,21 +141,37 @@ function DmButton({
 }
 
 /** A DM in the list; right click opens the person's and the conversation's menu. */
-function DmRow({ channelKey, title, peer, children }: { channelKey: Key; title: string; peer?: User; children: ReactNode }) {
+function DmRow({ dm, title, peer, children }: { dm: ChannelEntry; title: string; peer?: User; children: ReactNode }) {
   const { t } = useTranslation();
   const menu = useContextMenu();
+  const close = () => void closeDm(dm).catch((err) => alertDialog(t("common.error"), errorText(t, err)));
+  const items = (
+    <>
+      <ConversationItems channelKey={dm.key} />
+      <MenuItem onSelect={close}>{t("contextMenu.closeDm")}</MenuItem>
+    </>
+  );
   return (
-    <li onContextMenu={menu.onContextMenu}>
+    <li className="channel-item" onContextMenu={menu.onContextMenu}>
       {children}
+      <button
+        type="button"
+        className="icon-button channel-gear"
+        onClick={close}
+        aria-label={t("sidebar.closeDm", { name: title })}
+        title={t("sidebar.closeDm", { name: title })}
+      >
+        <Icon name="close" size={14} />
+      </button>
       {menu.at && (
         <ContextMenuHost at={menu.at} label={t("contextMenu.channel", { name: title })} onDone={menu.close}>
           {peer ? (
             <UserMenuItems user={peer}>
               <hr />
-              <ConversationItems channelKey={channelKey} />
+              {items}
             </UserMenuItems>
           ) : (
-            <ConversationItems channelKey={channelKey} />
+            items
           )}
         </ContextMenuHost>
       )}
@@ -603,7 +620,12 @@ function DirectMessages() {
   const connectRemote = useSession((s) => s.connectRemote);
   const [open, setOpen] = useState(false);
   const list = Object.values(dms).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1));
-  const pending = remoteDms.filter((d) => !(keyOf(d.server, d.channel_id) in dms));
+  const statuses = useSession((s) => s.statuses);
+  // DMs on other servers that haven't loaded yet (once connected, one that
+  // isn't listed is closed).
+  const pending = remoteDms.filter(
+    (d) => !(keyOf(d.server, d.channel_id) in dms) && statuses[d.server] !== "connected",
+  );
 
   async function openPending(server: string, channelId: string) {
     try {
@@ -629,7 +651,7 @@ function DirectMessages() {
             const title = dmTitle(c, me);
             const others = (c.recipients ?? []).filter((u) => u.handle !== me?.handle);
             return (
-              <DmRow key={c.key} channelKey={c.key} title={title} peer={others.length === 1 ? others[0] : undefined}>
+              <DmRow key={c.key} dm={c} title={title} peer={others.length === 1 ? others[0] : undefined}>
                 <DmButton
                   channelKey={c.key}
                   title={title}

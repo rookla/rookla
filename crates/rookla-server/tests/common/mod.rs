@@ -83,6 +83,7 @@ pub async fn spawn_full(
         },
         uploads: rookla_server::config::UploadConfig::default(),
         report_retention: Some(rookla_server::config::DEFAULT_REPORT_RETENTION),
+        remote_user_retention: Some(rookla_server::config::DEFAULT_REMOTE_USER_RETENTION),
         push: rookla_server::push::PushConfig::default(),
     };
     configure(&mut config);

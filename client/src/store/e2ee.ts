@@ -1297,6 +1297,11 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     }
     return;
   }
+  if (event.t === "CHANNEL_DELETE" && !event.d.guild_id) {
+    // A closed DM misses commits until it comes back: catch up then.
+    live.delete(keyOf(server, event.d.id));
+    return;
+  }
   if (event.t === "MESSAGE_DELETE") {
     const channel = findChannel(server, event.d.channel_id);
     if (!channel?.encrypted) return;
