@@ -18,7 +18,7 @@ futures-util.workspace = true
 getrandom.workspace = true
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "server-auto", "http1", "http2", "tokio"] }
-if-addrs = "0.15"
+if-addrs = "0.16"
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio", "ipv6"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 reqwest = { workspace = true, features = ["rustls-tls"] }
