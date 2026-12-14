@@ -1,6 +1,6 @@
 [package]
 name = "rookla-server-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "Rookla server app: run your own Rookla server with a few clicks"
 authors = ["keksi2k <32579030+keksi2k@users.noreply.github.com>"]
 license = "AGPL-3.0-or-later"

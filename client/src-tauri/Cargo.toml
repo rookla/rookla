@@ -1,6 +1,6 @@
 [package]
 name = "rookla-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Rookla desktop and Android client"
 authors = ["keksi2k <32579030+keksi2k@users.noreply.github.com>"]
 license = "MIT OR Apache-2.0"
