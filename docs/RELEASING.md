@@ -59,6 +59,9 @@ be skipped:
 3. Create the release from that commit with both files plus the previous
    release's `latest.json` (the desktop updater reads it from the latest
    release; a copy keeps it on the previous version instead of failing).
+   Creating the release creates its tag, which starts the full workflow:
+   cancel that run (`gh run cancel`). It would stop at the version check
+   anyway, because the website still has the previous version.
 
 The next full release then has to use a higher version.
 
