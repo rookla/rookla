@@ -45,6 +45,23 @@ To try the pipeline without releasing, run the workflow manually
 (Actions → Release → Run workflow). It builds everything, pushes nothing,
 and attaches the installers to the run as artifacts.
 
+## A release of the Windows server app only
+
+For a fix that only concerns the Windows server app, the other builds can
+be skipped:
+
+1. `node scripts/version.mjs 0.2.1 --keep-website`: the website keeps
+   linking the last full release, whose files exist. Commit and push (no
+   tag: a tag would start the full build).
+2. Run the workflow manually with `server_app_windows_only`
+   (`gh workflow run release.yml -f server_app_windows_only=true`) and
+   download its artifact: the NSIS installer and `latest-server.json`.
+3. Create the release from that commit with both files plus the previous
+   release's `latest.json` (the desktop updater reads it from the latest
+   release; a copy keeps it on the previous version instead of failing).
+
+The next full release then has to use a higher version.
+
 ## Code signing
 
 The installers are not code-signed yet. Windows SmartScreen shows "Windows

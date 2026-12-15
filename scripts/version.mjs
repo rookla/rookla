@@ -3,8 +3,14 @@
 // protocol, E2EE, host), the web client, the desktop app and the server
 // app (their tauri.conf.json read it from package.json).
 //
-//   node scripts/version.mjs            prints the version
+//   node scripts/version.mjs            prints the version (of the apps; the
+//                                      website may still link the last full
+//                                      release)
 //   node scripts/version.mjs 0.2.0      sets it everywhere (and the lockfiles)
+//   node scripts/version.mjs 0.2.0 --keep-website
+//                                      the same, but the website keeps its links
+//                                      (a release of the Windows server app
+//                                      only, docs/RELEASING.md)
 //   node scripts/version.mjs --check v0.2.0
 //                                      fails unless every file has 0.2.0
 //                                      (the release workflow runs this on tags)
@@ -76,7 +82,7 @@ function setCargoVersion(text, section, version) {
   return text.slice(0, start) + body + rest.slice(end);
 }
 
-function versions() {
+function versions({ website = true } = {}) {
   const lock = JSON.parse(read(files.lock));
   return {
     "Cargo.toml": cargoVersion(read(files.workspace), "workspace.package"),
@@ -87,7 +93,9 @@ function versions() {
     "server-app/src-tauri/Cargo.toml": cargoVersion(read(files.serverApp), "package"),
     "server-app/package.json": JSON.parse(read(files.serverAppPkg)).version,
     "server-app/package-lock.json": JSON.parse(read(files.serverAppLock)).version,
-    ...Object.fromEntries(websites.map((page) => [page, websiteVersion(read(join(root, page)))])),
+    ...(website
+      ? Object.fromEntries(websites.map((page) => [page, websiteVersion(read(join(root, page)))]))
+      : {}),
   };
 }
 
@@ -103,7 +111,7 @@ function setJsonVersion(path, version, lock = false) {
 const [arg, value] = process.argv.slice(2);
 
 if (!arg) {
-  const all = versions();
+  const all = versions({ website: false });
   const unique = new Set(Object.values(all));
   if (unique.size !== 1) {
     console.error("Versions differ:", all);
@@ -131,7 +139,7 @@ if (!arg) {
   write(files.serverApp, setCargoVersion(read(files.serverApp), "package", version));
   setJsonVersion(files.serverAppPkg, version);
   setJsonVersion(files.serverAppLock, version, true);
-  for (const page of websites) {
+  for (const page of value === "--keep-website" ? [] : websites) {
     const path = join(root, page);
     write(path, setWebsiteVersion(read(path), version));
   }
