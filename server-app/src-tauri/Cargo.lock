@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -3863,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-server-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "rookla-host",
