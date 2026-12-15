@@ -99,10 +99,15 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
     let bytes = update.download(|_, _| {}, || {}).await?;
     // Stop the database before the installer replaces the programs.
     app.state::<rookla_host::Host>().stop().await;
+    // The installer is started from this process and so joins the job object
+    // that kills our children when we exit, which Windows does right after
+    // starting it: let it outlive us.
+    rookla_host::process::untie_children_from_this_process();
     match update.install(bytes) {
         // Windows exits for the installer; elsewhere restart into the new version.
         Ok(()) => app.restart(),
         Err(err) => {
+            rookla_host::process::tie_children_to_this_process();
             let _ = app.state::<rookla_host::Host>().start().await;
             app.dialog()
                 .message(t.failed.replace("{error}", &err.to_string()))

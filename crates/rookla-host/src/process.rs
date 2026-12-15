@@ -11,6 +11,9 @@ use tokio::process::{Child, Command};
 
 use crate::logs::{strip_ansi, Logs};
 
+#[cfg(windows)]
+static JOB: std::sync::OnceLock<Option<win32job::Job>> = std::sync::OnceLock::new();
+
 /// Makes Windows end all child processes (including the database started
 /// through `pg_ctl`) when this process ends, even if it crashes: the
 /// process joins a job object that kills its members when its last handle
@@ -18,15 +21,33 @@ use crate::logs::{strip_ansi, Logs};
 pub fn tie_children_to_this_process() {
     #[cfg(windows)]
     {
-        static JOB: std::sync::OnceLock<Option<win32job::Job>> = std::sync::OnceLock::new();
-        JOB.get_or_init(|| {
+        let job = JOB.get_or_init(|| {
             let job = win32job::Job::create().ok()?;
-            let mut info = job.query_extended_limit_info().ok()?;
-            info.limit_kill_on_job_close();
-            job.set_extended_limit_info(&info).ok()?;
             job.assign_current_process().ok()?;
             Some(job)
         });
+        // Set every time: an update that failed to start may have untied us.
+        if let Some(job) = job {
+            let mut info = win32job::ExtendedLimitInfo::new();
+            info.limit_kill_on_job_close();
+            let _ = job.set_extended_limit_info(&info);
+        }
+    }
+}
+
+/// Undoes [`tie_children_to_this_process`] for processes started from now
+/// on, so they outlive this one. Needed before handing over to an
+/// installer: it is started from this process, joins the job, and would
+/// otherwise be killed the moment this process exits for it. Call it only
+/// after the host has stopped its children.
+pub fn untie_children_from_this_process() {
+    #[cfg(windows)]
+    if let Some(Some(job)) = JOB.get() {
+        let mut info = win32job::ExtendedLimitInfo::new();
+        info.clear_limits();
+        if let Err(err) = job.set_extended_limit_info(&info) {
+            eprintln!("could not release the job object: {err}");
+        }
     }
 }
 
