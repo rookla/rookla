@@ -640,7 +640,7 @@ function Tile({
       {track ? (
         <VideoTrack track={track} mirror={participant.isLocal && !screen} />
       ) : (
-        <Avatar name={name} size={72} />
+        <Avatar name={name} user={state?.user} size={72} />
       )}
       <div className="voice-tile-label">
         {!screen && !participant.micEnabled && <Icon name="micOff" size={14} />}
@@ -864,6 +864,7 @@ export function DmCall({ channel }: { channel: ChannelEntry }) {
 interface IncomingRing {
   key: Key;
   caller: string;
+  callerUser: Pick<User, "handle" | "avatar">;
   /** When the call started. */
   since: string;
   /** The DM is muted: show the call, but don't ring or notify. */
@@ -881,14 +882,24 @@ function useIncomingRings(): IncomingRing[] {
         if (!myId || states.length === 0 || !s.dms[key]) continue;
         if (states.some((v) => v.user.id === myId) || s.callDeclines[key]?.includes(myId)) continue;
         const first = [...states].sort((a, b) => a.joined_at.localeCompare(b.joined_at))[0]!;
-        out.push(JSON.stringify([key, first.user.display_name, first.joined_at, channelPrefs(s, key).muted]));
+        const { display_name, handle, avatar } = first.user;
+        out.push(
+          JSON.stringify([key, display_name, handle, avatar ?? null, first.joined_at, channelPrefs(s, key).muted]),
+        );
       }
       return out;
     }),
   );
   return ids.map((id) => {
-    const [key, caller, since, muted] = JSON.parse(id) as [Key, string, string, boolean];
-    return { key, caller, since, muted };
+    const [key, caller, handle, avatar, since, muted] = JSON.parse(id) as [
+      Key,
+      string,
+      string,
+      string | null,
+      string,
+      boolean,
+    ];
+    return { key, caller, callerUser: { handle, avatar: avatar ?? undefined }, since, muted };
   });
 }
 
@@ -942,6 +953,7 @@ export function IncomingCalls() {
           key={r.key}
           channelKey={r.key}
           caller={r.caller}
+          callerUser={r.callerUser}
           label={t("voice.incomingCall", { name: r.caller })}
         />
       ))}
@@ -949,13 +961,23 @@ export function IncomingCalls() {
   );
 }
 
-function IncomingCall({ channelKey, caller, label }: { channelKey: Key; caller: string; label: string }) {
+function IncomingCall({
+  channelKey,
+  caller,
+  callerUser,
+  label,
+}: {
+  channelKey: Key;
+  caller: string;
+  callerUser: Pick<User, "handle" | "avatar">;
+  label: string;
+}) {
   const { t } = useTranslation();
   const channel = useChat((s) => s.dms[channelKey]);
   const api = useApiFor(serverOf(channelKey));
   return (
     <div className="incoming-call">
-      <Avatar name={caller} size={32} />
+      <Avatar name={caller} user={callerUser} size={32} />
       <span>{label}</span>
       <button
         type="button"
