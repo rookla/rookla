@@ -1684,3 +1684,71 @@ async fn parallel_registrations_respect_the_device_limit(db: PgPool) {
         .await;
     assert_eq!(devices.len(), max);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn unused_welcomes_are_cleaned_up(db: PgPool) {
+    let pool = db.clone();
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let bob1 = device(&srv, &bob, "Bob phone").await;
+    let bob2 = device(&srv, &bob, "Bob laptop").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let bob_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'bob'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let welcome = |id: i64, device: Snowflake, age_days: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO mls_welcomes (id, channel_id, user_id, device_id, commit_message_id, data, created_at)
+                 VALUES ($1, $2, $3, $4, 1, 'w', now() - make_interval(days => $5))",
+            )
+            .bind(id)
+            .bind(dm.id.0 as i64)
+            .bind(bob_id)
+            .bind(device.0 as i64)
+            .bind(age_days)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let left = || async {
+        sqlx::query_scalar::<_, i64>("SELECT id FROM mls_welcomes ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    welcome(1, bob1.device.id, 0).await;
+    welcome(2, bob2.device.id, 0).await;
+    welcome(3, bob2.device.id, 181).await;
+
+    // Removing a device takes its welcomes along.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/users/@me/devices/{}", bob1.device.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(left().await, vec![2, 3]);
+
+    // The cleanup drops old ones and those of devices that are gone.
+    welcome(4, bob1.device.id, 0).await;
+    rookla_server::api::e2ee::purge_expired(&srv.state)
+        .await
+        .unwrap();
+    assert_eq!(left().await, vec![2]);
+}

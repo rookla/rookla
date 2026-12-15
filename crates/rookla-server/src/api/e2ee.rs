@@ -140,9 +140,14 @@ struct DeviceRow {
 const FRESH: &str = "k.created_at > now() - make_interval(days => 60)";
 const _: () = assert!(limits::KEY_PACKAGE_MAX_AGE_DAYS == 60, "update FRESH");
 
+/// How long a welcome waits for its device. A device that stays away longer
+/// joins with an external commit instead.
+const WELCOME_RETENTION_DAYS: i32 = 180;
+
 /// Deletes expired one-time key packages (expired last-resort packages stay
-/// until the device replaces them, but are no longer handed out) and old
-/// tombstones, also those of deleted channels.
+/// until the device replaces them, but are no longer handed out), old
+/// tombstones, also those of deleted channels, and welcomes that no device
+/// will fetch: those of deleted local devices and old ones.
 pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
     let packages = sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM key_packages k WHERE NOT k.last_resort AND NOT ({FRESH})"
@@ -157,7 +162,16 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
     .bind(limits::TOMBSTONE_RETENTION_DAYS as i32)
     .execute(&state.db)
     .await?;
-    Ok(packages.rows_affected() + tombstones.rows_affected())
+    let welcomes = sqlx::query(
+        "DELETE FROM mls_welcomes w
+         WHERE w.created_at < now() - make_interval(days => $1)
+            OR (EXISTS (SELECT 1 FROM users u WHERE u.id = w.user_id AND u.home_server IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id))",
+    )
+    .bind(WELCOME_RETENTION_DAYS)
+    .execute(&state.db)
+    .await?;
+    Ok(packages.rows_affected() + tombstones.rows_affected() + welcomes.rows_affected())
 }
 
 /// Runs [`purge_expired`] every few hours.
@@ -393,14 +407,22 @@ async fn delete_device(
     AuthUser(me): AuthUser,
     Path(device_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
+    let mut tx = state.db.begin().await?;
     let deleted = sqlx::query("DELETE FROM devices WHERE id = $1 AND user_id = $2")
         .bind(db_id(device_id))
         .bind(db_id(me))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     if deleted.rows_affected() == 0 {
         return Err(ApiError::not_found("device"));
     }
+    // Its welcomes (here; those on other servers expire there).
+    sqlx::query("DELETE FROM mls_welcomes WHERE user_id = $1 AND device_id = $2")
+        .bind(db_id(me))
+        .bind(db_id(device_id))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     state
         .bus
         .publish(Topic::User(me), ServerEvent::DevicesUpdate);

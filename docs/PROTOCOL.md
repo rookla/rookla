@@ -761,7 +761,9 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   up with `/mls/deleted` from a stored cursor. Whoever deletes a message
   also deletes the edits of it that their client knows.
 - Welcomes are stored per recipient device and announced with the gateway
-  event `MLS_WELCOME`.
+  event `MLS_WELCOME`. Removing a device deletes its welcomes; welcomes of
+  devices that no longer exist and those older than 180 days are purged
+  (such a device joins with an external commit instead).
 
 ### Joining and membership
 
