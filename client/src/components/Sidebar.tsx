@@ -33,6 +33,7 @@ import { ackChannel } from "../store/notifications";
 import { NotificationSettingsModal, setMuted } from "./NotificationSettings";
 import { UserMenuItems } from "./UserMenu";
 import { closeDm } from "../store/privacy";
+import { closeUnreachableDm, useClosedRemoteDms } from "../store/remoteDms";
 import { useVoice } from "../store/voice";
 
 /** Mark as read, mute and notification settings of a text channel or DM. */
@@ -621,18 +622,27 @@ function DirectMessages() {
   const [open, setOpen] = useState(false);
   const list = Object.values(dms).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1));
   const statuses = useSession((s) => s.statuses);
+  const failures = useSession((s) => s.remoteFailures);
+  const retryRemote = useSession((s) => s.retryRemote);
+  const closedRemote = useClosedRemoteDms();
   // DMs on other servers that haven't loaded yet (once connected, one that
   // isn't listed is closed).
-  const pending = remoteDms.filter(
-    (d) => !(keyOf(d.server, d.channel_id) in dms) && statuses[d.server] !== "connected",
-  );
+  const pending = remoteDms.filter((d) => {
+    const key = keyOf(d.server, d.channel_id);
+    return !(key in dms) && !(key in closedRemote) && statuses[d.server] !== "connected";
+  });
 
   async function openPending(server: string, channelId: string) {
+    // Unreachable: the notice above the list says so, just try again.
+    if (failures[server]) {
+      retryRemote(server);
+      return;
+    }
     try {
       await connectRemote(server);
       select("@me", keyOf(server, channelId));
-    } catch (err) {
-      await alertDialog(t("common.error"), errorText(t, err));
+    } catch {
+      retryRemote(server);
     }
   }
 
@@ -663,7 +673,7 @@ function DirectMessages() {
             );
           })}
           {pending.map((d) => (
-            <li key={keyOf(d.server, d.channel_id)}>
+            <li key={keyOf(d.server, d.channel_id)} className="channel-item">
               <button
                 type="button"
                 title={t("sidebar.remoteDm", { server: d.server })}
@@ -671,7 +681,18 @@ function DirectMessages() {
               >
                 <Avatar name={d.with_display_name} size={24} />
                 {d.with_display_name}
-                <span className="muted small">{t("common.loading")}</span>
+                <span className="muted small">
+                  {failures[d.server] ? t("sidebar.remoteDmOffline") : t("common.loading")}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="icon-button channel-gear"
+                onClick={() => closeUnreachableDm(d.server, d.channel_id)}
+                aria-label={t("sidebar.closeDm", { name: d.with_display_name })}
+                title={t("sidebar.closeDm", { name: d.with_display_name })}
+              >
+                <Icon name="close" size={14} />
               </button>
             </li>
           ))}

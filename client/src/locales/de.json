@@ -75,6 +75,7 @@
     "directMessages": "Direktnachrichten",
     "newDm": "Neue Nachricht",
     "noDms": "Noch keine Unterhaltungen.",
+    "remoteDmOffline": "Offline",
     "closeDm": "Unterhaltung mit {{name}} schließen",
     "logout": "Abmelden",
     "settings": "Community-Einstellungen",

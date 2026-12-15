@@ -17,6 +17,7 @@ import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
 import { forgetMembers } from "./members";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { forgetPushDevice } from "./push";
+import { clearClosedRemoteDms, trackRemoteDms } from "./remoteDms";
 import { useTyping } from "./typing";
 import { followVoiceMove } from "./voice";
 import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
@@ -211,6 +212,7 @@ export const useSession = create<SessionState>((set, get) => {
     const chat = useChat.getState();
     const reloadAgain = guildToReloadAgain(server, event);
     chat.apply(event, server);
+    trackRemoteDms(api, server, event);
     if (event.t === "READY") cancelGuildReloads(server);
     else if (event.t === "GUILD_DELETE") cancelGuildReloads(server, event.d.id);
     if (event.t === "READY" && server === chat.homeServer) {
@@ -452,7 +454,12 @@ export const useSession = create<SessionState>((set, get) => {
     },
 
     retryRemote: (server) => {
-      set((s) => ({ remoteFailures: { ...s.remoteFailures, [server]: { ...s.remoteFailures[server]!, retryAt: Date.now() } } }));
+      set((s) => ({
+        remoteFailures: {
+          ...s.remoteFailures,
+          [server]: { attempts: 0, message: "", ...s.remoteFailures[server], retryAt: Date.now() },
+        },
+      }));
       ensureRemote(server);
     },
 
@@ -504,6 +511,7 @@ export const useSession = create<SessionState>((set, get) => {
       restoring.clear();
       guildReloads.clear();
       forgetPushDevice();
+      clearClosedRemoteDms();
       for (const server of Object.keys(clients)) forgetMembers(server);
       useChat.getState().reset();
       set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
