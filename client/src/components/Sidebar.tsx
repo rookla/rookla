@@ -15,7 +15,7 @@ import {
 } from "../store/chat";
 import { categoryMove, channelMove, sidebarGroups, sortCategories, type ChannelDrop } from "../store/layout";
 import { GuildMenuItems, GuildModals, guildAbilities, type GuildModal } from "./GuildMenu";
-import { useApiFor, useSession } from "../store/session";
+import { useApiFor, useSession, type RemoteFailure } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { CreateCategoryModal, NewDmModal } from "./modals/GuildModals";
@@ -33,7 +33,7 @@ import { ackChannel } from "../store/notifications";
 import { NotificationSettingsModal, setMuted } from "./NotificationSettings";
 import { UserMenuItems } from "./UserMenu";
 import { closeDm } from "../store/privacy";
-import { closeUnreachableDm, useClosedRemoteDms } from "../store/remoteDms";
+import { closeUnreachableDm, useClosedRemoteDms, useUnreachableMatters } from "../store/remoteDms";
 import { useVoice } from "../store/voice";
 
 /** Mark as read, mute and notification settings of a text channel or DM. */
@@ -705,7 +705,6 @@ function DirectMessages() {
 
 /** Other servers that can't be reached right now. */
 function RemoteFailures() {
-  const { t } = useTranslation();
   const failures = useSession((s) => s.remoteFailures);
   const retry = useSession((s) => s.retryRemote);
   const entries = Object.entries(failures);
@@ -713,14 +712,30 @@ function RemoteFailures() {
   return (
     <ul className="remote-failures">
       {entries.map(([server, f]) => (
-        <li key={server} className="connection status-closed" title={f.message}>
-          {f.retryAt === null ? t("status.remoteGaveUp", { server }) : t("status.remoteRetrying", { server })}{" "}
-          <button type="button" className="link-button" onClick={() => retry(server)}>
-            {t("status.retryNow")}
-          </button>
-        </li>
+        <RemoteFailureItem key={server} server={server} failure={f} retry={retry} />
       ))}
     </ul>
+  );
+}
+
+function RemoteFailureItem({
+  server,
+  failure,
+  retry,
+}: {
+  server: string;
+  failure: RemoteFailure;
+  retry: (server: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (!useUnreachableMatters(server)) return null;
+  return (
+    <li className="connection status-closed" title={failure.message}>
+      {failure.retryAt === null ? t("status.remoteGaveUp", { server }) : t("status.remoteRetrying", { server })}{" "}
+      <button type="button" className="link-button" onClick={() => retry(server)}>
+        {t("status.retryNow")}
+      </button>
+    </li>
   );
 }
 

@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { Channel, ServerEvent } from "../api/types";
 import { keyOf, useChat } from "./chat";
-import { clearClosedRemoteDms, closeUnreachableDm, trackRemoteDms, useClosedRemoteDms } from "./remoteDms";
+import {
+  clearClosedRemoteDms,
+  closeUnreachableDm,
+  trackRemoteDms,
+  unreachableMatters,
+  useClosedRemoteDms,
+} from "./remoteDms";
 
 const HOME = "home.example";
 const REMOTE = "remote.example";
@@ -72,5 +78,20 @@ describe("closed remote DMs", () => {
     closeUnreachableDm(REMOTE, "20");
     trackRemoteDms(api, HOME, ready([]));
     expect(Object.keys(useClosedRemoteDms.getState())).toEqual([keyOf(REMOTE, "20")]);
+  });
+
+  it("doesn't report an unreachable server that only hosts closed DMs", () => {
+    const matters = () => unreachableMatters(REMOTE);
+    expect(matters()).toBe(true);
+    closeUnreachableDm(REMOTE, "20");
+    expect(matters()).toBe(true);
+    closeUnreachableDm(REMOTE, "21");
+    expect(matters()).toBe(false);
+    // A guild there counts too.
+    apply(api, REMOTE, {
+      t: "GUILD_CREATE",
+      d: { id: "100", name: "G", owner_id: "1", created_at: "", roles: [], my_permissions: "0", channels: [] },
+    });
+    expect(matters()).toBe(true);
   });
 });
