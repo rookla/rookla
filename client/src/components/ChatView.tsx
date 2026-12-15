@@ -249,6 +249,8 @@ function MessageItem({
       ? t("e2ee.decrypting")
       : display.problem === "before_join"
         ? t("e2ee.beforeJoin")
+      : display.problem === "not_in_backup"
+        ? t("e2ee.notInBackup")
       : display.problem === "sender_mismatch"
         ? t("e2ee.senderMismatch")
       : display.problem === "franking_mismatch"
@@ -420,6 +422,7 @@ export function ChatView() {
   const decrypted = useE2ee((s) => s.decrypted);
   const backupLocked = useE2ee((s) => !!s.backup.info && !s.backup.hasKey);
   const hasBackupKey = useE2ee((s) => s.backup.hasKey);
+  const backupSearched = useE2ee((s) => !!channel && hasBackupKey && !!s.backupSearched[channel.key]);
   const e2eeReady = e2eeStatus === "ready" && channelStatus?.status === "ready";
   const changed = useChangedContacts(encrypted ? channel?.key : undefined, me?.handle);
   const guildKey = channel?.guild_id ? keyOf(channel.server, channel.guild_id) : null;
@@ -706,8 +709,9 @@ export function ChatView() {
   // Messages from before this device joined can't be decrypted by MLS;
   // only the key backup has them.
   const joinedAt = channelStatus?.joinedAt;
+  const beforeJoin = backupSearched ? "not_in_backup" : "before_join";
   const items = resolveMessages(history?.items ?? [], (id) => decrypted[keyOf(channel.server, id)]).map((d) =>
-    d.problem === "pending" && joinedAt && BigInt(d.message.id) < BigInt(joinedAt) ? { ...d, problem: "before_join" } : d,
+    d.problem === "pending" && joinedAt && BigInt(d.message.id) < BigInt(joinedAt) ? { ...d, problem: beforeJoin } : d,
   );
   const composerBlocked = peerBlocked
     ? t("privacy.youBlocked")

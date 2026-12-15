@@ -814,6 +814,7 @@
     "frankingMismatch": "This message was sent in a way that would make reports of it unverifiable, so it is hidden.",
     "reportHint": "This message is end-to-end encrypted. The text above is sent with your report, together with a key that proves the author sent it, so moderators can read and trust it.",
     "beforeJoin": "Sent before this device joined the conversation.",
+    "notInBackup": "Sent before this device joined the conversation, and not in your key backup.",
     "thisDeviceLabel": "This device",
     "enableConfirmChannel": "From now on, messages in this channel are end-to-end encrypted. This cannot be undone. Earlier messages stay unencrypted. Members who join later can only read messages sent after they joined, and the channel is limited to 200 devices."
   },

@@ -104,6 +104,8 @@ interface E2eeState {
   ownUnknown: Device[];
   /** MLS epoch of each joined channel group, by channel key (calls re-key on change). */
   epochs: Record<Key, number>;
+  /** Channels whose key backup was searched completely, by channel key. */
+  backupSearched: Record<Key, true>;
 }
 
 const initial: E2eeState = {
@@ -117,6 +119,7 @@ const initial: E2eeState = {
   channelKeys: {},
   ownUnknown: [],
   epochs: {},
+  backupSearched: {},
 };
 
 export const useE2ee = create<E2eeState>(() => initial);
@@ -1142,6 +1145,7 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
       }
       restoreFrom.delete(channel.key);
       restored.add(channel.key);
+      useE2ee.setState((s) => ({ backupSearched: { ...s.backupSearched, [channel.key]: true } }));
     } catch (err) {
       console.warn("[e2ee] backup restore failed", err);
       // An empty cursor starts again from the newest page.
@@ -1479,7 +1483,7 @@ export async function setupBackup(): Promise<string> {
   const info = await rest.createBackup(c.home, c.wasm.recoveryKeyCheck(recovery));
   await c.store.put("recovery", recovery);
   c.recoveryKey = recovery;
-  useE2ee.setState({ backup: { info, hasKey: true } });
+  useE2ee.setState({ backup: { info, hasKey: true }, backupSearched: {} });
   void backfill();
   void syncTrust();
   return recovery;
@@ -1504,7 +1508,7 @@ export async function enterRecoveryKey(input: string): Promise<boolean> {
   restored.clear();
   restoreFrom.clear();
   clearRestoreRetries();
-  useE2ee.setState({ backup: { info, hasKey: true } });
+  useE2ee.setState({ backup: { info, hasKey: true }, backupSearched: {} });
   void backfill();
   void syncTrust();
   return true;
@@ -1524,7 +1528,7 @@ export async function disableBackup(): Promise<void> {
   await rest.deleteBackup(c.home);
   await c.store.delete("recovery");
   c.recoveryKey = null;
-  useE2ee.setState({ backup: { info: null, hasKey: false } });
+  useE2ee.setState({ backup: { info: null, hasKey: false }, backupSearched: {} });
 }
 
 // ---------------------------------------------------------- verification

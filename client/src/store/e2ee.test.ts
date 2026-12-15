@@ -332,6 +332,20 @@ describe("key backup", () => {
       // Done: no second pass.
       e2ee.restoreHistory(channel, [{ id: "6001", encrypted: { kind: "application" } } as unknown as Message]);
       expect(restoreCalls()).toHaveLength(13);
+      expect(e2ee.useE2ee.getState().backupSearched[channelKey]).toBe(true);
+    });
+
+    it("marks a channel searched only after a complete pass", async () => {
+      await startWithBackup();
+      vi.mocked(rest.backupEntries).mockImplementation(async (_api, _server, channelId, before) => {
+        if (channelId !== "5") return [];
+        if (before) throw new TypeError("network error");
+        return page(1000, 500);
+      });
+      e2ee.restoreHistory(channel, missing);
+      await vi.waitFor(() => expect(restoreCalls()).toHaveLength(2));
+      await vi.waitFor(() => expect(e2ee.useE2ee.getState().decrypted["chat.test|501"]).toBeTruthy());
+      expect(e2ee.useE2ee.getState().backupSearched[channelKey]).toBeUndefined();
     });
 
     it("continues after a failed page instead of giving up", async () => {
