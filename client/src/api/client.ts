@@ -411,8 +411,11 @@ export class ApiClient {
   unassignRole = (guildId: string, userId: string, roleId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/members/${userId}/roles/${roleId}`);
 
-  /** `user_limit` 0 removes a voice channel's limit. */
-  updateChannel = (channelId: string, patch: { name?: string; topic?: string; user_limit?: number }) =>
+  /** `user_limit` 0 removes a voice channel's limit, `bitrate` 0 its bitrate. */
+  updateChannel = (
+    channelId: string,
+    patch: { name?: string; topic?: string; user_limit?: number; bitrate?: number },
+  ) =>
     this.request<Channel>("PATCH", `/channels/${channelId}`, patch);
   setOverwrite = (channelId: string, targetId: string, kind: OverwriteKind, allow: string, deny: string) =>
     this.request<Channel>("PUT", `/channels/${channelId}/overwrites/${targetId}`, { kind, allow, deny });

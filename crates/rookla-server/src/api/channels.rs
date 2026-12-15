@@ -54,8 +54,25 @@ fn normalize_user_limit(raw: u16) -> ApiResult<Option<i16>> {
     }
 }
 
+/// A voice channel's audio bitrate in kbps: 0 means the client default.
+fn normalize_bitrate(raw: u16) -> ApiResult<Option<i16>> {
+    match raw {
+        0 => Ok(None),
+        n if (limits::VOICE_BITRATE_MIN..=limits::VOICE_BITRATE_MAX).contains(&n) => {
+            Ok(Some(n as i16))
+        }
+        _ => Err(ApiError::bad_request(
+            "invalid_field",
+            "bitrate is out of range",
+        )),
+    }
+}
+
 fn voice_only() -> ApiError {
-    ApiError::bad_request("invalid_field", "only voice channels have a user limit")
+    ApiError::bad_request(
+        "invalid_field",
+        "only voice channels have a user limit or bitrate",
+    )
 }
 
 pub async fn create(
@@ -84,17 +101,22 @@ pub async fn create(
         Some(n) => normalize_user_limit(n)?,
         None => None,
     };
+    let bitrate = match req.bitrate {
+        Some(n) if n > 0 && kind != KIND_VOICE => return Err(voice_only()),
+        Some(n) => normalize_bitrate(n)?,
+        None => None,
+    };
     if let Some(category) = req.category_id {
         check_categories(&state, guild_id, &[db_id(category)]).await?;
     }
 
     // At the end of its category (or of the uncategorized channels).
     let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
-        "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit, category_id)
+        "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit, category_id, bitrate)
          VALUES ($1, $2, $3, $4, $5,
                  (SELECT COALESCE(max(position) + 1, 0) FROM channels
                   WHERE guild_id = $3 AND category_id IS NOT DISTINCT FROM $7),
-                 $6, $7)
+                 $6, $7, $8)
          RETURNING {CHANNEL_COLUMNS}"
     )))
     .bind(db_id(state.ids.next()))
@@ -104,6 +126,7 @@ pub async fn create(
     .bind(topic)
     .bind(user_limit)
     .bind(req.category_id.map(db_id))
+    .bind(bitrate)
     .fetch_one(&state.db)
     .await?;
 
@@ -252,6 +275,11 @@ pub async fn update(
         Some(n) => (true, normalize_user_limit(n)?),
         None => (false, None),
     };
+    let (set_bitrate, bitrate) = match req.bitrate {
+        Some(n) if n > 0 && current.kind != KIND_VOICE => return Err(voice_only()),
+        Some(n) => (true, normalize_bitrate(n)?),
+        None => (false, None),
+    };
     let name = req.name.as_deref().map(normalize_name).transpose()?;
     // An empty topic clears it.
     let (set_topic, topic) = match req.topic.as_deref() {
@@ -263,7 +291,8 @@ pub async fn update(
         "UPDATE channels SET name = COALESCE($2, name),
                              topic = CASE WHEN $3 THEN $4 ELSE topic END,
                              position = COALESCE($5, position),
-                             user_limit = CASE WHEN $6 THEN $7 ELSE user_limit END
+                             user_limit = CASE WHEN $6 THEN $7 ELSE user_limit END,
+                             bitrate = CASE WHEN $8 THEN $9 ELSE bitrate END
          WHERE id = $1 RETURNING {CHANNEL_COLUMNS}"
     )))
     .bind(db_id(channel_id))
@@ -273,6 +302,8 @@ pub async fn update(
     .bind(req.position)
     .bind(set_limit)
     .bind(user_limit)
+    .bind(set_bitrate)
+    .bind(bitrate)
     .fetch_one(&state.db)
     .await?;
 

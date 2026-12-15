@@ -330,6 +330,7 @@ pub struct ChannelRow {
     pub position: i32,
     pub encrypted: bool,
     pub user_limit: Option<i16>,
+    pub bitrate: Option<i16>,
     pub category_id: Option<i64>,
 }
 
@@ -338,7 +339,7 @@ pub const KIND_DM: i16 = 1;
 pub const KIND_VOICE: i16 = 2;
 
 pub const CHANNEL_COLUMNS: &str =
-    "id, kind, guild_id, name, topic, position, encrypted, user_limit, category_id";
+    "id, kind, guild_id, name, topic, position, encrypted, user_limit, bitrate, category_id";
 
 /// How the requesting user can access a channel.
 pub enum ChannelAccess {
@@ -491,6 +492,7 @@ pub fn channel_from_row(
         my_permissions,
         encrypted: row.encrypted,
         user_limit: row.user_limit.map(|l| l as u16),
+        bitrate: row.bitrate.map(|b| b as u16),
     }
 }
 

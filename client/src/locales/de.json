@@ -278,7 +278,11 @@
       "userLimit": "Nutzerlimit",
       "noLimit": "Kein Limit",
       "category": "Kategorie",
-      "noCategory": "Keine Kategorie"
+      "noCategory": "Keine Kategorie",
+      "bitrate": "Audio-Bitrate",
+      "bitrateDefault": "Standard (48 kbps)",
+      "kbps": "{{kbps}} kbps",
+      "bitrateHint": "Höher klingt besser (z. B. für Musik), braucht aber bei allen im Kanal mehr Bandbreite."
     },
     "roles": {
       "name": "Rollenname",
@@ -760,7 +764,27 @@
       "off": "Dein Mikrofon wird ungefiltert übertragen, z. B. für Musik oder ein Studiomikrofon.",
       "standard": "Der eingebaute Filter des Browsers. Entfernt gleichmäßiges Rauschen wie Lüfter.",
       "strong": "Filtert zusätzlich Tippen, Klicks und Straßenlärm. Läuft auf diesem Gerät und braucht etwas mehr CPU."
-    }
+    },
+    "cameraQuality": "Kameraqualität",
+    "cameraQualities": {
+      "360p": "Niedrig (360p)",
+      "720p": "Standard (720p)",
+      "1080p": "Hoch (1080p)"
+    },
+    "screenQuality": "Qualität der Bildschirmfreigabe",
+    "screenQualities": {
+      "detail": "Scharfer Text (1080p, 15 fps)",
+      "smooth": "Flüssig (720p, 30 fps)",
+      "high": "Scharf und flüssig (1080p, 30 fps)"
+    },
+    "screenQualityHints": {
+      "detail": "Am besten für Dokumente, Code und Webseiten.",
+      "smooth": "Am besten für Spiele und Videos bei langsamerer Verbindung.",
+      "high": "Für Spiele und Videos. Braucht einen schnellen Upload."
+    },
+    "screenQualityNextTime": "Gilt ab der nächsten Bildschirmfreigabe.",
+    "dataSaver": "Datensparmodus",
+    "dataSaverHint": "Kameras der anderen in niedriger Qualität empfangen. Bildschirmfreigaben bleiben scharf."
   },
   "e2ee": {
     "intro": "Direktnachrichten sind Ende-zu-Ende-verschlüsselt: Nur die Geräte der Personen im Gespräch können sie lesen. Nicht einmal die Server.",

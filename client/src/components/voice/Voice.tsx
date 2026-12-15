@@ -13,8 +13,10 @@ import {
   listDevices,
   loadDevices,
   useVoice,
+  type CameraQuality,
   type InputMode,
   type NoiseSuppression,
+  type ScreenQuality,
   type VoiceDevices,
   type VoiceParticipant,
 } from "../../store/voice";
@@ -53,6 +55,14 @@ export function useVoiceLifecycle() {
   useEffect(() => {
     if (channelGone) void useVoice.getState().leave();
   }, [channelGone]);
+
+  // The channel's audio bitrate, also when an admin changes it during the call.
+  const bitrate = useChat((s) =>
+    guildKey && guildKey !== "@me" ? s.guilds[guildKey]?.channels.find((c) => c.key === channelKey)?.bitrate : undefined,
+  );
+  useEffect(() => {
+    void useVoice.getState().setBitrate(bitrate ?? null);
+  }, [bitrate]);
 
   useEffect(() => () => void useVoice.getState().leave(), []);
 
@@ -1072,6 +1082,57 @@ function InputSettingsFields() {
   );
 }
 
+function VideoSettingsFields() {
+  const { t } = useTranslation();
+  const video = useVoice((s) => s.video);
+  const setVideo = useVoice((s) => s.setVideo);
+  const screenEnabled = useVoice((s) => s.screenEnabled);
+  return (
+    <>
+      <label>
+        {t("voice.cameraQuality")}
+        <select
+          value={video.camera}
+          onChange={(e) => void setVideo({ ...video, camera: e.target.value as CameraQuality })}
+        >
+          {(["360p", "720p", "1080p"] as CameraQuality[]).map((q) => (
+            <option key={q} value={q}>
+              {t(`voice.cameraQualities.${q}`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <fieldset className="kind-choice">
+        <legend>{t("voice.screenQuality")}</legend>
+        {(["detail", "smooth", "high"] as ScreenQuality[]).map((screen) => (
+          <label key={screen} className="radio">
+            <input
+              type="radio"
+              name="voice-screen-quality"
+              checked={video.screen === screen}
+              onChange={() => void setVideo({ ...video, screen })}
+            />
+            {t(`voice.screenQualities.${screen}`)}
+          </label>
+        ))}
+      </fieldset>
+      <p className="muted small">
+        {t(`voice.screenQualityHints.${video.screen}`)}
+        {screenEnabled && ` ${t("voice.screenQualityNextTime")}`}
+      </p>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={video.dataSaver}
+          onChange={(e) => void setVideo({ ...video, dataSaver: e.target.checked })}
+        />
+        {t("voice.dataSaver")}
+      </label>
+      <p className="muted small">{t("voice.dataSaverHint")}</p>
+    </>
+  );
+}
+
 /** Devices and input mode; in the voice controls and the account dialog. */
 export function VoiceSettingsFields() {
   const { t } = useTranslation();
@@ -1120,6 +1181,7 @@ export function VoiceSettingsFields() {
         onChange={change}
       />
       <InputSettingsFields />
+      <VideoSettingsFields />
     </>
   );
 }

@@ -109,7 +109,7 @@ describe("voice", () => {
     expect(useVoice.getState().encryption).toBe("e2ee");
     expect(setEpochKey).toHaveBeenCalledWith(expect.any(Uint8Array), 3);
     // Encryption is on before any media can flow.
-    expect(lk.createRoom.mock.calls[0]?.[3]).toBeDefined();
+    expect(lk.createRoom.mock.calls[0]?.[4]).toBeDefined();
     expect(room.setE2EEEnabled).toHaveBeenCalledWith(true);
     expect(room.setE2EEEnabled.mock.invocationCallOrder[0]).toBeLessThan(room.connect.mock.invocationCallOrder[0]!);
 
@@ -149,5 +149,18 @@ describe("voice", () => {
     lk.createRoom.mockReturnValue(unreachable);
     await join(voice, "a|1", api);
     expect(useVoice.getState().error).toMatchObject({ code: "voice_connect_failed" });
+  });
+
+  it("joins with the channel's bitrate and my video settings", async () => {
+    const music = { key: "a|70", server: "a", id: "70", kind: "voice", name: "music", bitrate: 96 } as unknown as ChannelEntry;
+    const api = { joinVoice: vi.fn(() => Promise.resolve(listener)) } as unknown as ApiClient;
+    lk.callEncryption.mockReturnValue(null);
+    lk.createRoom.mockClear();
+    lk.createRoom.mockReturnValue(fakeRoom());
+    const video = { camera: "1080p", screen: "smooth", dataSaver: true } as const;
+    useVoice.setState({ video });
+    await join(music, "a|1", api);
+    expect(lk.createRoom.mock.calls[0]?.[2]).toEqual({ video, bitrate: 96 });
+    await useVoice.getState().leave();
   });
 });

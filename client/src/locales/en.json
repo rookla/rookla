@@ -278,7 +278,11 @@
       "userLimit": "User limit",
       "noLimit": "No limit",
       "category": "Category",
-      "noCategory": "No category"
+      "noCategory": "No category",
+      "bitrate": "Audio bitrate",
+      "bitrateDefault": "Standard (48 kbps)",
+      "kbps": "{{kbps}} kbps",
+      "bitrateHint": "Higher sounds better (e.g. for music) but needs more bandwidth from everyone in the channel."
     },
     "roles": {
       "name": "Role name",
@@ -760,7 +764,27 @@
       "off": "Your microphone is sent unfiltered, e.g. for music or a studio microphone.",
       "standard": "The browser's built-in filter. Removes steady noise like fans.",
       "strong": "Also filters typing, clicks and street noise. Runs on this device and uses a little more CPU."
-    }
+    },
+    "cameraQuality": "Camera quality",
+    "cameraQualities": {
+      "360p": "Low (360p)",
+      "720p": "Standard (720p)",
+      "1080p": "High (1080p)"
+    },
+    "screenQuality": "Screen share quality",
+    "screenQualities": {
+      "detail": "Sharp text (1080p, 15 fps)",
+      "smooth": "Smooth (720p, 30 fps)",
+      "high": "Sharp and smooth (1080p, 30 fps)"
+    },
+    "screenQualityHints": {
+      "detail": "Best for documents, code and websites.",
+      "smooth": "Best for games and videos on a slower connection.",
+      "high": "For games and videos. Needs a fast upload."
+    },
+    "screenQualityNextTime": "Applies the next time you share your screen.",
+    "dataSaver": "Data saver",
+    "dataSaverHint": "Receive other people's cameras in low quality. Screen shares stay sharp."
   },
   "e2ee": {
     "intro": "Direct messages are end-to-end encrypted: only the devices of the people in a conversation can read them. Not even the servers can.",

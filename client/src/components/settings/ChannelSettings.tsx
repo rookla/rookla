@@ -33,6 +33,9 @@ function useAction() {
   return { error, busy, run };
 }
 
+/** Audio bitrates (kbps) to choose for a voice channel; 0 = the client default (48). */
+const BITRATE_CHOICES = [0, 16, 24, 32, 64, 96, 128];
+
 function applyChannel(channel: Channel, server: string) {
   // An overwrite edit can hide the channel from its editor; the server then
   // omits my_permissions, so check for undefined as well as null.
@@ -59,6 +62,7 @@ function Overview({
   const [name, setName] = useState(channel.name ?? "");
   const [topic, setTopic] = useState(channel.topic ?? "");
   const [limit, setLimit] = useState(channel.user_limit ?? 0);
+  const [bitrate, setBitrate] = useState(channel.bitrate ?? 0);
   const currentCategory = guild.categories.some((c) => c.id === channel.category_id) ? channel.category_id! : "";
   const [category, setCategory] = useState(currentCategory);
   const voice = channel.kind === "voice";
@@ -66,7 +70,7 @@ function Overview({
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const patch = voice ? { name, topic, user_limit: limit } : { name, topic };
+    const patch = voice ? { name, topic, user_limit: limit, bitrate } : { name, topic };
     void run(async () => {
       applyChannel(await api.updateChannel(channel.id, patch), channel.server);
       if (category !== currentCategory) {
@@ -137,6 +141,19 @@ function Overview({
             />
             <span className="limit-value">{limit ? limit : t("settings.channel.noLimit")}</span>
           </span>
+        </label>
+      )}
+      {voice && (
+        <label>
+          {t("settings.channel.bitrate")}
+          <select value={bitrate} disabled={!canManage} onChange={(e) => setBitrate(Number(e.target.value))}>
+            {(BITRATE_CHOICES.includes(bitrate) ? BITRATE_CHOICES : [...BITRATE_CHOICES, bitrate].sort((a, b) => a - b)).map((kbps) => (
+              <option key={kbps} value={kbps}>
+                {kbps ? t("settings.channel.kbps", { kbps }) : t("settings.channel.bitrateDefault")}
+              </option>
+            ))}
+          </select>
+          <span className="muted small">{t("settings.channel.bitrateHint")}</span>
         </label>
       )}
       {error && <p className="error">{error}</p>}

@@ -37,6 +37,9 @@ pub mod limits {
     pub const SEARCH_LIMIT_MAX: u32 = 50;
     /// Highest user limit of a voice channel.
     pub const VOICE_USER_LIMIT_MAX: u16 = 99;
+    /// Range of a voice channel's audio bitrate in kbps.
+    pub const VOICE_BITRATE_MIN: u16 = 8;
+    pub const VOICE_BITRATE_MAX: u16 = 128;
     /// Guilds up to this size are loaded completely by clients.
     pub const MEMBER_LIST_FULL_MAX: u64 = 1000;
     pub const MEMBER_SEARCH_MAX: i64 = 25;
@@ -177,6 +180,10 @@ pub struct Channel {
     /// Members with MOVE_MEMBERS may join a full channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_limit: Option<u16>,
+    /// Voice channels: audio bitrate in kbps that clients send with;
+    /// `None` = the client default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u16>,
 }
 
 /// A named group of channels in a guild sidebar.
@@ -544,6 +551,11 @@ pub struct CreateChannelRequest {
     /// or 0 = no limit.
     #[serde(default)]
     pub user_limit: Option<u16>,
+    /// Voice channels only: audio bitrate in kbps,
+    /// [`limits::VOICE_BITRATE_MIN`] to [`limits::VOICE_BITRATE_MAX`];
+    /// omitted or 0 = the client default.
+    #[serde(default)]
+    pub bitrate: Option<u16>,
     /// Category to put the channel in (at its end).
     #[serde(default)]
     pub category_id: Option<Snowflake>,
@@ -557,6 +569,9 @@ pub struct UpdateChannelRequest {
     /// Voice channels only; 0 removes the limit.
     #[serde(default)]
     pub user_limit: Option<u16>,
+    /// Voice channels only; 0 returns to the client default.
+    #[serde(default)]
+    pub bitrate: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

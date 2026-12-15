@@ -811,6 +811,81 @@ async fn user_limit(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn bitrate(db: PgPool) {
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+    let channels = format!("/guilds/{}/channels", s.guild);
+
+    // Only voice channels have a bitrate, and only from 8 to 128 kbps.
+    for body in [
+        json!({"name":"t", "bitrate": 64}),
+        json!({"name":"v", "kind":"voice", "bitrate": 4}),
+        json!({"name":"v", "kind":"voice", "bitrate": 129}),
+    ] {
+        let (status, _) = srv
+            .call(Method::POST, &channels, Some(&owner.token), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/channels/{}", s.text),
+            Some(&owner.token),
+            Some(json!({"bitrate": 64})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let music: Channel = srv
+        .ok(
+            Method::POST,
+            &channels,
+            &owner.token,
+            Some(json!({"name":"Music", "kind":"voice", "bitrate": 128})),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(music.bitrate, Some(128));
+    let path = format!("/channels/{}", music.id);
+
+    // Members without MANAGE_CHANNELS can't change it.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&bob.token),
+            Some(json!({"bitrate": 8})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Other edits keep it; 0 returns to the client default.
+    let renamed: Channel = srv
+        .ok(
+            Method::PATCH,
+            &path,
+            &owner.token,
+            Some(json!({"name":"Jam"})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(renamed.bitrate, Some(128));
+    let default: Channel = srv
+        .ok(
+            Method::PATCH,
+            &path,
+            &owner.token,
+            Some(json!({"bitrate": 0})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(default.bitrate, None);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn move_members(db: PgPool) {
     let (srv, _mock) = spawn_voice(db).await;
     let owner = srv.register("owner").await;

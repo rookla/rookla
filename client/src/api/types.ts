@@ -118,6 +118,8 @@ export interface Channel {
   encrypted?: boolean;
   /** Voice channels: most users connected at once (absent = no limit). */
   user_limit?: number;
+  /** Voice channels: audio bitrate in kbps (absent = client default). */
+  bitrate?: number;
 }
 
 export type OverwriteKind = "role" | "member";

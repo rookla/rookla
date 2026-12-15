@@ -78,6 +78,31 @@ export function loadInput(): InputSettings {
   }
 }
 
+/** Resolution my camera is sent with. */
+export type CameraQuality = "360p" | "720p" | "1080p";
+
+/** Screen share preset: sharp text (15 fps), smooth (720p, 30 fps) or both (1080p, 30 fps). */
+export type ScreenQuality = "detail" | "smooth" | "high";
+
+export interface VideoSettings {
+  camera: CameraQuality;
+  screen: ScreenQuality;
+  /** Receive other people's cameras in low quality. */
+  dataSaver: boolean;
+}
+
+const VIDEO_KEY = "rookla.voice.video";
+const DEFAULT_VIDEO: VideoSettings = { camera: "720p", screen: "detail", dataSaver: false };
+
+export function loadVideo(): VideoSettings {
+  try {
+    const raw = localStorage.getItem(VIDEO_KEY);
+    return raw ? { ...DEFAULT_VIDEO, ...(JSON.parse(raw) as Partial<VideoSettings>) } : DEFAULT_VIDEO;
+  } catch {
+    return DEFAULT_VIDEO;
+  }
+}
+
 /** Per-person playback volume (0–1), keyed by `server|user id`. */
 const VOLUMES_KEY = "rookla.voice.volumes";
 
@@ -122,6 +147,7 @@ interface VoiceState {
   /** Calls in encrypted channels are end-to-end encrypted (key from the MLS group). */
   encryption: CallEncryptionState;
   input: InputSettings;
+  video: VideoSettings;
   /** Push-to-talk: muted by me, so the key does nothing. */
   pttMuted: boolean;
   /** Push-to-talk: the key is held. */
@@ -137,6 +163,9 @@ interface VoiceState {
   toggleDeafen: () => Promise<void>;
   setDevice: (kind: keyof VoiceDevices, deviceId: string) => Promise<void>;
   setInput: (input: InputSettings) => Promise<void>;
+  setVideo: (video: VideoSettings) => Promise<void>;
+  /** The audio bitrate (kbps) of my channel changed; null = default. */
+  setBitrate: (kbps: number | null) => Promise<void>;
   /** Push-to-talk key pressed or released. */
   setPtt: (active: boolean) => void;
   /** Playback volume (0–1) of a user on the server of my current room. */
@@ -217,6 +246,7 @@ export const useVoice = create<VoiceState>((set, get) => {
     error: null,
 
     input: loadInput(),
+    video: loadVideo(),
     pttMuted: false,
     volumes: loadVolumes(),
 
@@ -252,10 +282,12 @@ export const useVoice = create<VoiceState>((set, get) => {
             return;
           }
         }
-        room = lk.createRoom(loadDevices(), get().input.noise, {
+        const quality = { video: get().video, bitrate: channel.bitrate ?? null };
+        room = lk.createRoom(loadDevices(), get().input.noise, quality, {
           onChange: () => void refresh(),
           noise: () => get().input.noise,
           isDeafened: () => get().deafened,
+          dataSaver: () => get().video.dataSaver,
           volumeOf: (identity) => get().volumeOf(server, identity),
           onDisconnected: (removed) => {
             if (get().room !== room) return;
@@ -368,7 +400,8 @@ export const useVoice = create<VoiceState>((set, get) => {
       const { room, screenEnabled } = get();
       if (!room) return;
       try {
-        await room.localParticipant.setScreenShareEnabled(!screenEnabled, { audio: true });
+        const { capture, publish } = (await loadLiveKit()).screenShareOptions(get().video.screen);
+        await room.localParticipant.setScreenShareEnabled(!screenEnabled, capture, publish);
       } catch (err) {
         // Cancelling the picker is not an error worth showing.
         if (!(err instanceof Error && err.name === "NotAllowedError")) {
@@ -416,6 +449,28 @@ export const useVoice = create<VoiceState>((set, get) => {
           .catch((err: unknown) => set({ error: voiceError("voice_mic_denied", err) }));
       }
       await refresh();
+    },
+
+    setVideo: async (video) => {
+      const before = get().video;
+      saveJson(VIDEO_KEY, video);
+      set({ video });
+      const room = get().room;
+      if (!room) return;
+      const lk = await loadLiveKit();
+      if (before.dataSaver !== video.dataSaver) lk.applyDataSaver(room, video.dataSaver);
+      if (before.camera !== video.camera) {
+        await lk
+          .applyCameraQuality(room, loadDevices(), video.camera)
+          .catch((err: unknown) => set({ error: voiceError("voice_camera_denied", err) }));
+        await refresh();
+      }
+      // A running screen share keeps its preset: sharing again would open the picker.
+    },
+
+    setBitrate: async (kbps) => {
+      const room = get().room;
+      if (room) await (await loadLiveKit()).applyBitrate(room, kbps);
     },
 
     setPtt: (active) => {

@@ -149,7 +149,7 @@ existence is not revealed.
 `color` is `0xRRGGBB` as a number, 0 for none; names show the colour of a
 member's highest coloured role.
 | PUT/DELETE | `/guilds/{id}/members/{user}/roles/{role}` | MANAGE_ROLES |
-| POST   | `/guilds/{id}/channels` `{name, topic?, kind?, user_limit?, category_id?}` (`text` or `voice`; goes to the end of its category) | MANAGE_CHANNELS |
+| POST   | `/guilds/{id}/channels` `{name, topic?, kind?, user_limit?, bitrate?, category_id?}` (`text` or `voice`; goes to the end of its category) | MANAGE_CHANNELS |
 | PATCH  | `/guilds/{id}/channels` `[{id, position, category_id}]` (≤ 500): moves channels; `category_id: null` = uncategorized. Clients send the visible channels of the target group renumbered; hidden channels keep their place. Channels the caller can't see are 404, a missing MANAGE_CHANNELS in any listed channel is 403. Returns the changed channels, sends `CHANNEL_UPDATE` | MANAGE_CHANNELS in each channel |
 | POST   | `/guilds/{id}/categories` `{name}` (≤ 100 chars, ≤ 50 per guild, else 400 `too_many_categories`) | MANAGE_CHANNELS |
 | PATCH  | `/guilds/{id}/categories/{category}` `{name}` | MANAGE_CHANNELS |
@@ -157,7 +157,7 @@ member's highest coloured role.
 | DELETE | `/guilds/{id}/categories/{category}`: its channels move to the end of the uncategorized ones (`CHANNEL_UPDATE` each) | MANAGE_CHANNELS |
 | PUT / DELETE | `/guilds/{id}/icon` (body = PNG/JPEG/GIF/WebP, avatar size limit) → `Guild`; sends `GUILD_UPDATE` | MANAGE_GUILD |
 | GET    | `/guilds/{id}/icon/{hash}` (`Guild.icon`; private, immutable) | member |
-| PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?}` (`user_limit` only for voice channels, 1–99; 0 removes it) | MANAGE_CHANNELS |
+| PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?, bitrate?}` (`user_limit` and `bitrate` only for voice channels: limit 1–99, bitrate 8–128 kbps; 0 removes either) | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
 | DELETE | `/channels/{id}/overwrites/{target}` | MANAGE_ROLES |
@@ -303,6 +303,13 @@ client leaves the old room and connects to the new one, and the server
 ends the old connection when the new one starts (one voice channel per
 user and server). A client that isn't in `from_channel_id` any more
 ignores it. Moves are recorded in the audit log (`voice_move`).
+
+**Bitrate.** A voice channel's `bitrate` (kbps) is the most audio bitrate
+clients send with in that channel; without one they use their default
+(48 kbps). The server doesn't enforce it: it only stores the setting, and
+clients apply it, also to a call in progress when it changes. Video
+quality is chosen by each client (camera resolution, screen share
+preset, receiving cameras in low quality).
 
 Push-to-talk and per-person volume are client-side only: the server sees
 an ordinary microphone track (muted while the key is up) and never learns

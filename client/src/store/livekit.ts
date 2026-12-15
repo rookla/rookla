@@ -12,7 +12,13 @@ import {
   LocalAudioTrack,
   Room,
   RoomEvent,
+  ScreenSharePresets,
   Track,
+  VideoPresets,
+  VideoQuality,
+  type ScreenShareCaptureOptions,
+  type TrackPublishOptions,
+  type VideoPreset,
   type LocalParticipant,
   type LocalTrackPublication,
   type Participant,
@@ -21,7 +27,15 @@ import {
   type RemoteTrackPublication,
 } from "livekit-client";
 
-import type { NoiseSuppression, VoiceDevices, VoiceParticipant, VoiceStatus } from "./voice";
+import type {
+  CameraQuality,
+  NoiseSuppression,
+  ScreenQuality,
+  VideoSettings,
+  VoiceDevices,
+  VoiceParticipant,
+  VoiceStatus,
+} from "./voice";
 
 /** What the store needs to know after any room event. */
 export interface RoomSnapshot {
@@ -39,6 +53,8 @@ export interface RoomHandlers {
   /** The room closed; `removed` if the server kicked us or deleted it. */
   onDisconnected: (removed: boolean) => void;
   isDeafened: () => boolean;
+  /** Receive cameras in low quality. */
+  dataSaver: () => boolean;
   /** Playback volume (0–1) chosen for a remote participant. */
   volumeOf: (identity: string) => number;
   /** The currently chosen noise filter. */
@@ -186,6 +202,80 @@ function capture(noise: NoiseSuppression) {
   return { echoCancellation: true, noiseSuppression: noise !== "off", autoGainControl: true };
 }
 
+/** Microphone bitrate without a channel setting, in kbps (LiveKit's "music" preset). */
+const DEFAULT_KBPS = 48;
+
+const CAMERA_PRESETS: Record<CameraQuality, VideoPreset> = {
+  "360p": VideoPresets.h360,
+  "720p": VideoPresets.h720,
+  "1080p": VideoPresets.h1080,
+};
+
+/**
+ * Screen share presets: sharp text at a low frame rate, or smooth motion
+ * (games, videos) that lowers the resolution rather than the frame rate.
+ */
+const SCREEN_PRESETS: Record<
+  ScreenQuality,
+  { preset: VideoPreset; hint: "detail" | "motion" }
+> = {
+  detail: { preset: ScreenSharePresets.h1080fps15, hint: "detail" },
+  smooth: { preset: ScreenSharePresets.h720fps30, hint: "motion" },
+  high: { preset: ScreenSharePresets.h1080fps30, hint: "motion" },
+};
+
+/** Capture and publish options of a screen share. */
+export function screenShareOptions(quality: ScreenQuality): {
+  capture: ScreenShareCaptureOptions;
+  publish: TrackPublishOptions;
+} {
+  const { preset, hint } = SCREEN_PRESETS[quality];
+  return {
+    capture: { audio: true, resolution: preset.resolution, contentHint: hint },
+    publish: {
+      screenShareEncoding: preset.encoding,
+      ...(hint === "motion" ? { degradationPreference: "maintain-framerate" as const } : {}),
+    },
+  };
+}
+
+/** Sets the microphone bitrate (kbps; null = default), also of a running call. */
+export async function applyBitrate(room: Room, kbps: number | null): Promise<void> {
+  const maxBitrate = (kbps ?? DEFAULT_KBPS) * 1000;
+  (room.options.publishDefaults ??= {}).audioPreset = { maxBitrate };
+  const sender = micTrack(room)?.sender;
+  if (!sender) return;
+  const params = sender.getParameters();
+  if (!params.encodings?.length || params.encodings[0]!.maxBitrate === maxBitrate) return;
+  params.encodings[0]!.maxBitrate = maxBitrate;
+  await sender.setParameters(params).catch((err: unknown) => console.warn("[voice] setting the bitrate failed", err));
+}
+
+/** Changes the camera resolution; a camera that is on is published again with it. */
+export async function applyCameraQuality(room: Room, devices: VoiceDevices, quality: CameraQuality): Promise<void> {
+  const { resolution } = CAMERA_PRESETS[quality];
+  Object.assign((room.options.videoCaptureDefaults ??= {}), { resolution });
+  const local = room.localParticipant;
+  const track = local.getTrackPublication(Track.Source.Camera)?.track;
+  if (!track || !local.isCameraEnabled) return;
+  // Encodings and simulcast layers are chosen when publishing, so a new
+  // resolution needs a new publication, not just a restarted track.
+  await local.unpublishTrack(track);
+  await local.setCameraEnabled(true, { deviceId: devices.videoinput, resolution });
+}
+
+/** Data saver: receive cameras in their lowest quality. */
+function applyReceiveQuality(pub: RemoteTrackPublication, dataSaver: boolean) {
+  if (pub.kind !== Track.Kind.Video || pub.source !== Track.Source.Camera) return;
+  pub.setVideoQuality(dataSaver ? VideoQuality.LOW : VideoQuality.HIGH);
+}
+
+export function applyDataSaver(room: Room, dataSaver: boolean) {
+  for (const p of room.remoteParticipants.values()) {
+    for (const pub of p.videoTrackPublications.values()) applyReceiveQuality(pub, dataSaver);
+  }
+}
+
 /** Load the RNNoise code only when someone turns it on. */
 const loadRnnoise = () => import("./noiseSuppression");
 
@@ -239,6 +329,7 @@ export async function publishMutedMic(room: Room, devices: VoiceDevices, noise: 
 export function createRoom(
   devices: VoiceDevices,
   noise: NoiseSuppression,
+  quality: { video: VideoSettings; bitrate: number | null },
   handlers: RoomHandlers,
   encryption?: CallEncryption,
 ): Room {
@@ -246,7 +337,8 @@ export function createRoom(
     adaptiveStream: true,
     dynacast: true,
     audioCaptureDefaults: { ...capture(noise), deviceId: devices.audioinput },
-    videoCaptureDefaults: { deviceId: devices.videoinput },
+    videoCaptureDefaults: { deviceId: devices.videoinput, resolution: CAMERA_PRESETS[quality.video.camera].resolution },
+    publishDefaults: { audioPreset: { maxBitrate: (quality.bitrate ?? DEFAULT_KBPS) * 1000 } },
     audioOutput: { deviceId: devices.audiooutput },
     ...(encryption ? { encryption } : {}),
   });
@@ -259,6 +351,8 @@ export function createRoom(
         applyVolume(p, handlers.volumeOf(p.identity));
         roomSink(room).appendChild(track.attach());
         if (handlers.isDeafened()) pub.setEnabled(false);
+      } else {
+        applyReceiveQuality(pub, handlers.dataSaver());
       }
       handlers.onChange();
     })
