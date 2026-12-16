@@ -1016,6 +1016,39 @@ button.user-info[aria-expanded="true"] {
   min-width: 0;
 }
 
+.invite-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 18px;
+  border-left: 1px solid var(--border);
+}
+
+.invite-tree-root {
+  padding-left: 0;
+  border-left: none;
+}
+
+.invite-tree summary {
+  cursor: pointer;
+}
+
+.invite-tree summary::marker {
+  color: var(--muted);
+}
+
+.invite-tree-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+/* Leaves line up with the text of folding rows (past the marker). */
+.invite-tree > li > .invite-tree-row {
+  padding-left: 1.1em;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

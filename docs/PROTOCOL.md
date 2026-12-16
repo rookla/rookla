@@ -86,7 +86,7 @@ existence is not revealed.
 | Method | Path             | Body                                     | Result |
 |--------|------------------|------------------------------------------|--------|
 | POST   | `/auth/register` | `username`, `password`, `display_name?`, `invite?` | 201 `TokenResponse` |
-| GET    | `/auth/registration` | – | `{mode}`: `open`, `invite` or `closed` |
+| GET    | `/auth/registration` | – | `{mode, member_invites}`: `mode` is `open`, `invite` or `closed`; `member_invites` = members may create invites |
 | POST   | `/auth/login`    | `username`, `password`, `two_factor_code?`, `new_password?` | `TokenResponse` |
 | POST   | `/auth/refresh`  | `refresh_token`                          | `TokenResponse` |
 | POST   | `/auth/logout`   | `refresh_token`                          | 204 |
@@ -123,6 +123,20 @@ existence is not revealed.
   registration invite code (403 `registration_invite_required` /
   `invalid_registration_invite`). A use is only counted when the account is
   created. Invite links have the form `https://<web client>/?invite=<code>`.
+- Member invites: operators can let members invite people while
+  registration is invite-only (`/admin/member-invites`). Members then create
+  single-use invites (`/registration-invites`, up to 30 days, at most
+  `max_open` open at once, else 409 `invite_limit_reached`; 403
+  `member_invites_disabled` while off). A member's invite only works while
+  member invites are on and its creator is neither suspended nor deleted.
+  Every account created with an invite records its creator
+  (`users.invited_by`), which gives operators the invite tree.
+
+| Method | Path | Body / result |
+|--------|------|---------------|
+| GET    | `/registration-invites` | `{max_open, invites, invited}`: own usable invites and the accounts they created |
+| POST   | `/registration-invites` | `{max_age_secs?}` (default 7 days) → 201 invite (`max_uses` 1, `by_member`) |
+| DELETE | `/registration-invites/{code}` | withdraw an own invite → 204 |
 
 ### Resources
 
@@ -576,6 +590,9 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | GET    | `/admin/registration-invites` | usable registration invites (`code`, `created_by?`, `created_at`, `expires_at?`, `max_uses?`, `uses`) |
 | POST   | `/admin/registration-invites` | `{max_uses?, max_age_secs?}` (1–10000 uses, up to 1 year) → 201 invite |
 | DELETE | `/admin/registration-invites/{code}` | 204 |
+| GET/PUT | `/admin/member-invites` | `{enabled, max_open}` (1–100 open invites per member) |
+| GET    | `/admin/invite-tree` | local accounts with an inviter or invitees: `[{user, invited_by?, created_at, is_admin, suspended, deleted}]`, oldest first |
+| PUT    | `/admin/users/{u}/branch-suspension` `{reason?}` | suspends the user and everyone invited below them, skipping operators → `{suspended}` |
 | GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |
 | GET    | `/admin/users?q=&filter=&offset=` | newest first, 50 per page; `q` = username prefix or part of the display name; `filter` = `all`/`local`/`remote`/`suspended` |
 | GET    | `/admin/guilds?q=&offset=` | guilds hosted here, newest first, 50 per page, with owner and member/channel/message/storage counts |

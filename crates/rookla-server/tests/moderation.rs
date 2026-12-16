@@ -1428,6 +1428,302 @@ async fn invite_only_registration(db: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// Registers `username` with `invite` on an invite-only server and returns
+/// (access token, user id).
+async fn register_invited(
+    server: &TestServer,
+    username: &str,
+    invite: &str,
+) -> Result<(String, String), (StatusCode, Value)> {
+    let (status, body) = server
+        .call(
+            Method::POST,
+            "/auth/register",
+            None,
+            Some(json!({ "username": username, "password": "hunter2hunter2", "invite": invite })),
+        )
+        .await;
+    if status != StatusCode::CREATED {
+        return Err((status, body));
+    }
+    Ok((
+        body["access_token"].as_str().unwrap().to_owned(),
+        body["user"]["id"].as_str().unwrap().to_owned(),
+    ))
+}
+
+async fn member_invite(server: &TestServer, token: &str) -> String {
+    let invite: Value = server
+        .ok(
+            Method::POST,
+            "/registration-invites",
+            token,
+            Some(json!({ "max_age_secs": 3600 })),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(invite["max_uses"], 1);
+    assert_eq!(invite["by_member"], true);
+    invite["code"].as_str().unwrap().to_owned()
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn member_invites_and_branch_suspension(db: PgPool) {
+    use rookla_proto::moderation::RegistrationMode;
+    let server = common::spawn_with(db, |c| c.registration = RegistrationMode::Invite).await;
+    sqlx::query("INSERT INTO registration_invites (code, max_uses) VALUES ('first', 1)")
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    let (admin, admin_id) = register_invited(&server, "admin", "first").await.unwrap();
+    let op: Value = server
+        .ok(
+            Method::POST,
+            "/admin/registration-invites",
+            &admin,
+            Some(json!({ "max_uses": 1 })),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (alice, alice_id) = register_invited(&server, "alice", op["code"].as_str().unwrap())
+        .await
+        .unwrap();
+
+    // Off by default.
+    let (_, info) = server
+        .call(Method::GET, "/auth/registration", None, None)
+        .await;
+    assert_eq!(info["member_invites"], false);
+    let (status, body) = server
+        .call(Method::POST, "/registration-invites", Some(&alice), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "member_invites_disabled");
+
+    // Only operators change the setting.
+    let settings = json!({ "enabled": true, "max_open": 2 });
+    let (status, _) = server
+        .call(
+            Method::PUT,
+            "/admin/member-invites",
+            Some(&alice),
+            Some(settings.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call(
+            Method::PUT,
+            "/admin/member-invites",
+            Some(&admin),
+            Some(json!({ "enabled": true, "max_open": 0 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let saved: Value = server
+        .ok(
+            Method::PUT,
+            "/admin/member-invites",
+            &admin,
+            Some(settings.clone()),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(saved, settings);
+    let (_, info) = server
+        .call(Method::GET, "/auth/registration", None, None)
+        .await;
+    assert_eq!(info["member_invites"], true);
+
+    // At most `max_open` open invites at once.
+    let to_bob = member_invite(&server, &alice).await;
+    let to_carol = member_invite(&server, &alice).await;
+    let (status, body) = server
+        .call(Method::POST, "/registration-invites", Some(&alice), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "invite_limit_reached");
+    let (status, _) = server
+        .call(
+            Method::POST,
+            "/registration-invites",
+            Some(&alice),
+            Some(json!({ "max_age_secs": 31 * 24 * 3600 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (bob, bob_id) = register_invited(&server, "bob", &to_bob).await.unwrap();
+    let (_, carol_id) = register_invited(&server, "carol", &to_carol).await.unwrap();
+    let (status, _) = register_invited(&server, "mallory", &to_bob)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::FORBIDDEN, "single-use");
+    let to_dave = member_invite(&server, &bob).await;
+    let (_, dave_id) = register_invited(&server, "dave", &to_dave).await.unwrap();
+
+    // Others can't withdraw an invite; its creator can.
+    let spare = member_invite(&server, &bob).await;
+    let (status, _) = server
+        .call(
+            Method::DELETE,
+            &format!("/registration-invites/{spare}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = server
+        .call(
+            Method::DELETE,
+            &format!("/registration-invites/{spare}"),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let mine: Value = server
+        .ok(
+            Method::GET,
+            "/registration-invites",
+            &alice,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(mine["max_open"], 2);
+    assert_eq!(mine["invites"].as_array().unwrap().len(), 0, "both used");
+    let invited: Vec<&str> = mine["invited"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(invited, [carol_id.as_str(), bob_id.as_str()]);
+
+    // The tree, for operators only.
+    let (status, _) = server
+        .call(Method::GET, "/admin/invite-tree", Some(&alice), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let tree: Vec<Value> = server
+        .ok(
+            Method::GET,
+            "/admin/invite-tree",
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let parent = |id: &str| {
+        tree.iter()
+            .find(|e| e["user"]["id"] == id)
+            .map(|e| e["invited_by"].clone())
+            .unwrap()
+    };
+    assert_eq!(tree.len(), 5);
+    assert_eq!(parent(&admin_id), Value::Null, "invited by the server app");
+    assert_eq!(parent(&alice_id), json!(admin_id));
+    assert_eq!(parent(&bob_id), json!(alice_id));
+    assert_eq!(parent(&carol_id), json!(alice_id));
+    assert_eq!(parent(&dave_id), json!(bob_id));
+    let users: Vec<Value> = server
+        .ok(
+            Method::GET,
+            "/admin/users?q=bob",
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(users[0]["invited_by"]["id"], json!(alice_id));
+
+    // Members' invites stop working while member invites are off.
+    let pending = member_invite(&server, &bob).await;
+    server
+        .ok::<Value>(
+            Method::PUT,
+            "/admin/member-invites",
+            &admin,
+            Some(json!({ "enabled": false, "max_open": 2 })),
+            StatusCode::OK,
+        )
+        .await;
+    let (status, _) = register_invited(&server, "erin", &pending)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call(Method::GET, "/registration-invites", Some(&bob), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    server
+        .ok::<Value>(
+            Method::PUT,
+            "/admin/member-invites",
+            &admin,
+            Some(settings),
+            StatusCode::OK,
+        )
+        .await;
+
+    // Suspending alice's branch: alice, bob, carol, dave; not the operator.
+    let (status, _) = server
+        .call(
+            Method::PUT,
+            &format!("/admin/users/{bob_id}/branch-suspension"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let result: Value = server
+        .ok(
+            Method::PUT,
+            &format!("/admin/users/{alice_id}/branch-suspension"),
+            &admin,
+            Some(json!({ "reason": "spam ring" })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(result["suspended"], 4);
+    let (status, _) = server
+        .call(Method::GET, "/users/@me", Some(&bob), None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "bob's token is rejected");
+    let (status, body) = server
+        .call(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({ "username": "dave", "password": "hunter2hunter2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_suspended");
+    // A suspended member's open invite doesn't work either.
+    let (status, _) = register_invited(&server, "erin", &pending)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    server
+        .ok::<Value>(Method::GET, "/users/@me", &admin, None, StatusCode::OK)
+        .await;
+
+    // Again: nothing left to suspend.
+    let result: Value = server
+        .ok(
+            Method::PUT,
+            &format!("/admin/users/{alice_id}/branch-suspension"),
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(result["suspended"], 0);
+}
+
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn closed_registration(db: PgPool) {
     use rookla_proto::moderation::RegistrationMode;

@@ -255,7 +255,9 @@
     "two_factor_enabled": "Die Zwei-Faktor-Authentifizierung ist schon eingeschaltet.",
     "two_factor_disabled": "Die Zwei-Faktor-Authentifizierung ist ausgeschaltet.",
     "two_factor_setup_missing": "Starte die Einrichtung noch einmal.",
-    "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien."
+    "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien.",
+    "member_invites_disabled": "Mitglieder können auf diesem Server keine Leute einladen.",
+    "invite_limit_reached": "Du hast so viele offene Einladungen wie erlaubt. Ziehe eine zurück oder warte, bis eine genutzt wurde."
   },
   "settings": {
     "tabs": {
@@ -497,7 +499,8 @@
       "notifications": "Benachrichtigungen",
       "voice": "Sprache & Video",
       "files": "Dateien",
-      "data": "Deine Daten"
+      "data": "Deine Daten",
+      "invites": "Leute einladen"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -533,7 +536,15 @@
     "fileUnknownPlace": "Gelöschter Kanal",
     "fileNotSent": "Noch nicht gesendet",
     "deleteFile": "Datei löschen",
-    "deleteFileConfirm": "{{name}} löschen? Alle sehen die Datei dann als entfernt. Das lässt sich nicht rückgängig machen."
+    "deleteFileConfirm": "{{name}} löschen? Alle sehen die Datei dann als entfernt. Das lässt sich nicht rückgängig machen.",
+    "invites": {
+      "hint": "Auf diesem Server kann man sich nur mit Einladung registrieren. Jeder Link erstellt ein Konto und funktioniert nicht mehr, sobald er genutzt wurde oder abgelaufen ist. Die Betreiber des Servers sehen, wen du eingeladen hast.",
+      "create": "Einladungslink erstellen",
+      "open": "{{count}} von {{max}} offenen Einladungen",
+      "withdraw": "Zurückziehen",
+      "invited": "Von dir eingeladen",
+      "noneInvited": "Bisher hat niemand eine deiner Einladungen genutzt."
+    }
   },
   "admin": {
     "open": "Server-Admin",
@@ -576,7 +587,14 @@
       "registration_invite_delete": "löschte eine Einladung zur Registrierung",
       "password_reset_link": "erstellte einen Link zum Zurücksetzen des Passworts für",
       "password_set_temporary": "setzte ein vorläufiges Passwort für",
-      "two_factor_disable": "schaltete die Zwei-Faktor-Authentifizierung aus für"
+      "two_factor_disable": "schaltete die Zwei-Faktor-Authentifizierung aus für",
+      "user_branch_suspend": "hat den Einladungszweig gesperrt von",
+      "member_invites_set": "hat Einladungen durch Mitglieder geändert:",
+      "branchCount_one": "{{count}} Konto",
+      "branchCount_other": "{{count}} Konten",
+      "memberInvitesOn_one": "an, {{count}} offene Einladung pro Mitglied",
+      "memberInvitesOn_other": "an, {{count}} offene Einladungen pro Mitglied",
+      "memberInvitesOff": "aus"
     },
     "invites": {
       "hint": "Mit Einladungslinks können Leute ein Konto erstellen, solange die Registrierung auf diesem Server nur mit Einladung möglich ist (ROOKLA_REGISTRATION=invite).",
@@ -596,7 +614,10 @@
       "expiresAt": "läuft am {{date}} ab",
       "copy": "Link kopieren",
       "copied": "Kopiert",
-      "delete": "Löschen"
+      "delete": "Löschen",
+      "title": "Einladungslinks",
+      "by": "von {{name}}",
+      "byMember": "von Mitglied {{name}}"
     },
     "transparency": {
       "hint": "Zahlen für einen Transparenzbericht: alle Meldungen auf diesem Server, auch die von Community-Moderatoren bearbeiteten, und Moderationsmaßnahmen im Zeitraum.",
@@ -688,6 +709,28 @@
       "temporarySet": "Vorläufiges Passwort gesetzt. Der Nutzer ist überall abgemeldet und muss bei der nächsten Anmeldung ein neues Passwort wählen.",
       "disable2fa": "2FA ausschalten",
       "disable2faConfirm": "Zwei-Faktor-Authentifizierung für {{name}} ausschalten? Tu das nur, wenn du sicher bist, dass es wirklich diese Person ist."
+    },
+    "memberInvites": {
+      "title": "Einladungen durch Mitglieder",
+      "enable": "Mitglieder dürfen Leute einladen",
+      "hint": "Solange die Registrierung nur mit Einladung möglich ist, können Mitglieder dann in ihren Kontoeinstellungen Einladungslinks zur einmaligen Nutzung erstellen. Jedes neue Konto merkt sich, wessen Einladung es genutzt hat, daher siehst du unten, wer wen auf den Server gebracht hat. Schaltest du das aus, funktionieren offene Einladungen von Mitgliedern nicht mehr.",
+      "maxOpen": "Offene Einladungen pro Mitglied"
+    },
+    "invitedBy": "eingeladen von {{name}}",
+    "inviteTree": {
+      "title": "Wer wen eingeladen hat",
+      "hint": "Mit einer Einladung erstellte Konten, unter dem Konto, dessen Einladung sie genutzt haben. Einen Zweig zu sperren sperrt das Konto und alle darunter eingeladenen; Betreiber werden ausgelassen.",
+      "empty": "Bisher wurde kein Konto mit einer Einladung erstellt.",
+      "below_one": "hat {{count}} Konto eingeladen",
+      "below_other": "hat {{count}} Konten eingeladen",
+      "suspendBranch": "Zweig sperren",
+      "confirmTitle": "Zweig sperren?",
+      "confirm_one": "Damit wird {{count}} Konto im Zweig von {{name}} gesperrt. Gesperrte Konten werden überall abgemeldet und ihre Einladungen funktionieren nicht mehr.",
+      "confirm_other": "Damit werden {{count}} Konten gesperrt: {{name}} und die darunter eingeladenen Konten. Gesperrte Konten werden überall abgemeldet und ihre Einladungen funktionieren nicht mehr.",
+      "confirmButton_one": "{{count}} Konto sperren",
+      "confirmButton_other": "{{count}} Konten sperren",
+      "done_one": "{{count}} Konto gesperrt.",
+      "done_other": "{{count}} Konten gesperrt."
     }
   },
   "voice": {

@@ -12,6 +12,7 @@ pub mod e2ee;
 pub mod guild_icons;
 pub mod guilds;
 mod invites;
+pub mod member_invites;
 mod messages;
 pub mod moderation;
 pub mod notification_settings;
@@ -178,6 +179,23 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/admin/registration-invites/{code}",
             delete(admin::delete_registration_invite),
+        )
+        .route(
+            "/admin/member-invites",
+            get(member_invites::get_settings).put(member_invites::put_settings),
+        )
+        .route("/admin/invite-tree", get(member_invites::tree))
+        .route(
+            "/admin/users/{user_id}/branch-suspension",
+            put(member_invites::suspend_branch),
+        )
+        .route(
+            "/registration-invites",
+            get(member_invites::list).post(member_invites::create),
+        )
+        .route(
+            "/registration-invites/{code}",
+            delete(member_invites::delete),
         )
         .route("/admin/guilds", get(admin::guilds))
         .route("/admin/guilds/{guild_id}", delete(admin::delete_guild))

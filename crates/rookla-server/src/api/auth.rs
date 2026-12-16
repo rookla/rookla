@@ -102,33 +102,43 @@ pub async fn register(
     let user_id = state.ids.next();
 
     let mut tx = state.db.begin().await?;
+    let mut invited_by = None;
     if let Some(code) = &invite {
         // Counted in the same transaction: a taken username doesn't use it up.
-        let used = sqlx::query(
-            "UPDATE registration_invites SET uses = uses + 1
+        // A member's invite only works while member invites are on and its
+        // creator is neither suspended nor deleted.
+        let used: Option<(Option<i64>,)> = sqlx::query_as(
+            "UPDATE registration_invites r SET uses = uses + 1
              WHERE code = $1
                AND (expires_at IS NULL OR expires_at > now())
-               AND (max_uses IS NULL OR uses < max_uses)",
+               AND (max_uses IS NULL OR uses < max_uses)
+               AND (NOT by_member OR (
+                   (SELECT member_invites FROM server_settings)
+                   AND EXISTS (SELECT 1 FROM users u WHERE u.id = r.created_by
+                               AND u.suspended_at IS NULL AND u.deleted_at IS NULL)))
+             RETURNING created_by",
         )
         .bind(code)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if used.rows_affected() == 0 {
+        let Some((created_by,)) = used else {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "invalid_registration_invite",
                 "the invite is invalid, expired or used up",
             ));
-        }
+        };
+        invited_by = created_by;
     }
     let inserted = sqlx::query(
-        "INSERT INTO users (id, username, display_name, password_hash)
-         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        "INSERT INTO users (id, username, display_name, password_hash, invited_by)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
     )
     .bind(db_id(user_id))
     .bind(&username)
     .bind(&display_name)
     .bind(&hash)
+    .bind(invited_by)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -144,10 +154,13 @@ pub async fn register(
 }
 
 /// `GET /auth/registration`: whether and how accounts can be created.
-pub async fn registration(State(state): State<Arc<AppState>>) -> Json<RegistrationInfo> {
-    Json(RegistrationInfo {
+pub async fn registration(State(state): State<Arc<AppState>>) -> ApiResult<Json<RegistrationInfo>> {
+    let member_invites = state.config.registration == RegistrationMode::Invite
+        && super::member_invites::settings(&state).await?.enabled;
+    Ok(Json(RegistrationInfo {
         mode: state.config.registration,
-    })
+        member_invites,
+    }))
 }
 
 fn two_factor_required() -> ApiError {

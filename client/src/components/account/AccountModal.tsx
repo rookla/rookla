@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { changePassword, myReports, updateMe, type Report } from "../../api/moderation";
+import { changePassword, myReports, registrationInfo, updateMe, type Report } from "../../api/moderation";
 import { useChat } from "../../store/chat";
 import { useSession } from "../../store/session";
 import type { ApiClient } from "../../api/client";
@@ -27,6 +27,7 @@ import { ReportList } from "../moderation/ReportList";
 import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
 import { PushSettings } from "./PushSettings";
+import { MyInvites } from "./MyInvites";
 import { VersionInfo } from "./Version";
 import { isAndroidApp } from "../../external";
 
@@ -35,6 +36,7 @@ export type AccountTab =
   | "appearance"
   | "password"
   | "privacy"
+  | "invites"
   | "notifications"
   | "voice"
   | "encryption"
@@ -456,7 +458,31 @@ function MyReports() {
 export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () => void; initialTab?: AccountTab }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<AccountTab>(initialTab);
-  const tabs: AccountTab[] = ["profile", "appearance", "password", "privacy", "notifications", "voice", "encryption", "files", "reports", "data"];
+  const api = useHomeApi();
+  const [memberInvites, setMemberInvites] = useState(false);
+  useEffect(() => {
+    let live = true;
+    registrationInfo(api).then(
+      (info) => live && setMemberInvites(info.mode === "invite" && !!info.member_invites),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+  const tabs: AccountTab[] = [
+    "profile",
+    "appearance",
+    "password",
+    "privacy",
+    ...(memberInvites ? (["invites"] as const) : []),
+    "notifications",
+    "voice",
+    "encryption",
+    "files",
+    "reports",
+    "data",
+  ];
   return (
     <Modal title={t("account.title")} onClose={onClose} wide className="settings-modal">
       <div className="settings-layout">
@@ -483,6 +509,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
           {tab === "appearance" && <Appearance />}
           {tab === "password" && <Security />}
           {tab === "privacy" && <Privacy />}
+          {tab === "invites" && <MyInvites api={api} />}
           {tab === "notifications" && (
             <>
               {isAndroidApp() && <PushSettings />}

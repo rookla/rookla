@@ -95,6 +95,8 @@ export interface AdminUser {
   two_factor?: boolean;
   /** A temporary password set by an operator has not been replaced yet. */
   must_change_password?: boolean;
+  /** The account whose invite created this one. */
+  invited_by?: User | null;
 }
 
 export type AdminUserFilter = "all" | "local" | "remote" | "suspended";
@@ -135,9 +137,43 @@ export interface RegistrationInvite {
   expires_at: string | null;
   max_uses: number | null;
   uses: number;
+  /** Created by a member rather than an operator. */
+  by_member?: boolean;
 }
 
 export type RegistrationMode = "open" | "invite" | "closed";
+
+export interface RegistrationInfo {
+  mode: RegistrationMode;
+  /** Members may invite people (only while `mode` is `invite`). */
+  member_invites?: boolean;
+}
+
+/** Whether members may create registration invites (operator setting). */
+export interface MemberInviteSettings {
+  enabled: boolean;
+  /** Open invites a member may have at once (1-100). */
+  max_open: number;
+}
+
+/** The caller's own registration invites. */
+export interface MyRegistrationInvites {
+  max_open: number;
+  invites: RegistrationInvite[];
+  /** Accounts created with the caller's invites, newest first. */
+  invited: User[];
+}
+
+/** One account in the invite tree. */
+export interface InviteTreeEntry {
+  user: User;
+  /** null = a root (registered without a member's or operator's invite). */
+  invited_by: Id | null;
+  created_at: string;
+  is_admin: boolean;
+  suspended: boolean;
+  deleted: boolean;
+}
 
 export interface ResolveRequest {
   status: "resolved" | "dismissed";
@@ -270,6 +306,18 @@ export const createRegistrationInvite = (api: ApiClient, maxUses: number | null,
   api.request<RegistrationInvite>("POST", "/admin/registration-invites", { max_uses: maxUses, max_age_secs: maxAgeSecs });
 export const deleteRegistrationInvite = (api: ApiClient, code: string) =>
   api.request<void>("DELETE", `/admin/registration-invites/${encodeURIComponent(code)}`);
+export const registrationInfo = (api: ApiClient) => api.request<RegistrationInfo>("GET", "/auth/registration");
+export const memberInviteSettings = (api: ApiClient) => api.request<MemberInviteSettings>("GET", "/admin/member-invites");
+export const setMemberInviteSettings = (api: ApiClient, settings: MemberInviteSettings) =>
+  api.request<MemberInviteSettings>("PUT", "/admin/member-invites", settings);
+export const inviteTree = (api: ApiClient) => api.request<InviteTreeEntry[]>("GET", "/admin/invite-tree");
+export const suspendBranch = (api: ApiClient, userId: Id, reason?: string) =>
+  api.request<{ suspended: number }>("PUT", `/admin/users/${userId}/branch-suspension`, { reason: reason || null });
+export const myRegistrationInvites = (api: ApiClient) => api.request<MyRegistrationInvites>("GET", "/registration-invites");
+export const createMemberInvite = (api: ApiClient, maxAgeSecs: number) =>
+  api.request<RegistrationInvite>("POST", "/registration-invites", { max_age_secs: maxAgeSecs });
+export const deleteMemberInvite = (api: ApiClient, code: string) =>
+  api.request<void>("DELETE", `/registration-invites/${encodeURIComponent(code)}`);
 export const setUserQuota = (api: ApiClient, userId: Id, quotaBytes: number | null) =>
   api.request<AdminUser>("PUT", `/admin/users/${userId}/quota`, { quota_bytes: quotaBytes });
 export const resetUserQuota = (api: ApiClient, userId: Id) =>

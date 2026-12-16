@@ -9,6 +9,7 @@ import {
 } from "../../api/moderation";
 import { useApi } from "../../store/session";
 import { Icon } from "../icons";
+import { InviteTree, MemberInviteSettingsForm } from "./InviteTree";
 import { useAction } from "../useAction";
 
 const DAY = 24 * 60 * 60;
@@ -48,6 +49,8 @@ export function RegistrationInvites() {
 
   return (
     <div className="stack">
+      <MemberInviteSettingsForm />
+      <h3>{t("admin.invites.title")}</h3>
       <p className="muted small">{t("admin.invites.hint")}</p>
       <div className="chips">
         <label>
@@ -90,6 +93,7 @@ export function RegistrationInvites() {
                     ? t("admin.invites.usedUnlimited", { uses: inv.uses })
                     : t("admin.invites.used", { uses: inv.uses, max: inv.max_uses })}
                   {inv.expires_at && ` · ${t("admin.invites.expiresAt", { date: date.format(new Date(inv.expires_at)) })}`}
+                  {inv.created_by && ` · ${t(inv.by_member ? "admin.invites.byMember" : "admin.invites.by", { name: inv.created_by.display_name })}`}
                 </div>
               </div>
               <button type="button" className="secondary" onClick={() => copy(inv.code)}>
@@ -112,6 +116,7 @@ export function RegistrationInvites() {
           ))}
         </ul>
       )}
+      <InviteTree />
     </div>
   );
 }

@@ -219,6 +219,11 @@ struct AdminUserRow {
     guild_count: i64,
     two_factor: bool,
     must_change_password: bool,
+    inv_id: Option<i64>,
+    inv_username: Option<String>,
+    inv_home_server: Option<String>,
+    inv_display_name: Option<String>,
+    inv_avatar_hash: Option<String>,
 }
 
 const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name, avatar_hash,
@@ -226,12 +231,28 @@ const ADMIN_USER_SELECT: &str = "SELECT id, username, home_server, display_name,
             totp_secret IS NOT NULL AS two_factor, must_change_password,
             (SELECT coalesce(sum(size), 0)::BIGINT FROM attachments
              WHERE uploader_id = users.id AND NOT deleted) AS storage_used,
-            (SELECT count(*) FROM members WHERE user_id = users.id) AS guild_count
-            FROM users";
+            (SELECT count(*) FROM members WHERE user_id = users.id) AS guild_count,
+            inv_id, inv_username, inv_home_server, inv_display_name, inv_avatar_hash
+            FROM users LEFT JOIN LATERAL (
+                SELECT i.id AS inv_id, i.username AS inv_username,
+                       i.home_server AS inv_home_server, i.display_name AS inv_display_name,
+                       i.avatar_hash AS inv_avatar_hash
+                FROM users i WHERE i.id = users.invited_by
+            ) inviter ON true";
 
 fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
     let is_admin = state.is_admin_username(&r.username, r.home_server.as_deref());
     let remote = r.home_server.is_some();
+    let invited_by = match (r.inv_id, r.inv_username, r.inv_display_name) {
+        (Some(id), Some(username), Some(display_name)) => Some(state.user_from_row(UserRow {
+            id,
+            username,
+            home_server: r.inv_home_server,
+            display_name,
+            avatar_hash: r.inv_avatar_hash,
+        })),
+        _ => None,
+    };
     AdminUser {
         user: state.user_from_row(UserRow {
             id: r.id,
@@ -252,6 +273,7 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
         remote,
         two_factor: r.two_factor,
         must_change_password: r.must_change_password,
+        invited_by,
     }
 }
 
@@ -432,7 +454,7 @@ pub async fn guilds(
     ))
 }
 
-async fn fetch_admin_user(state: &AppState, id: Snowflake) -> ApiResult<AdminUser> {
+pub(super) async fn fetch_admin_user(state: &AppState, id: Snowflake) -> ApiResult<AdminUser> {
     let row: AdminUserRow =
         sqlx::query_as(AssertSqlSafe(format!("{ADMIN_USER_SELECT} WHERE id = $1")))
             .bind(db_id(id))
@@ -461,22 +483,7 @@ pub async fn suspend(
         Some(r) if !r.trim().is_empty() => Some(validate_text(&r, 512, "reason")?),
         _ => None,
     };
-    let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE users SET suspended_at = now(), suspension_reason = $2 WHERE id = $1")
-        .bind(db_id(user_id))
-        .bind(&reason)
-        .execute(&mut *tx)
-        .await?;
-    // Its sessions stay revoked even if the suspension is lifted before
-    // their tokens have expired.
-    let revoked = super::account::delete_other_sessions(&mut tx, user_id, None).await?;
-    tx.commit().await?;
-    // Rejects all access tokens and closes gateway connections.
-    state.guard.set_suspended(user_id, true);
-    state
-        .guard
-        .revoke_sessions(user_id, revoked.into_iter().map(sf), None);
-    crate::voice::disconnect_everywhere(&state, user_id).await;
+    suspend_accounts(&state, &[user_id], reason.as_deref()).await?;
     tracing::warn!(%user_id, operator = %me, "user suspended");
     record_operator(
         &state,
@@ -490,6 +497,36 @@ pub async fn suspend(
     )
     .await;
     Ok(Json(fetch_admin_user(&state, user_id).await?))
+}
+
+/// Suspends `users` in one transaction, then signs them out everywhere.
+pub(super) async fn suspend_accounts(
+    state: &AppState,
+    users: &[Snowflake],
+    reason: Option<&str>,
+) -> ApiResult<()> {
+    let mut tx = state.db.begin().await?;
+    let mut revoked = Vec::with_capacity(users.len());
+    for &user_id in users {
+        sqlx::query("UPDATE users SET suspended_at = now(), suspension_reason = $2 WHERE id = $1")
+            .bind(db_id(user_id))
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+        // Its sessions stay revoked even if the suspension is lifted before
+        // their tokens have expired.
+        revoked.push(super::account::delete_other_sessions(&mut tx, user_id, None).await?);
+    }
+    tx.commit().await?;
+    for (&user_id, sessions) in users.iter().zip(revoked) {
+        // Rejects all access tokens and closes gateway connections.
+        state.guard.set_suspended(user_id, true);
+        state
+            .guard
+            .revoke_sessions(user_id, sessions.into_iter().map(sf), None);
+        crate::voice::disconnect_everywhere(state, user_id).await;
+    }
+    Ok(())
 }
 
 /// `DELETE /admin/users/{user}/suspension`
@@ -876,8 +913,9 @@ pub async fn audit_log(
 const REGISTRATION_INVITE_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
 
 #[derive(sqlx::FromRow)]
-struct RegistrationInviteRow {
+pub(super) struct RegistrationInviteRow {
     code: String,
+    by_member: bool,
     created_at: OffsetDateTime,
     expires_at: Option<OffsetDateTime>,
     max_uses: Option<i32>,
@@ -895,12 +933,16 @@ struct OptionalUserRow {
     avatar_hash: Option<String>,
 }
 
-const REGISTRATION_INVITE_SELECT: &str = "SELECT r.code, r.created_at, r.expires_at,
+pub(super) const REGISTRATION_INVITE_SELECT: &str =
+    "SELECT r.code, r.by_member, r.created_at, r.expires_at,
             r.max_uses, r.uses, u.id, u.username, u.home_server, u.display_name,
             u.avatar_hash
      FROM registration_invites r LEFT JOIN users u ON u.id = r.created_by";
 
-fn to_registration_invite(state: &AppState, row: RegistrationInviteRow) -> RegistrationInvite {
+pub(super) fn to_registration_invite(
+    state: &AppState,
+    row: RegistrationInviteRow,
+) -> RegistrationInvite {
     let c = row.creator;
     let created_by = match (c.id, c.username, c.display_name) {
         (Some(id), Some(username), Some(display_name)) => Some(state.user_from_row(UserRow {
@@ -919,6 +961,7 @@ fn to_registration_invite(state: &AppState, row: RegistrationInviteRow) -> Regis
         expires_at: row.expires_at,
         max_uses: row.max_uses,
         uses: row.uses,
+        by_member: row.by_member,
     }
 }
 

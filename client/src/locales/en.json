@@ -255,7 +255,9 @@
     "two_factor_enabled": "Two-factor authentication is already on.",
     "two_factor_disabled": "Two-factor authentication is off.",
     "two_factor_setup_missing": "Start the setup again.",
-    "too_many_categories": "This community already has the maximum number of categories."
+    "too_many_categories": "This community already has the maximum number of categories.",
+    "member_invites_disabled": "Members can't invite people to this server.",
+    "invite_limit_reached": "You have as many open invites as you're allowed. Withdraw one or wait until one is used."
   },
   "settings": {
     "tabs": {
@@ -497,7 +499,8 @@
       "notifications": "Notifications",
       "voice": "Voice",
       "files": "Files",
-      "data": "Your data"
+      "data": "Your data",
+      "invites": "Invite people"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -533,7 +536,15 @@
     "fileUnknownPlace": "Deleted channel",
     "fileNotSent": "Not sent yet",
     "deleteFile": "Delete file",
-    "deleteFileConfirm": "Delete {{name}}? Everyone will see it as removed. This can't be undone."
+    "deleteFileConfirm": "Delete {{name}}? Everyone will see it as removed. This can't be undone.",
+    "invites": {
+      "hint": "This server is invite-only. Each link creates one account and stops working once it is used or expires. The server's operators can see whom you invited.",
+      "create": "Create invite link",
+      "open": "{{count}} of {{max}} open invites",
+      "withdraw": "Withdraw",
+      "invited": "People you invited",
+      "noneInvited": "Nobody has used one of your invites yet."
+    }
   },
   "admin": {
     "open": "Server admin",
@@ -576,7 +587,14 @@
       "registration_invite_delete": "deleted a registration invite",
       "password_reset_link": "created a password reset link for",
       "password_set_temporary": "set a temporary password for",
-      "two_factor_disable": "turned off two-factor authentication for"
+      "two_factor_disable": "turned off two-factor authentication for",
+      "user_branch_suspend": "suspended the invite branch of",
+      "member_invites_set": "changed member invites:",
+      "branchCount_one": "{{count}} account",
+      "branchCount_other": "{{count}} accounts",
+      "memberInvitesOn_one": "on, {{count}} open invite per member",
+      "memberInvitesOn_other": "on, {{count}} open invites per member",
+      "memberInvitesOff": "off"
     },
     "invites": {
       "hint": "Invite links let people create an account while registration on this server is invite-only (ROOKLA_REGISTRATION=invite).",
@@ -596,7 +614,10 @@
       "expiresAt": "expires {{date}}",
       "copy": "Copy link",
       "copied": "Copied",
-      "delete": "Delete"
+      "delete": "Delete",
+      "title": "Invite links",
+      "by": "by {{name}}",
+      "byMember": "by member {{name}}"
     },
     "transparency": {
       "hint": "Numbers for a transparency report: all reports on this server, including those handled by community moderators, and moderation actions in the period.",
@@ -688,6 +709,28 @@
       "temporarySet": "Temporary password set. The user is signed out everywhere and must choose a new password at the next login.",
       "disable2fa": "Turn off 2FA",
       "disable2faConfirm": "Turn off two-factor authentication for {{name}}? Only do this after making sure it is really them."
+    },
+    "memberInvites": {
+      "title": "Member invites",
+      "enable": "Members can invite people",
+      "hint": "While registration is invite-only, members can then create single-use invite links in their account settings. Every new account remembers whose invite it used, so you can see below who brought whom. Turning this off stops members' open invites from working.",
+      "maxOpen": "Open invites per member"
+    },
+    "invitedBy": "invited by {{name}}",
+    "inviteTree": {
+      "title": "Who invited whom",
+      "hint": "Accounts created with an invite, under the account whose invite they used. Suspending a branch suspends the account and everyone invited below it; operators are skipped.",
+      "empty": "No account was created with an invite yet.",
+      "below_one": "invited {{count}} account",
+      "below_other": "invited {{count}} accounts",
+      "suspendBranch": "Suspend branch",
+      "confirmTitle": "Suspend branch?",
+      "confirm_one": "This suspends {{count}} account in the branch of {{name}}. Suspended accounts are signed out everywhere and their invites stop working.",
+      "confirm_other": "This suspends {{count}} accounts: {{name}} and the accounts invited below. Suspended accounts are signed out everywhere and their invites stop working.",
+      "confirmButton_one": "Suspend {{count}} account",
+      "confirmButton_other": "Suspend {{count}} accounts",
+      "done_one": "{{count}} account suspended.",
+      "done_other": "{{count}} accounts suspended."
     }
   },
   "voice": {

@@ -250,6 +250,7 @@ function UserRow({ user, onChange }: { user: AdminUser; onChange: (u: AdminUser)
             t(remote ? "admin.firstSeen" : "admin.registered", { date: date.format(new Date(user.created_at)) }),
             t("admin.guildCount", { count: user.guild_count ?? 0 }),
             formatSize(user.storage_used_bytes ?? 0),
+            ...(user.invited_by ? [t("admin.invitedBy", { name: user.invited_by.display_name })] : []),
           ].join(" · ")}
         </div>
         {user.suspension_reason && <div className="muted small">{user.suspension_reason}</div>}
@@ -387,6 +388,9 @@ function OperatorAudit() {
       const quota = d.quota_bytes === "unlimited" ? t("admin.quotaUnlimited") : formatSize(Number(d.quota_bytes ?? 0));
       return `${d.user ?? ""} (${quota})`;
     }
+    if (e.action === "user_branch_suspend") return `${d.user ?? ""} (${t("admin.audit.branchCount", { count: Number(d.count ?? 0) })})`;
+    if (e.action === "member_invites_set")
+      return d.enabled === "true" ? t("admin.audit.memberInvitesOn", { count: Number(d.max_open ?? 0) }) : t("admin.audit.memberInvitesOff");
     if (e.action === "report_resolve") return d.status ? t(`reports.status.${d.status}`, { defaultValue: d.status }) : "";
     return d.user ?? d.guild ?? "";
   };

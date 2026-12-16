@@ -17,6 +17,12 @@ pub mod limits {
     pub const AUDIT_LIMIT_MAX: u32 = 100;
     /// Page size of the operator's user and community lists.
     pub const ADMIN_PAGE: u32 = 50;
+    /// Open invites a member may have at once, at most (operator setting).
+    pub const MEMBER_INVITE_LIMIT_MAX: u32 = 100;
+    /// Lifetime of an invite created by a member, at most (30 days).
+    pub const MEMBER_INVITE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
+    /// The invite tree lists at most this many accounts.
+    pub const INVITE_TREE_MAX: u32 = 5000;
 }
 
 // ------------------------------------------------------------- account
@@ -410,6 +416,9 @@ pub struct AdminUser {
     /// An operator set a temporary password the user has not replaced yet.
     #[serde(default)]
     pub must_change_password: bool,
+    /// The account whose invite created this one.
+    #[serde(default)]
+    pub invited_by: Option<User>,
 }
 
 /// `PUT /admin/users/{user}/quota`; `DELETE` restores the server default.
@@ -432,6 +441,9 @@ pub struct RegistrationInvite {
     pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<i32>,
     pub uses: i32,
+    /// Created by a member rather than an operator.
+    #[serde(default)]
+    pub by_member: bool,
 }
 
 /// `POST /admin/registration-invites`.
@@ -458,6 +470,59 @@ pub enum RegistrationMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistrationInfo {
     pub mode: RegistrationMode,
+    /// Members may invite people (only while `mode` is `invite`).
+    #[serde(default)]
+    pub member_invites: bool,
+}
+
+/// `GET`/`PUT /admin/member-invites`: whether members may create
+/// registration invites while registration is invite-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberInviteSettings {
+    pub enabled: bool,
+    /// Open (unused, unexpired) invites a member may have at once,
+    /// 1 to [`limits::MEMBER_INVITE_LIMIT_MAX`].
+    pub max_open: u32,
+}
+
+/// `POST /registration-invites`: a single-use invite of a member.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateMemberInviteRequest {
+    /// Lifetime in seconds, at most [`limits::MEMBER_INVITE_MAX_AGE_SECS`]
+    /// (default 7 days).
+    #[serde(default)]
+    pub max_age_secs: Option<u64>,
+}
+
+/// `GET /registration-invites`: the caller's own invites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyRegistrationInvites {
+    /// Open invites the caller may have at once.
+    pub max_open: u32,
+    /// The caller's invites that can still be used.
+    pub invites: Vec<RegistrationInvite>,
+    /// Accounts created with the caller's invites, newest first.
+    pub invited: Vec<User>,
+}
+
+/// One account in the invite tree (`GET /admin/invite-tree`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteTreeEntry {
+    pub user: User,
+    /// The account whose invite created this one (`None`: a root).
+    pub invited_by: Option<Snowflake>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub is_admin: bool,
+    pub suspended: bool,
+    pub deleted: bool,
+}
+
+/// `PUT /admin/users/{user}/branch-suspension`: the result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchSuspension {
+    /// Accounts newly suspended (the user and everyone invited below).
+    pub suspended: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
