@@ -24,4 +24,9 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
   }
+
+  override fun onResume() {
+    super.onResume()
+    AppUpdate.onResume(this)
+  }
 }

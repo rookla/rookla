@@ -2,8 +2,8 @@
 
 The Android app is the web client in a Tauri shell (`client/src-tauri`,
 Android project in `client/src-tauri/gen/android`, package `org.rookla.app`).
-It is distributed as an APK without a store (GitHub releases; updates e.g.
-with Obtainium). iOS is not built.
+It is distributed as an APK without a store (GitHub releases); from 0.1.5 on
+it offers updates itself (see below). iOS is not built.
 
 ## What is different from the web client
 
@@ -17,7 +17,8 @@ with Obtainium). iOS is not built.
 - **Edge to edge**: `MainActivity` keeps the web view clear of the status
   and navigation bars and the keyboard (window insets as padding).
 - Voice and video ask for the microphone and camera permissions when used.
-- No self-update inside the app (desktop only).
+- **Updates** come from the app itself (`AppUpdate.kt`, see below), not
+  from a store.
 
 ## Push notifications
 
@@ -75,6 +76,30 @@ safe: Android only installs updates signed with the same key.
 
 The release workflow builds the APK (job `android`, see
 [RELEASING.md](RELEASING.md)); CI builds a debug APK on every push.
+
+## In-app updates
+
+`MainActivity` calls `AppUpdate.onResume`. In release builds signed with the
+release key (`BuildConfig.UPDATE_CHECK`), the app asks
+`https://api.github.com/repos/rookla/rookla/releases/latest` for the latest
+release when it comes to the foreground, at most every 6 hours (30 minutes
+after a failed check). If its tag is newer than the installed `versionName`,
+a native dialog offers it; "Later" postpones that version until the app
+restarts. "Install" downloads the release's `*_android.apk` into the cache
+(progress dialog, size checked) and hands it to Android's package installer
+via the FileProvider. The first time, Android 8+ needs the user to allow
+"install unknown apps" for Rookla (`REQUEST_INSTALL_PACKAGES`); the app
+opens that settings page and continues when the user comes back. The
+installer only accepts an APK signed with the same key, so the download
+needs no signature of its own. The web view has no part in any of this.
+
+`ROOKLA_ANDROID_UPDATE_URL` points builds at another feed in the same JSON
+format (`tag_name`, `assets[].name/size/browser_download_url`), e.g. for a
+fork. To test locally, build a debug APK with `ROOKLA_ANDROID_UPDATE_TEST=1`
+and a feed on the host (`http://10.0.2.2:<port>/latest.json` from the
+emulator; debug builds also accept plain http download URLs) whose tag is
+higher than the installed version; the same debug APK can serve as the
+"update".
 
 ## Testing pushes locally
 

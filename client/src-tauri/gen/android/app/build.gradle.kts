@@ -31,6 +31,13 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // In-app updates (AppUpdate.kt): on in release builds signed with the
+        // release key, off otherwise. ROOKLA_ANDROID_UPDATE_URL points them at
+        // another release feed (GitHub's "latest release" JSON format).
+        buildConfigField("boolean", "UPDATE_CHECK", "false")
+        val updateUrl = signingValue("ROOKLA_ANDROID_UPDATE_URL")
+            ?: "https://api.github.com/repos/rookla/rookla/releases/latest"
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
     }
     val keystore = signingValue("ROOKLA_ANDROID_KEYSTORE")
     if (keystore != null) {
@@ -49,6 +56,9 @@ android {
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
+            // ROOKLA_ANDROID_UPDATE_TEST=1 turns update checks on for a local
+            // test against ROOKLA_ANDROID_UPDATE_URL.
+            buildConfigField("boolean", "UPDATE_CHECK", (signingValue("ROOKLA_ANDROID_UPDATE_TEST") != null).toString())
             packaging {
                 jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
                 jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
@@ -58,6 +68,7 @@ android {
         }
         getByName("release") {
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
+            buildConfigField("boolean", "UPDATE_CHECK", (keystore != null).toString())
             optimization {
                enable = true
             }
