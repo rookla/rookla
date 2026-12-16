@@ -6,21 +6,24 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, CreateGuildRequest, Guild, GuildDetail, Member, MemberQuery, PageQuery,
-    UpdateGuildRequest,
+    limits, CreateGuildRequest, Guild, GuildDetail, Member, MemberQuery, PageQuery, PublicGuild,
+    PublicGuildQuery, UpdateGuildRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
 use super::{
-    guild_access, load_guild_detail, GuildRow, MemberRow, GUILD_COLUMNS, KIND_TEXT, MEMBER_GROUP,
-    MEMBER_SELECT,
+    guild_access, load_guild_detail, load_member, GuildRow, MemberRow, GUILD_COLUMNS, KIND_TEXT,
+    MEMBER_GROUP, MEMBER_SELECT,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
-use crate::state::{db_id, AppState};
+use crate::state::{db_id, sf, AppState};
+
+/// Most entries `GET /guilds/public` returns.
+const DIRECTORY_MAX: i64 = 100;
 
 pub async fn create(
     State(state): State<Arc<AppState>>,
@@ -68,6 +71,12 @@ pub async fn create(
     .bind(db_id(guild_id))
     .execute(&mut *tx)
     .await?;
+    // New members are announced in the first channel.
+    sqlx::query("UPDATE guilds SET system_channel_id = $2 WHERE id = $1")
+        .bind(db_id(guild_id))
+        .bind(db_id(channel_id))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     let detail = load_guild_detail(&state, guild_id, me).await?;
@@ -102,11 +111,27 @@ pub async fn update(
         .as_deref()
         .map(|n| validate_text(n, limits::GUILD_NAME_MAX, "name"))
         .transpose()?;
+    if let Some(Some(channel)) = req.system_channel_id {
+        // An unencrypted text channel of this guild that the caller sees.
+        let (row, channel_access) = super::channel_access(&state, channel, me).await?;
+        let in_guild = matches!(channel_access, super::ChannelAccess::Guild { guild_id: g, .. } if g == guild_id);
+        if !in_guild || row.kind != KIND_TEXT || row.encrypted {
+            return Err(ApiError::bad_request(
+                "invalid_channel",
+                "join announcements need an unencrypted text channel of this guild",
+            ));
+        }
+    }
     let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
-        "UPDATE guilds SET name = COALESCE($2, name) WHERE id = $1 RETURNING {GUILD_COLUMNS}"
+        "UPDATE guilds SET name = COALESCE($2, name), public = COALESCE($3, public),
+                system_channel_id = CASE WHEN $4 THEN $5 ELSE system_channel_id END
+         WHERE id = $1 RETURNING {GUILD_COLUMNS}"
     )))
     .bind(db_id(guild_id))
     .bind(name)
+    .bind(req.public)
+    .bind(req.system_channel_id.is_some())
+    .bind(req.system_channel_id.flatten().map(db_id))
     .fetch_one(&state.db)
     .await?;
     let guild = Guild::from(row);
@@ -120,7 +145,17 @@ pub async fn update(
         me,
         crate::audit::action::GUILD_UPDATE,
         None,
-        &[("name", &guild.name)],
+        &[
+            ("name", &guild.name),
+            ("public", &guild.public.to_string()),
+            (
+                "system_channel",
+                &guild
+                    .system_channel_id
+                    .map(|c| c.to_string())
+                    .unwrap_or_default(),
+            ),
+        ],
     )
     .await;
     Ok(Json(guild))
@@ -348,4 +383,180 @@ pub async fn leave(
         .bus
         .publish(Topic::User(me), ServerEvent::GuildDelete { id: guild_id });
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(sqlx::FromRow)]
+struct PublicGuildRow {
+    id: i64,
+    name: String,
+    icon_hash: Option<String>,
+    member_count: i64,
+    joined: bool,
+}
+
+/// `GET /guilds/public`: the server's public guilds, largest first,
+/// without those that banned the caller.
+pub async fn directory(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Query(query): Query<PublicGuildQuery>,
+) -> ApiResult<Json<Vec<PublicGuild>>> {
+    let pattern = match query.query.as_deref().map(str::trim) {
+        Some(q) if q.chars().count() > limits::GUILD_NAME_MAX => {
+            return Err(ApiError::bad_request("invalid_query", "invalid search"))
+        }
+        Some(q) if !q.is_empty() => Some(format!(
+            "%{}%",
+            q.to_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )),
+        _ => None,
+    };
+    let rows: Vec<PublicGuildRow> = sqlx::query_as(
+        "SELECT g.id, g.name, g.icon_hash,
+                (SELECT count(*) FROM members m WHERE m.guild_id = g.id) AS member_count,
+                EXISTS (SELECT 1 FROM members m WHERE m.guild_id = g.id AND m.user_id = $1) AS joined
+         FROM guilds g
+         WHERE g.public
+           AND ($2::TEXT IS NULL OR lower(g.name) LIKE $2)
+           AND NOT EXISTS (SELECT 1 FROM guild_bans b WHERE b.guild_id = g.id AND b.user_id = $1)
+         ORDER BY member_count DESC, g.id
+         LIMIT $3",
+    )
+    .bind(db_id(me))
+    .bind(pattern)
+    .bind(DIRECTORY_MAX)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| PublicGuild {
+                id: sf(r.id),
+                name: r.name,
+                icon: r.icon_hash,
+                member_count: r.member_count,
+                joined: r.joined,
+            })
+            .collect(),
+    ))
+}
+
+/// `PUT /guilds/{id}/members/@me`: joins a public guild.
+pub async fn join(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<Json<GuildDetail>> {
+    let mut tx = state.db.begin().await?;
+    // Locked, so the guild can't turn private (or go away) meanwhile.
+    let public: Option<bool> =
+        sqlx::query_scalar("SELECT public FROM guilds WHERE id = $1 FOR SHARE")
+            .bind(db_id(guild_id))
+            .fetch_optional(&mut *tx)
+            .await?;
+    let is_member: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM members WHERE guild_id = $1 AND user_id = $2)",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(me))
+    .fetch_one(&mut *tx)
+    .await?;
+    // Private guilds don't exist for non-members.
+    if public != Some(true) && !is_member {
+        return Err(ApiError::not_found("guild"));
+    }
+    let joined = add_member(&state, &mut tx, guild_id, me).await?;
+    tx.commit().await?;
+    finish_join(&state, guild_id, me, joined).await.map(Json)
+}
+
+/// The result of [`add_member`].
+pub struct Joined {
+    /// The join announcement: channel and message id.
+    announcement: Option<(Snowflake, Snowflake)>,
+}
+
+/// Adds the user to the guild within the caller's transaction, unless
+/// banned. Returns `None` if they were a member already.
+pub async fn add_member(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    guild_id: Snowflake,
+    me: Snowflake,
+) -> ApiResult<Option<Joined>> {
+    if super::moderation::is_banned(&mut *tx, guild_id, me).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "banned",
+            "you are banned from this guild",
+        ));
+    }
+    let added = sqlx::query(
+        "INSERT INTO members (guild_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(me))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if !added {
+        return Ok(None);
+    }
+    let announcement =
+        super::messages::insert_member_join(state, &mut *tx, db_id(guild_id), me).await?;
+    // The join notice included: a new member starts with nothing unread.
+    super::read_states::mark_guild_read(&mut *tx, db_id(guild_id), me).await?;
+    Ok(Some(Joined { announcement }))
+}
+
+/// After the join committed: tells the user's connections and the members.
+pub async fn finish_join(
+    state: &AppState,
+    guild_id: Snowflake,
+    me: Snowflake,
+    joined: Option<Joined>,
+) -> ApiResult<GuildDetail> {
+    let loaded = async {
+        let detail = load_guild_detail(state, guild_id, me).await?;
+        let member = load_member(state, guild_id, me).await?;
+        let announcement = match joined.as_ref().and_then(|j| j.announcement) {
+            Some((channel, id)) => Some(super::messages::load_message(state, channel, id).await?),
+            None => None,
+        };
+        ApiResult::Ok((detail, member, announcement))
+    }
+    .await;
+    let (detail, member, announcement) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            // The membership is committed but the event that subscribes
+            // the user's connections can't be built: make them reconnect,
+            // so READY includes the guild.
+            if joined.is_some() {
+                state.guard.resync_user(me);
+            }
+            return Err(e);
+        }
+    };
+    // GUILD_CREATE first: it subscribes the joining user's gateway sessions
+    // to the guild, so they also receive the MEMBER_ADD. A repeated join
+    // sends it again, in case the first one never reached them.
+    state
+        .bus
+        .publish(Topic::User(me), ServerEvent::GuildCreate(detail.clone()));
+    if joined.is_some() {
+        state.bus.publish(
+            Topic::Guild(guild_id),
+            ServerEvent::MemberAdd { guild_id, member },
+        );
+    }
+    if let Some(message) = announcement {
+        state
+            .bus
+            .publish(Topic::Guild(guild_id), ServerEvent::MessageCreate(message));
+    }
+    Ok(detail)
 }

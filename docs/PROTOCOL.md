@@ -149,8 +149,10 @@ existence is not revealed.
 | DELETE | `/users/@me/channels/{id}` | participant: closes the DM for the caller only (204, 404 if not theirs). It leaves their list (`GET`, `READY.dm_channels`) and their gateway gets `CHANNEL_DELETE` `{id, guild_id: null}`; nothing is deleted and the other side keeps it. It comes back (`CHANNEL_CREATE` before the event that brought it) for whoever closed it when a message is sent or a call is started in it, and for the caller on `POST /users/@me/channels` with the same recipient. Events of a closed DM still reach its participants; clients ignore them |
 | POST   | `/guilds` `{name}` | – |
 | GET    | `/guilds/{id}` | member |
-| PATCH  | `/guilds/{id}` `{name?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
+| PATCH  | `/guilds/{id}` `{name?, public?, system_channel_id?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
 | DELETE | `/guilds/{id}` | owner |
+| GET    | `/guilds/public?query=` → `[{id, name, icon?, member_count, joined?}]`: the server's public guilds, most members first (≤ 100), without guilds that banned the caller; `query` filters by name (contains, case-insensitive) | logged in |
+| PUT    | `/guilds/{id}/members/@me` → `GuildDetail`: joins a public guild like an invite does (404 for private guilds, 403 `banned`); a member gets the guild again | logged in |
 | GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
 | GET    | `/guilds/{id}/members?query=` | member; up to 25 members whose username or display name starts with `query` (case-insensitive) |
 | GET    | `/guilds/{id}/members?ids=` | member; the members among up to 100 comma-separated user ids (others are left out) |
@@ -170,14 +172,14 @@ member's highest coloured role.
 | PATCH  | `/guilds/{id}/categories` `{category_ids}`: all categories, top to bottom; renumbers positions 0..n | MANAGE_CHANNELS |
 | DELETE | `/guilds/{id}/categories/{category}`: its channels move to the end of the uncategorized ones (`CHANNEL_UPDATE` each) | MANAGE_CHANNELS |
 | PUT / DELETE | `/guilds/{id}/icon` (body = PNG/JPEG/GIF/WebP, avatar size limit) → `Guild`; sends `GUILD_UPDATE` | MANAGE_GUILD |
-| GET    | `/guilds/{id}/icon/{hash}` (`Guild.icon`; private, immutable) | member |
+| GET    | `/guilds/{id}/icon/{hash}` (`Guild.icon`; private, immutable) | member; anyone for public guilds |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?, bitrate?}` (`user_limit` and `bitrate` only for voice channels: limit 1–99, bitrate 8–128 kbps; 0 removes either) | MANAGE_CHANNELS |
 | DELETE | `/channels/{id}` | MANAGE_CHANNELS |
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
 | DELETE | `/channels/{id}/overwrites/{target}` | MANAGE_ROLES |
 | GET    | `/channels/{id}/messages?before=&limit=` | READ_HISTORY |
 | POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES |
-| PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only |
+| PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only; not for notices (`kind` set) |
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
 | POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
 | POST   | `/channels/{id}/typing` → 204; sends `TYPING_START {channel_id, user}` to everyone who sees the channel (at most one per user and channel every 4 s; clients send every 8 s while typing and show it for 10 s or until that user's next message) | SEND_MESSAGES |
@@ -194,6 +196,21 @@ members without MANAGE_CHANNELS. `Channel.category_id` names the category,
 `Channel.position` orders channels within it; clients show uncategorized
 channels first, then the categories. Each change sends the complete list
 as `CATEGORIES_UPDATE {guild_id, categories}`.
+
+Public guilds (`Guild.public`) are listed in the server's directory
+(`GET /guilds/public`), where every user with a session on the server can
+join them without an invite. Only the guild's own server lists it; other
+servers' users see it after opening a federated session there.
+
+Join announcements: `Guild.system_channel_id` names an unencrypted text
+channel (new guilds: their first channel; `null` or absent = off, also
+after the channel is deleted). Every join (invite or directory) posts a
+message there with `kind: "member_join"`, the new member as `author` and
+empty `content`, sent as `MESSAGE_CREATE` after `MEMBER_ADD`; it counts as
+read for the new member. Rejoining within a day posts no second notice. Clients render it as a notice; it can't be
+edited, but its author and MANAGE_MESSAGES can delete it. Notices of a
+user of another server go with the row when the server forgets that user.
+Messages users write have no `kind`.
 
 History is returned newest first; page with `before=<oldest id>`
 (`limit` 1–100, default 50). Messages are 1–4000 characters.

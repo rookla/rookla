@@ -144,6 +144,9 @@ async fn remote_user_joins_guild_and_chats(db: PgPool) {
     let ev = next_event(&mut bob_ws).await;
     assert_eq!(ev["t"], "MEMBER_ADD");
     assert_eq!(ev["d"]["member"]["user"]["handle"], alice.handle);
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["d"]["kind"], "member_join");
+    assert_eq!(ev["d"]["author"]["handle"], alice.handle);
 
     // Alice's gateway at B gets Bob's messages; Bob gets hers.
     let (mut alice_ws, ready) = connect(&b, &alice_at_b.token).await;

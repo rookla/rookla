@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, EditMessageRequest, HistoryQuery, Message, SearchQuery, SendMessageRequest,
+    limits, EditMessageRequest, HistoryQuery, Message, MessageKind, SearchQuery, SendMessageRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
@@ -42,12 +42,24 @@ struct MessageRow {
     mention_everyone: bool,
     mention_here: bool,
     mention_roles: Vec<i64>,
+    kind: i16,
+}
+
+/// `messages.kind` values.
+const KIND_DEFAULT: i16 = 0;
+const KIND_MEMBER_JOIN: i16 = 1;
+
+fn message_kind(kind: i16) -> MessageKind {
+    match kind {
+        KIND_MEMBER_JOIN => MessageKind::MemberJoin,
+        _ => MessageKind::Default,
+    }
 }
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
             u.id AS author_id, u.username, u.home_server, u.display_name, u.avatar_hash,
             m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device, m.mls_edit, m.franking_tag,
-            m.mention_everyone, m.mention_here, m.mention_roles
+            m.mention_everyone, m.mention_here, m.mention_roles, m.kind
      FROM messages m JOIN users u ON u.id = m.author_id";
 
 fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Message {
@@ -80,6 +92,7 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
         mention_here: row.mention_here,
         mention_roles: row.mention_roles.into_iter().map(sf).collect(),
         attachments: Vec::new(),
+        kind: message_kind(row.kind),
     }
 }
 
@@ -443,6 +456,38 @@ pub async fn send(
     Ok((StatusCode::CREATED, Json(message)))
 }
 
+/// Posts the notice that `user` joined the guild to its system channel, if
+/// it has one (and it isn't encrypted: notices are plaintext). Runs in the
+/// join's transaction; returns the new message's channel and id. Not again
+/// within a day for the same user, so leaving and rejoining can't flood
+/// the channel.
+pub async fn insert_member_join(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    guild_id: i64,
+    user: Snowflake,
+) -> ApiResult<Option<(Snowflake, Snowflake)>> {
+    let id = state.ids.next();
+    let channel: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO messages (id, channel_id, author_id, content, kind)
+         SELECT $1, c.id, $3, '', $4 FROM guilds g
+         JOIN channels c ON c.id = g.system_channel_id AND c.kind = $5 AND NOT c.encrypted
+         WHERE g.id = $2
+           AND NOT EXISTS (SELECT 1 FROM messages p
+                           WHERE p.channel_id = c.id AND p.author_id = $3 AND p.kind = $4
+                             AND p.created_at > now() - interval '1 day')
+         RETURNING channel_id",
+    )
+    .bind(db_id(id))
+    .bind(guild_id)
+    .bind(db_id(user))
+    .bind(KIND_MEMBER_JOIN)
+    .bind(super::KIND_TEXT)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(channel.map(|c| (sf(c), id)))
+}
+
 /// A new message brings a DM back for participants who closed it.
 async fn reveal(state: &AppState, access: &ChannelAccess, channel_id: Snowflake) -> ApiResult<()> {
     if matches!(access, ChannelAccess::Dm { .. }) {
@@ -459,7 +504,7 @@ pub async fn edit(
 ) -> ApiResult<Json<Message>> {
     let (row, access) = channel_access(&state, channel_id, me).await?;
     let existing = fetch_message(&state, channel_id, message_id).await?;
-    if sf(existing.author_id) != me {
+    if sf(existing.author_id) != me || existing.kind != KIND_DEFAULT {
         return Err(ApiError::forbidden());
     }
     if row.encrypted || existing.mls_kind.is_some() {

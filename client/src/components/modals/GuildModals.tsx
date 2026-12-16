@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GuildDetail, Invite } from "../../api/types";
+import type { GuildDetail, Invite, PublicGuild } from "../../api/types";
 import { formatInvite, parseInvite } from "../../api/invites";
 import { keyOf, serverOf, useChat, type GuildEntry } from "../../store/chat";
 import { openDmWith, toHandle } from "../../store/privacy";
 import { useApiFor, useSession } from "../../store/session";
 import { errorText, Modal } from "../common";
+import { GuildIcon } from "../GuildIcon";
 
 /** Shared submit handling for small modal forms. */
 function useSubmit() {
@@ -141,7 +142,89 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
+      <PublicGuildList onJoined={onClose} />
     </Modal>
+  );
+}
+
+/** The home server's public communities, joinable without an invite. */
+function PublicGuildList({ onJoined }: { onJoined: () => void }) {
+  const { t } = useTranslation();
+  const home = useHomeApi();
+  const [guilds, setGuilds] = useState<PublicGuild[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [filter, setFilter] = useState("");
+  const { busy, error, run } = useSubmit();
+
+  useEffect(() => {
+    let live = true;
+    home.publicGuilds().then(
+      (list) => live && setGuilds(list),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [home]);
+
+  if (failed || (guilds && guilds.length === 0)) return null;
+  const needle = filter.trim().toLowerCase();
+  const shown = (guilds ?? []).filter((g) => g.name.toLowerCase().includes(needle));
+
+  const open = (guild: PublicGuild) =>
+    void run(async () => {
+      const key = keyOf(home.serverName, guild.id);
+      if (guild.joined && useChat.getState().guilds[key]) {
+        useChat.getState().select(key);
+      } else {
+        openGuild(await home.joinPublicGuild(guild.id), home.serverName);
+      }
+      onJoined();
+    });
+
+  return (
+    <section className="stack public-guilds">
+      <h3>{t("modal.joinGuild.publicTitle", { server: home.serverName })}</h3>
+      {guilds === null ? (
+        <p className="muted">{t("common.loading")}</p>
+      ) : (
+        <>
+          {guilds.length > 5 && (
+            <input
+              type="search"
+              value={filter}
+              placeholder={t("modal.joinGuild.publicFilter")}
+              aria-label={t("modal.joinGuild.publicFilter")}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
+          <ul className="public-guild-list">
+            {shown.map((g) => (
+              <li key={g.id}>
+                <span className="public-guild-icon" aria-hidden="true">
+                  <GuildIcon guild={{ id: g.id, name: g.name, server: home.serverName, icon: g.icon }} size={40} />
+                </span>
+                <span className="public-guild-name">
+                  <strong>{g.name}</strong>
+                  <span className="muted small">{t("modal.joinGuild.members", { count: g.member_count })}</span>
+                </span>
+                <button
+                  type="button"
+                  className={g.joined ? "secondary" : undefined}
+                  disabled={busy}
+                  onClick={() => open(g)}
+                  aria-label={`${g.joined ? t("modal.joinGuild.open") : t("modal.joinGuild.join")}: ${g.name}`}
+                >
+                  {g.joined ? t("modal.joinGuild.open") : t("modal.joinGuild.join")}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {shown.length === 0 && <p className="muted small">{t("modal.joinGuild.publicNone")}</p>}
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
+    </section>
   );
 }
 

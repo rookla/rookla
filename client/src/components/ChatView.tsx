@@ -8,11 +8,11 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
 import { enableEncryption } from "../api/e2ee";
-import { hasPermission, Permission } from "../api/types";
+import { hasPermission, Permission, type Message } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { encryptedMentionsMe, fromWire, mentionsMe, toWire, type MentionContext, type MentionTarget } from "../mentions";
 import { channelPrefs, keyOf, useChat, type ChannelEntry } from "../store/chat";
@@ -121,13 +121,95 @@ function NewMessageAnnouncer({ items, myId }: { items: DisplayMessage[]; myId: s
     // Not on open, not for my own messages, not for older pages.
     const newer = seen !== null && BigInt(last.message.id) > BigInt(seen);
     if (newer && last.message.author.id !== myId && last.body !== null) {
-      setText(t("a11y.newMessage", { name: last.message.author.display_name, text: last.body.slice(0, 300) }));
+      setText(
+        last.message.kind === "member_join"
+          ? t("chat.memberJoinText", { name: last.message.author.display_name })
+          : t("a11y.newMessage", { name: last.message.author.display_name, text: last.body.slice(0, 300) }),
+      );
     }
   }
   return (
     <div className="visually-hidden" aria-live="polite">
       {text}
     </div>
+  );
+}
+
+/** A notice the server posted: a member joined. */
+function SystemMessageItem({
+  message,
+  channel,
+  canModerate,
+  myId,
+}: {
+  message: Message;
+  channel: ChannelEntry;
+  canModerate: boolean;
+  myId: string | undefined;
+}) {
+  const { t, i18n } = useTranslation();
+  const api = useApi();
+  const [card, setCard] = useState(false);
+  const authorMenu = useContextMenu();
+  const guildKey = channel.guild_id ? keyOf(channel.server, channel.guild_id) : undefined;
+  const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
+  const own = message.author.id === myId;
+
+  async function remove() {
+    const ok = await confirmDialog({
+      title: t("common.delete"),
+      message: t("chat.confirmDelete"),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteMessage(message.channel_id, message.id);
+      useChat
+        .getState()
+        .apply({ t: "MESSAGE_DELETE", d: { id: message.id, channel_id: message.channel_id } }, channel.server);
+    } catch (err) {
+      await alertDialog(t("common.error"), errorText(t, err));
+    }
+  }
+
+  return (
+    <li id={`msg-${message.id}`} className="message system-message">
+      <div className="message-gutter">
+        <Icon name="memberJoin" size={18} />
+      </div>
+      <div className="message-body">
+        <span>
+          <Trans
+            i18nKey="chat.memberJoin"
+            values={{ name: message.author.display_name }}
+            components={{
+              name: (
+                <button
+                  type="button"
+                  className="author"
+                  title={message.author.handle}
+                  onClick={() => setCard(true)}
+                  onContextMenu={authorMenu.onContextMenu}
+                />
+              ),
+            }}
+          />
+        </span>
+        <time dateTime={message.created_at}>{fmt.format(new Date(message.created_at))}</time>
+      </div>
+      {(own || canModerate) && (
+        <div className="message-actions">
+          <button type="button" className="icon-button" onClick={() => void remove()} title={t("common.delete")} aria-label={t("common.delete")}>
+            <Icon name="trash" size={16} />
+          </button>
+        </div>
+      )}
+      {card && <UserCard user={message.author} onClose={() => setCard(false)} />}
+      {authorMenu.at && (
+        <UserMenu user={message.author} guildKey={guildKey} at={authorMenu.at} onDone={authorMenu.close} />
+      )}
+    </li>
   );
 }
 
@@ -845,6 +927,8 @@ export function ChatView() {
             const prev = items[i - 1]?.message;
             const grouped =
               !!prev &&
+              (m.kind ?? "default") === "default" &&
+              (prev.kind ?? "default") === "default" &&
               prev.author.id === m.author.id &&
               new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() < GROUP_WINDOW_MS;
             const firstNew =
@@ -859,6 +943,9 @@ export function ChatView() {
                     {t("unread.newMessages")}
                   </li>
                 )}
+                {m.kind === "member_join" ? (
+                  <SystemMessageItem message={m} channel={channel} canModerate={canModerate} myId={myId} />
+                ) : (
                 <MessageItem
                   display={d}
                   channel={channel}
@@ -869,6 +956,7 @@ export function ChatView() {
                   myRoles={myRoles}
                   highlighted={highlight === m.id}
                 />
+                )}
               </Fragment>
             );
           })}

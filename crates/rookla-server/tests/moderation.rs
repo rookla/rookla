@@ -1147,7 +1147,8 @@ async fn operator_overview_lists_users_and_guilds(db: PgPool) {
         )
         .await;
     assert_eq!((o.local_users, o.remote_users, o.guilds), (3, 0, 1));
-    assert_eq!(o.messages, 2);
+    // Two messages and the notice that Carol joined.
+    assert_eq!(o.messages, 3);
 
     let guilds: Vec<AdminGuild> = srv
         .ok(
@@ -1162,7 +1163,7 @@ async fn operator_overview_lists_users_and_guilds(db: PgPool) {
     let guild = &guilds[0];
     assert_eq!(guild.id.to_string(), g.id);
     assert_eq!(guild.owner.id.to_string(), bob.id);
-    assert_eq!((guild.member_count, guild.message_count), (2, 2));
+    assert_eq!((guild.member_count, guild.message_count), (2, 3));
     assert!(guild.channel_count >= 1 && guild.last_message_at.is_some());
     let none: Vec<AdminGuild> = srv
         .ok(

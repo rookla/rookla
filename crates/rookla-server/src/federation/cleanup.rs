@@ -14,9 +14,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rookla_proto::gateway::ServerEvent;
 use sqlx::AssertSqlSafe;
 
 use crate::error::ApiResult;
+use crate::events::Topic;
 use crate::state::{sf, AppState};
 
 /// How often the task runs.
@@ -32,8 +34,10 @@ const ACTIVE: &str = "(EXISTS (SELECT 1 FROM members m WHERE m.user_id = u.id)
      OR EXISTS (SELECT 1 FROM dm_participants d WHERE d.user_id = u.id))";
 
 /// SQL condition: something here still refers to user `u`, so the row is
-/// kept (without personal data) instead of deleted.
-const REFERENCED: &str = "(EXISTS (SELECT 1 FROM messages x WHERE x.author_id = u.id)
+/// kept (without personal data) instead of deleted. Join notices
+/// (`kind` 1) don't count: they go with the user.
+const REFERENCED: &str =
+    "(EXISTS (SELECT 1 FROM messages x WHERE x.author_id = u.id AND x.kind = 0)
      OR EXISTS (SELECT 1 FROM guild_bans x WHERE x.user_id = u.id)
      OR EXISTS (SELECT 1 FROM voice_mutes x WHERE x.user_id = u.id)
      OR EXISTS (SELECT 1 FROM reports x
@@ -132,7 +136,7 @@ async fn forget(state: &AppState, id: i64) -> ApiResult<Option<bool>> {
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
-    if referenced {
+    let notices = if referenced {
         for table in [
             "refresh_tokens",
             "devices",
@@ -163,13 +167,34 @@ async fn forget(state: &AppState, id: i64) -> ApiResult<Option<bool>> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        Vec::new()
     } else {
+        let notices: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+            "DELETE FROM messages m USING channels c
+             WHERE m.author_id = $1 AND c.id = m.channel_id
+             RETURNING m.id, m.channel_id, c.guild_id",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-    }
+        notices
+    };
     tx.commit().await?;
+    for (message, channel, guild) in notices {
+        if let Some(guild) = guild {
+            state.bus.publish(
+                Topic::Guild(sf(guild)),
+                ServerEvent::MessageDelete {
+                    id: sf(message),
+                    channel_id: sf(channel),
+                },
+            );
+        }
+    }
     if !sessions.is_empty() {
         state
             .guard

@@ -107,6 +107,52 @@ pub struct Guild {
     /// `GET /guilds/{id}/icon/{hash}` on the guild's server.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Listed in the server's directory of public guilds
+    /// (`GET /guilds/public`), where every user of the server can join it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
+    /// Text channel where joins are announced (`null` = no announcements).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_channel_id: Option<Snowflake>,
+}
+
+/// An entry of the directory of public guilds (`GET /guilds/public`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicGuild {
+    pub id: Snowflake,
+    pub name: String,
+    /// Hash of the guild icon; anyone may load the icon of a public guild.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub member_count: i64,
+    /// The requesting user is a member already.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub joined: bool,
+}
+
+/// `GET /guilds/public`
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PublicGuildQuery {
+    /// Only guilds whose name contains this (case ignored).
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// What a message is: something a user wrote, or a notice the server
+/// posted (then `content` is empty and the client renders the notice).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    #[default]
+    Default,
+    /// `author` joined the guild.
+    MemberJoin,
+}
+
+impl MessageKind {
+    pub fn is_default(&self) -> bool {
+        *self == MessageKind::Default
+    }
 }
 
 /// A guild with everything a member needs to render it.
@@ -270,6 +316,9 @@ pub struct Message {
     /// Files sent with the message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Omitted for messages users wrote.
+    #[serde(default, skip_serializing_if = "MessageKind::is_default")]
+    pub kind: MessageKind,
 }
 
 /// A file uploaded to a channel (`POST /channels/{id}/attachments`) and
@@ -538,6 +587,35 @@ pub struct UpdateGuildRequest {
     /// Hands the guild over to another member (owner only).
     #[serde(default)]
     pub owner_id: Option<Snowflake>,
+    /// Lists the guild in the server's directory of public guilds.
+    #[serde(default)]
+    pub public: Option<bool>,
+    /// Channel for join announcements; `null` turns them off, omitted
+    /// keeps the current one. Must be an unencrypted text channel.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "nullable")]
+    pub system_channel_id: Option<Option<Snowflake>>,
+}
+
+/// An optional field that may also be `null`: omitted = `None`,
+/// `null` = `Some(None)`.
+mod nullable {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Option<Option<T>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(inner) => inner.serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

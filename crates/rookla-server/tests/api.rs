@@ -1,7 +1,9 @@
 mod common;
 
 use reqwest::{Method, StatusCode};
-use rookla_proto::api::{Channel, GuildDetail, Invite, Member, Message, Role, TokenResponse};
+use rookla_proto::api::{
+    Channel, GuildDetail, Invite, Member, Message, MessageKind, Role, TokenResponse,
+};
 use rookla_proto::{Permissions, WellKnown};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -346,7 +348,9 @@ async fn guild_invite_and_messages(db: PgPool) {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(older.len(), 2);
+    // msg 1, msg 0 and the notice that Bob joined.
+    assert_eq!(older.len(), 3);
+    assert_eq!(older[2].kind, MessageKind::MemberJoin);
 
     // Empty and oversized messages are rejected.
     let (s, _) = srv

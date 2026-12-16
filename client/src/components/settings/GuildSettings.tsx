@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { setGuildIcon } from "../../api/files";
-import { hasPermission, Permission, type Guild, type Role } from "../../api/types";
+import { hasPermission, Permission, type Guild, type GuildChanges, type Role } from "../../api/types";
 import { useChat, type GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useApiFor } from "../../store/session";
@@ -143,13 +143,24 @@ function Overview({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
   const [name, setName] = useState(guild.name);
+  const [isPublic, setPublic] = useState(!!guild.public);
+  const [systemChannel, setSystemChannel] = useState(guild.system_channel_id ?? "");
   const { error, busy, run } = useAction();
   const canEdit = hasPermission(guild.my_permissions, Permission.MANAGE_GUILD);
+  // Join notices are plaintext: only unencrypted text channels.
+  const textChannels = guild.channels
+    .filter((c) => c.kind === "text" && !c.encrypted)
+    .sort((a, b) => a.position - b.position);
+  const changes: GuildChanges = {};
+  if (name.trim() !== guild.name) changes.name = name.trim();
+  if (isPublic !== !!guild.public) changes.public = isPublic;
+  if (systemChannel !== (guild.system_channel_id ?? "")) changes.system_channel_id = systemChannel || null;
+  const dirty = Object.keys(changes).length > 0;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      const updated = await api.updateGuild(guild.id, name.trim());
+      const updated = await api.updateGuild(guild.id, changes);
       useChat.getState().apply({ t: "GUILD_UPDATE", d: updated }, guild.server);
     });
   };
@@ -161,10 +172,37 @@ function Overview({ guild }: { guild: GuildEntry }) {
         {t("modal.createGuild.name")}
         <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => setName(e.target.value)} />
       </label>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={isPublic}
+          disabled={!canEdit}
+          onChange={(e) => setPublic(e.target.checked)}
+        />
+        <span>
+          {t("settings.public")}
+          <span className="muted small"> — {t("settings.publicHint", { server: guild.server })}</span>
+        </span>
+      </label>
+      <label>
+        {t("settings.systemChannel")}
+        <select value={systemChannel} disabled={!canEdit} onChange={(e) => setSystemChannel(e.target.value)}>
+          <option value="">{t("settings.systemChannelOff")}</option>
+          {systemChannel && !textChannels.some((c) => c.id === systemChannel) && (
+            <option value={systemChannel}>{t("settings.systemChannelHidden")}</option>
+          )}
+          {textChannels.map((c) => (
+            <option key={c.id} value={c.id}>
+              #{c.name}
+            </option>
+          ))}
+        </select>
+        <span className="muted small">{t("settings.systemChannelHint")}</span>
+      </label>
       {error && <p className="error">{error}</p>}
       {canEdit && (
         <div className="actions">
-          <button type="submit" disabled={busy || !name.trim() || name.trim() === guild.name}>
+          <button type="submit" disabled={busy || !name.trim() || !dirty}>
             {t("common.save")}
           </button>
         </div>

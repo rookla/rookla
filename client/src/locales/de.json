@@ -116,7 +116,9 @@
       "one": "{{name}} schreibt…",
       "two": "{{a}} und {{b}} schreiben…",
       "many": "Mehrere Personen schreiben…"
-    }
+    },
+    "memberJoin": "<name>{{name}}</name> ist der Community beigetreten.",
+    "memberJoinText": "{{name}} ist der Community beigetreten."
   },
   "members": {
     "title": "Mitglieder — {{count}}",
@@ -145,7 +147,13 @@
       "join": "Beitreten",
       "check": "Einladung prüfen",
       "remote": "auf {{server}}",
-      "invalid": "Gib eine Einladung wie code@server oder einen Einladungslink ein."
+      "invalid": "Gib eine Einladung wie code@server oder einen Einladungslink ein.",
+      "publicTitle": "Öffentliche Communities auf {{server}}",
+      "publicFilter": "Communities durchsuchen",
+      "publicNone": "Keine Community passt.",
+      "members_one": "{{count}} Mitglied",
+      "members_other": "{{count}} Mitglieder",
+      "open": "Öffnen"
     },
     "createChannel": {
       "title": "Kanal erstellen",
@@ -324,7 +332,13 @@
       "hint": "PNG, JPEG, GIF oder WebP. Nur Mitglieder der Community sehen es.",
       "cropTitle": "Bild anpassen",
       "save": "Bild speichern"
-    }
+    },
+    "public": "Öffentliche Community",
+    "publicHint": "Wird allen auf {{server}} unter „Community beitreten“ angezeigt; sie können ohne Einladung beitreten.",
+    "systemChannel": "Neue Mitglieder ankündigen in",
+    "systemChannelOff": "Nicht ankündigen",
+    "systemChannelHidden": "Ein Kanal, den du nicht siehst",
+    "systemChannelHint": "Postet einen Hinweis, wenn jemand beitritt. Nur unverschlüsselte Textkanäle."
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -645,7 +659,7 @@
         "user_unsuspend": "Sperren aufgehoben (Betreiber)",
         "quota_set": "Speicherkontingente gesetzt (Betreiber)",
         "quota_reset": "Speicherkontingente zurückgesetzt (Betreiber)",
-        "guild_delete": "Communitys gelöscht (Betreiber)",
+        "guild_delete": "Communities gelöscht (Betreiber)",
         "password_reset_link": "Links zum Zurücksetzen des Passworts erstellt (Betreiber)",
         "password_set_temporary": "Vorläufige Passwörter gesetzt (Betreiber)",
         "two_factor_disable": "Zwei-Faktor-Authentifizierung ausgeschaltet (Betreiber)"

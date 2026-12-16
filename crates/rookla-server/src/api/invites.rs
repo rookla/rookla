@@ -8,15 +8,13 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rookla_proto::api::{CreateInviteRequest, GuildDetail, Invite};
-use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
-use super::{guild_access, load_guild_detail, load_member};
+use super::guild_access;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
 
 /// Longest allowed invite lifetime: 30 days.
@@ -161,62 +159,15 @@ pub async fn accept(
     if !usable {
         return Err(ApiError::not_found("invite"));
     }
-    if super::moderation::is_banned(&mut *tx, sf(guild_id), me).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "banned",
-            "you are banned from this guild",
-        ));
-    }
-
-    let joined = sqlx::query(
-        "INSERT INTO members (guild_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(guild_id)
-    .bind(db_id(me))
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if joined {
+    let joined = super::guilds::add_member(&state, &mut tx, sf(guild_id), me).await?;
+    if joined.is_some() {
         sqlx::query("UPDATE invites SET uses = uses + 1 WHERE code = $1")
             .bind(&code)
             .execute(&mut *tx)
             .await?;
-        super::read_states::mark_guild_read(&mut *tx, guild_id, me).await?;
     }
     tx.commit().await?;
-
-    let guild_id = sf(guild_id);
-    let loaded = async {
-        let detail = load_guild_detail(&state, guild_id, me).await?;
-        let member = load_member(&state, guild_id, me).await?;
-        ApiResult::Ok((detail, member))
-    }
-    .await;
-    let (detail, member) = match loaded {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            // The membership is committed but the event that subscribes
-            // the user's connections can't be built: make them reconnect,
-            // so READY includes the guild.
-            if joined {
-                state.guard.resync_user(me);
-            }
-            return Err(e);
-        }
-    };
-    // GUILD_CREATE first: it subscribes the joining user's gateway sessions
-    // to the guild, so they also receive the MEMBER_ADD. A repeated accept
-    // sends it again, in case the first one never reached them.
-    state
-        .bus
-        .publish(Topic::User(me), ServerEvent::GuildCreate(detail.clone()));
-    if joined {
-        state.bus.publish(
-            Topic::Guild(guild_id),
-            ServerEvent::MemberAdd { guild_id, member },
-        );
-    }
-    Ok(Json(detail))
+    super::guilds::finish_join(&state, sf(guild_id), me, joined)
+        .await
+        .map(Json)
 }

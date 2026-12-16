@@ -108,6 +108,11 @@ describe("chat store", () => {
     expect(useChat.getState().guilds[key]?.icon).toBe("0123456789abcdef");
     apply({ t: "GUILD_UPDATE", d: base });
     expect(useChat.getState().guilds[key]?.icon).toBeNull();
+    apply({ t: "GUILD_UPDATE", d: { ...base, public: true, system_channel_id: "7" } });
+    expect(useChat.getState().guilds[key]?.public).toBe(true);
+    apply({ t: "GUILD_UPDATE", d: base });
+    expect(useChat.getState().guilds[key]?.public).toBe(false);
+    expect(useChat.getState().guilds[key]?.system_channel_id).toBeNull();
     // Other fields survive.
     expect(useChat.getState().guilds[key]?.categories).toHaveLength(2);
   });

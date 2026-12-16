@@ -97,7 +97,11 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/guilds/{guild_id}/members", get(guilds::members))
         .route("/guilds/{guild_id}/messages/search", get(messages::search))
-        .route("/guilds/{guild_id}/members/@me", delete(guilds::leave))
+        .route("/guilds/public", get(guilds::directory))
+        .route(
+            "/guilds/{guild_id}/members/@me",
+            put(guilds::join).delete(guilds::leave),
+        )
         .route(
             "/guilds/{guild_id}/members/{user_id}",
             delete(moderation::kick),
@@ -527,7 +531,8 @@ pub async fn visible_channels(
     Ok(snapshot.channels_for(&ctx))
 }
 
-pub const GUILD_COLUMNS: &str = "id, name, owner_id, created_at, icon_hash";
+pub const GUILD_COLUMNS: &str =
+    "id, name, owner_id, created_at, icon_hash, public, system_channel_id";
 
 #[derive(sqlx::FromRow)]
 pub struct GuildRow {
@@ -536,6 +541,8 @@ pub struct GuildRow {
     pub owner_id: i64,
     pub created_at: time::OffsetDateTime,
     pub icon_hash: Option<String>,
+    pub public: bool,
+    pub system_channel_id: Option<i64>,
 }
 
 impl From<GuildRow> for Guild {
@@ -546,6 +553,8 @@ impl From<GuildRow> for Guild {
             owner_id: sf(row.owner_id),
             created_at: row.created_at,
             icon: row.icon_hash,
+            public: row.public,
+            system_channel_id: row.system_channel_id.map(sf),
         }
     }
 }

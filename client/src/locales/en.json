@@ -116,7 +116,9 @@
       "one": "{{name}} is typing…",
       "two": "{{a}} and {{b}} are typing…",
       "many": "Several people are typing…"
-    }
+    },
+    "memberJoin": "<name>{{name}}</name> joined the community.",
+    "memberJoinText": "{{name}} joined the community."
   },
   "members": {
     "title": "Members — {{count}}",
@@ -145,7 +147,13 @@
       "join": "Join",
       "check": "Check invite",
       "remote": "on {{server}}",
-      "invalid": "Enter an invite like code@server or an invite link."
+      "invalid": "Enter an invite like code@server or an invite link.",
+      "publicTitle": "Public communities on {{server}}",
+      "publicFilter": "Search communities",
+      "publicNone": "No community matches.",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
+      "open": "Open"
     },
     "createChannel": {
       "title": "Create channel",
@@ -324,7 +332,13 @@
       "hint": "PNG, JPEG, GIF or WebP. Only members of the community can see it.",
       "cropTitle": "Adjust icon",
       "save": "Save icon"
-    }
+    },
+    "public": "Public community",
+    "publicHint": "Listed under “Join a community” for everyone on {{server}}, who can join without an invite.",
+    "systemChannel": "Announce new members in",
+    "systemChannelOff": "Don't announce",
+    "systemChannelHidden": "A channel you can't see",
+    "systemChannelHint": "Posts a notice when someone joins. Only unencrypted text channels."
   },
   "perms": {
     "VIEW_CHANNELS": {

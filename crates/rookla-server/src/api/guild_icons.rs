@@ -3,7 +3,8 @@
 //! Members with MANAGE_GUILD upload an icon (PNG, JPEG, GIF or WebP, same
 //! size limit as avatars) to the guild's server. Members load it from there
 //! with that server's token: `GET /guilds/{id}/icon/{hash}`, which answers
-//! 404 to non-members like every other guild resource. A new image gets a
+//! 404 to non-members like every other guild resource (except for public
+//! guilds, whose icons the directory shows). A new image gets a
 //! new hash, so responses are cached for good (privately).
 
 use std::sync::Arc;
@@ -115,20 +116,27 @@ pub async fn remove(
     Ok(Json(set_hash(&state, guild_id, me, None).await?))
 }
 
-/// `GET /guilds/{id}/icon/{hash}` (members only)
+/// `GET /guilds/{id}/icon/{hash}` (members only, anyone for public guilds:
+/// the directory shows them)
 pub async fn get(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path((guild_id, hash)): Path<(Snowflake, String)>,
 ) -> ApiResult<Response> {
-    guild_access(&state.db, guild_id, me).await?;
+    let guild: Option<(Option<String>, bool)> =
+        sqlx::query_as("SELECT icon_hash, public FROM guilds WHERE id = $1")
+            .bind(db_id(guild_id))
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((current, public)) = guild else {
+        return Err(ApiError::not_found("guild"));
+    };
+    if !public {
+        guild_access(&state.db, guild_id, me).await?;
+    }
     if !valid_hash(&hash) {
         return Err(no_icon());
     }
-    let current: Option<String> = sqlx::query_scalar("SELECT icon_hash FROM guilds WHERE id = $1")
-        .bind(db_id(guild_id))
-        .fetch_one(&state.db)
-        .await?;
     if current.as_deref() != Some(hash.as_str()) {
         return Err(no_icon());
     }

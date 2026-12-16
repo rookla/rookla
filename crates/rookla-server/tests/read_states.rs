@@ -91,6 +91,7 @@ async fn guild_with_bob(srv: &TestServer, alice: &Session, bob: &Session) -> (Gu
             StatusCode::CREATED,
         )
         .await;
+    no_announcements(srv, alice, &guild).await;
     let invite: Invite = srv
         .ok(
             Method::POST,
@@ -111,6 +112,19 @@ async fn guild_with_bob(srv: &TestServer, alice: &Session, bob: &Session) -> (Gu
         .await;
     let general = guild.channels[0].id.to_string();
     (guild, general)
+}
+
+/// Turns join announcements off, so they don't count as messages here.
+async fn no_announcements(srv: &TestServer, owner: &Session, guild: &GuildDetail) {
+    let (status, body) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{}", guild.guild.id),
+            Some(&owner.token),
+            Some(json!({ "system_channel_id": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
@@ -392,7 +406,16 @@ async fn joining_marks_history_read(db: PgPool) {
         )
         .await;
     let state = read_state(&srv, &bob, &general).await;
-    assert_eq!(state["last_read_id"], last.id.to_string());
+    // Read up to the notice that Bob joined, which came after.
+    assert_eq!(state["last_read_id"], state["last_message_id"]);
+    assert!(
+        state["last_read_id"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > last.id.0
+    );
     assert_eq!(state["mention_count"], 0);
 }
 

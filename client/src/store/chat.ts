@@ -630,8 +630,18 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         case "GUILD_UPDATE": {
           const g = s.guilds[gk(event.d.id)];
-          // A removed icon may arrive as null or be left out.
-          if (g) s.upsertGuild({ ...g, ...event.d, icon: event.d.icon ?? null }, server);
+          // Cleared fields may arrive as null or be left out.
+          if (g)
+            s.upsertGuild(
+              {
+                ...g,
+                ...event.d,
+                icon: event.d.icon ?? null,
+                public: event.d.public ?? false,
+                system_channel_id: event.d.system_channel_id ?? null,
+              },
+              server,
+            );
           return;
         }
         case "CATEGORIES_UPDATE": {

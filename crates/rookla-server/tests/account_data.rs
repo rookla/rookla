@@ -1,7 +1,7 @@
 mod common;
 
 use reqwest::{Method, StatusCode};
-use rookla_proto::api::{GuildDetail, Invite, Message};
+use rookla_proto::api::{GuildDetail, Invite, Message, MessageKind};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -154,9 +154,11 @@ async fn export_transfer_and_delete(db: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // Join notices aside.
     let left: Vec<String> = history(&srv, &bob, &general)
         .await
         .into_iter()
+        .filter(|m| m.kind == MessageKind::Default)
         .map(|m| m.content)
         .collect();
     assert_eq!(left, ["hello from carol"]);
@@ -204,7 +206,11 @@ async fn export_transfer_and_delete(db: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let kept = history(&srv, &bob, &general).await;
+    let kept: Vec<Message> = history(&srv, &bob, &general)
+        .await
+        .into_iter()
+        .filter(|m| m.kind == MessageKind::Default)
+        .collect();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].author.display_name, "Deleted user");
     assert_eq!(kept[0].author.avatar, None);

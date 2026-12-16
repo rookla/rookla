@@ -32,6 +32,27 @@ export interface Guild {
   created_at: string;
   /** Hash of the guild icon; load it from `/guilds/{id}/icon/{hash}`. */
   icon?: string | null;
+  /** Listed in the server's directory, joinable without an invite. */
+  public?: boolean;
+  /** Text channel where joins are announced (absent: off). */
+  system_channel_id?: Id | null;
+}
+
+/** An entry of the directory of public guilds (`GET /guilds/public`). */
+export interface PublicGuild {
+  id: Id;
+  name: string;
+  icon?: string | null;
+  member_count: number;
+  /** I'm a member already. */
+  joined?: boolean;
+}
+
+/** `PATCH /guilds/{id}`: omitted fields stay; `system_channel_id: null` turns announcements off. */
+export interface GuildChanges {
+  name?: string;
+  public?: boolean;
+  system_channel_id?: Id | null;
 }
 
 /** A named group of channels in the guild sidebar. */
@@ -167,7 +188,11 @@ export interface Message {
   mention_roles?: Id[];
   /** Files sent with the message. */
   attachments?: Attachment[];
+  /** Absent for messages users wrote; `member_join`: the author joined (no content). */
+  kind?: MessageKind;
 }
+
+export type MessageKind = "default" | "member_join";
 
 /** A file uploaded to a channel and sent with a message. */
 export interface Attachment {

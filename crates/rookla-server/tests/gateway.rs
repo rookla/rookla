@@ -104,6 +104,12 @@ async fn delivers_guild_and_dm_events(db: PgPool) {
     assert_eq!(ev["t"], "GUILD_CREATE");
     let ev = next_event(&mut bob_ws).await;
     assert_eq!(ev["t"], "MEMBER_ADD");
+    // The join is announced in the guild's first channel.
+    let ev = next_event(&mut bob_ws).await;
+    assert_eq!(ev["t"], "MESSAGE_CREATE");
+    assert_eq!(ev["d"]["kind"], "member_join");
+    assert_eq!(ev["d"]["channel_id"], general.to_string());
+    assert_eq!(ev["d"]["author"]["handle"], bob.handle);
 
     // Accepting again resends GUILD_CREATE (in case the first was lost),
     // but no second MEMBER_ADD.

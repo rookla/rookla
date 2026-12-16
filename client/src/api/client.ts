@@ -4,6 +4,7 @@ import type {
   ChannelKind,
   ChannelPlacement,
   Guild,
+  GuildChanges,
   OverwriteKind,
   Role,
   ErrorBody,
@@ -13,6 +14,7 @@ import type {
   Member,
   Message,
   NotificationLevel,
+  PublicGuild,
   NotificationSetting,
   FederationTokenResponse,
   RemoteDm,
@@ -370,8 +372,17 @@ export class ApiClient {
 
   // ------------------------------------------------------- resources
 
-  updateGuild = (guildId: string, name: string) =>
-    this.request<Guild>("PATCH", `/guilds/${guildId}`, { name });
+  updateGuild = (guildId: string, changes: GuildChanges) =>
+    this.request<Guild>("PATCH", `/guilds/${guildId}`, changes);
+  /** The server's public guilds, largest first. */
+  publicGuilds = (query?: string) =>
+    this.request<PublicGuild[]>(
+      "GET",
+      `/guilds/public${query ? `?query=${encodeURIComponent(query)}` : ""}`,
+    );
+  /** Joins a public guild. */
+  joinPublicGuild = (guildId: string) =>
+    this.request<GuildDetail>("PUT", `/guilds/${guildId}/members/@me`);
   /** Hands the guild over to another member (owner only). */
   transferGuild = (guildId: string, ownerId: string) =>
     this.request<Guild>("PATCH", `/guilds/${guildId}`, { owner_id: ownerId });
