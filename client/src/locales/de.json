@@ -1155,6 +1155,7 @@
       "muted": "Nebentext",
       "accent": "Akzent",
       "accent-text": "Text auf Akzent",
+      "accent-fg": "Akzent für Text und Linien",
       "border": "Rahmen",
       "ok": "Erfolg",
       "warn": "Warnung",

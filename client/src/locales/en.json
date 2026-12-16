@@ -1155,6 +1155,7 @@
       "muted": "Secondary text",
       "accent": "Accent",
       "accent-text": "Text on accent",
+      "accent-fg": "Accent for text and lines",
       "border": "Borders",
       "ok": "Success",
       "warn": "Warning",

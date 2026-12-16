@@ -21,6 +21,7 @@ export const THEME_VARS = [
   "muted",
   "accent",
   "accent-text",
+  "accent-fg",
   "border",
   "ok",
   "warn",
@@ -39,31 +40,33 @@ export interface Theme {
 /** The colours of the plain light and dark themes (as in styles.css). */
 export const BASE_COLORS: Record<Scheme, Record<ThemeVar, string>> = {
   light: {
-    bg: "#fbfaf8",
-    surface: "#f4f2ee",
-    "surface-2": "#ebe8e2",
-    rail: "#e2ded6",
-    text: "#1f1d1a",
-    muted: "#69655d",
-    accent: "#0d7f73",
-    "accent-text": "#ffffff",
-    border: "#dcd7ce",
+    bg: "#fbf8f1",
+    surface: "#f5f1e7",
+    "surface-2": "#ece6d9",
+    rail: "#e4ddcd",
+    text: "#1e1e2a",
+    muted: "#5d5a66",
+    accent: "#ffc53d",
+    "accent-text": "#1e1e2a",
+    "accent-fg": "#7a4f00",
+    border: "#ddd5c4",
     ok: "#2f8a3f",
-    warn: "#b26a00",
+    warn: "#b35300",
     error: "#c62828",
   },
   dark: {
-    bg: "#1d1e22",
-    surface: "#18191c",
-    "surface-2": "#25262b",
-    rail: "#111214",
-    text: "#ebe9e4",
-    muted: "#a09d96",
-    accent: "#3cc2b0",
-    "accent-text": "#0a1f1c",
-    border: "#2c2e33",
+    bg: "#1e1e28",
+    surface: "#191922",
+    "surface-2": "#262632",
+    rail: "#121218",
+    text: "#f0ede5",
+    muted: "#a6a2ae",
+    accent: "#ffc53d",
+    "accent-text": "#1e1e2a",
+    "accent-fg": "#ffc53d",
+    border: "#2e2e3c",
     ok: "#6cc77a",
-    warn: "#f0b232",
+    warn: "#ff9f43",
     error: "#ef6b6b",
   },
 };
@@ -209,10 +212,25 @@ export function newThemeId(): string {
   return `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/**
+ * The colours a theme sets itself. A theme that changes the accent but not
+ * accent-fg (older and most built-in ones) uses its accent for text and
+ * outlines too, rather than the base theme's accent-fg.
+ */
+export function ownColors(theme: Theme): Theme["colors"] {
+  const { colors } = theme;
+  return colors.accent && !colors["accent-fg"] ? { ...colors, "accent-fg": colors.accent } : colors;
+}
+
+/** All colours of a theme, defaults filled in. */
+export function fullColors(theme: Theme): Record<ThemeVar, string> {
+  return { ...BASE_COLORS[theme.base], ...ownColors(theme) };
+}
+
 /** The JSON of a theme file. */
 export function exportTheme(theme: Theme): string {
   return JSON.stringify(
-    { [FILE_TAG]: 1, name: theme.name, base: theme.base, colors: { ...BASE_COLORS[theme.base], ...theme.colors } },
+    { [FILE_TAG]: 1, name: theme.name, base: theme.base, colors: fullColors(theme) },
     null,
     2,
   );
@@ -312,8 +330,9 @@ export function applyTheme(preview?: Theme | null): void {
   const root = document.documentElement;
   root.dataset.scheme = theme.base;
   root.style.colorScheme = theme.base;
+  const colors = ownColors(theme);
   for (const name of THEME_VARS) {
-    const value = theme.colors[name];
+    const value = colors[name];
     if (value) root.style.setProperty(`--${name}`, value);
     else root.style.removeProperty(`--${name}`);
   }

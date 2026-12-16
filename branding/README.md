@@ -102,7 +102,21 @@ cd ../website && cp ../branding/rookla-icon.svg logo.svg && cp ../branding/rookl
 
 `website/favicon.png` is `client/src-tauri/icons/icon.png` scaled to 64×64.
 
-## Not yet aligned
+## Apps
 
-The apps' own UI still uses the earlier teal accent (`client/src/styles.css`,
-`--accent`); only their icons follow this guide so far.
+The web client, desktop and Android apps (`client/src/styles.css`, defaults
+in `client/src/store/theme.ts`) and the server app (`server-app/src/styles.css`)
+use the same palette:
+
+| Variable | Light | Dark | Use |
+|----------|-------|------|-----|
+| `--accent` | `#ffc53d` | `#ffc53d` | Fills: buttons, selected community, own mentions |
+| `--accent-text` | `#1e1e2a` | `#1e1e2a` | Text on accent fills |
+| `--accent-fg` | `#7a4f00` | `#ffc53d` | Accent as text or line: links, mentions, focus rings, selection bars |
+| `--bg` / `--surface` / `--surface-2` / `--rail` | `#fbf8f1` / `#f5f1e7` / `#ece6d9` / `#e4ddcd` | `#1e1e28` / `#191922` / `#262632` / `#121218` | Backgrounds |
+| `--text` / `--muted` | `#1e1e2a` / `#5d5a66` | `#f0ede5` / `#a6a2ae` | Text |
+| `--warn` | `#b35300` | `#ff9f43` | Warnings: orange, so they stay apart from the yellow accent |
+
+Never use `--accent` for text or thin lines in light themes; that is what
+`--accent-fg` is for. Colour themes that set an accent but no `accent-fg`
+use their accent for both.

@@ -4,10 +4,10 @@ import { useTranslation } from "react-i18next";
 import {
   allThemes,
   applyTheme,
-  BASE_COLORS,
   chooseTheme,
   deleteCustomTheme,
   exportTheme,
+  fullColors,
   importTheme,
   isColor,
   newThemeId,
@@ -25,11 +25,6 @@ import { Modal } from "../common";
 import { confirmDialog } from "../dialogs";
 
 const systemDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-
-/** All colours of a theme, defaults filled in. */
-function fullColors(theme: Theme): Record<ThemeVar, string> {
-  return { ...BASE_COLORS[theme.base], ...theme.colors };
-}
 
 /** A tiny picture of a theme: rail, sidebar, chat and accent. */
 function Swatch({ theme }: { theme: Theme }) {

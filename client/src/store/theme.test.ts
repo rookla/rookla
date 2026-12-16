@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { BUILTIN_THEMES, exportTheme, importTheme, isColor, parseTheme, resolveTheme, toHex6 } from "./theme";
+import {
+  BUILTIN_THEMES,
+  exportTheme,
+  fullColors,
+  importTheme,
+  isColor,
+  ownColors,
+  parseTheme,
+  resolveTheme,
+  toHex6,
+} from "./theme";
 
 describe("themes", () => {
   it("accepts only plain hex colours", () => {
@@ -44,5 +54,18 @@ describe("themes", () => {
     expect(resolveTheme("system", [], false).id).toBe("light");
     expect(resolveTheme("custom-gone", [], true).id).toBe("dark");
     expect(resolveTheme("forest", [], false).id).toBe("forest");
+  });
+});
+
+describe("accent for text", () => {
+  it("falls back to a theme's own accent when it sets no accent-fg", () => {
+    const rose = BUILTIN_THEMES.find((t) => t.id === "rose")!;
+    expect(ownColors(rose)["accent-fg"]).toBe(rose.colors.accent);
+    expect(fullColors(rose)["accent-fg"]).toBe(rose.colors.accent);
+    const light = BUILTIN_THEMES.find((t) => t.id === "light")!;
+    expect(ownColors(light)["accent-fg"]).toBeUndefined();
+    expect(fullColors(light)["accent-fg"]).toBe("#7a4f00");
+    const own = { id: "custom-x", name: "x", base: "light" as const, colors: { accent: "#123456", "accent-fg": "#654321" } };
+    expect(ownColors(own)["accent-fg"]).toBe("#654321");
   });
 });

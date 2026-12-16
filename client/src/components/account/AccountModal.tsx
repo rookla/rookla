@@ -264,7 +264,7 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
   return (
     <div className="profile-color">
       <span>{label}</span>
-      <input type="color" value={value || "#3cc2b0"} aria-label={label} onChange={(e) => onChange(e.target.value)} />
+      <input type="color" value={value || "#ffc53d"} aria-label={label} onChange={(e) => onChange(e.target.value)} />
       {value ? (
         <button type="button" className="link-button small" onClick={() => onChange("")}>
           {t("profile.resetColor")}
