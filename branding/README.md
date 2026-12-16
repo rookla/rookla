@@ -9,6 +9,7 @@ many servers, one conversation.
 | `rookla-mark.svg` | The mark without a tile, for light backgrounds. |
 | `android-foreground.svg`, `android-background.svg` | Layers of the Android adaptive icon. |
 | `icon-manifest.json` | Input for `tauri icon`. |
+| `social-preview.png` | GitHub social preview (1280×640), uploaded in the repository settings. |
 
 Colours: ink `#1e1e2a`, rook yellow `#ffc53d`, nest cream `#fff4dc`.
 

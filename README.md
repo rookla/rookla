@@ -1,14 +1,64 @@
-# Rookla
+<p align="center">
+  <a href="https://rookla.org"><img src="branding/rookla-icon.svg" alt="Rookla logo: three rooks in their nests sharing one speech bubble" width="128" height="128"></a>
+</p>
 
-A federated, open-source chat platform with Discord-style communities.
-Run your own server, keep your data, and still talk to everyone on the
-network.
+<h1 align="center">Rookla</h1>
+
+<p align="center">
+  <strong>Your communities. Your server.</strong><br>
+  A federated, open-source chat platform with Discord-style communities.<br>
+  Run your own server, keep your data, and still talk to everyone on the network.
+</p>
+
+<p align="center">
+  <a href="https://github.com/rookla/rookla/releases/latest"><img src="https://img.shields.io/github/v/release/rookla/rookla?style=flat-square&color=ffc53d&labelColor=1e1e2a&label=release" alt="Latest release"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2F%20MIT%20%2B%20Apache--2.0-ffc53d?style=flat-square&labelColor=1e1e2a" alt="License"></a>
+  <img src="https://img.shields.io/badge/platforms-web%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android-ffc53d?style=flat-square&labelColor=1e1e2a" alt="Platforms">
+  <a href="https://status.rookla.org/status/rookla"><img src="https://img.shields.io/website?url=https%3A%2F%2Fchat.rookla.org%2Fhealth&style=flat-square&labelColor=1e1e2a&label=rookla.org&up_message=online&up_color=ffc53d" alt="rookla.org status"></a>
+</p>
+
+<p align="center">
+  <a href="https://rookla.org"><b>Website</b></a> ·
+  <a href="https://chat.rookla.org"><b>Open the web app</b></a> ·
+  <a href="https://rookla.org/#download"><b>Download</b></a> ·
+  <a href="docs/SERVER_APP.md"><b>Run your own server</b></a> ·
+  <a href="docs/ARCHITECTURE.md"><b>Architecture</b></a>
+</p>
 
 > **Status:** early development. Expect breaking changes, and don't rely on
 > it for anything critical yet. The end-to-end encryption of direct
 > messages builds on [OpenMLS](https://github.com/openmls/openmls) but has
 > **not been independently audited**. See [SECURITY.md](SECURITY.md) for
 > known limitations and how to report vulnerabilities.
+
+## Features
+
+- **Communities and channels:** text and voice channels, categories, roles
+  and fine-grained permissions, mentions, search, link previews, file
+  sharing and public communities anyone on the server can join.
+- **Federated:** every server is independent. With one account you join
+  communities and write to people on any other server.
+- **Encrypted direct messages:** end-to-end encrypted with
+  [MLS](https://www.rfc-editor.org/rfc/rfc9420), the IETF standard for group
+  encryption.
+- **Voice and video:** voice channels and direct calls with video and screen
+  sharing, powered by [LiveKit](https://livekit.io).
+- **Moderation built in:** kicks, bans, reports, an audit log and privacy
+  settings for direct messages.
+- **Everywhere:** web, desktop apps for Windows, macOS and Linux that update
+  themselves, and an Android app with push notifications. English and German.
+- **Easy to host:** a server app with a setup wizard for your PC, or one
+  install script for a VPS or a Raspberry Pi.
+
+## Get started
+
+- **Just try it:** open [chat.rookla.org](https://chat.rookla.org) and
+  create an account, or install one of the
+  [apps](https://github.com/rookla/rookla/releases/latest).
+- **Host it on your PC:** the server app sets up the database, voice, HTTPS
+  and port forwarding, see [docs/SERVER_APP.md](docs/SERVER_APP.md).
+- **Host it on a server:** see the
+  [operator guide](docs/OPERATOR_GUIDE.md).
 
 ## Why
 
