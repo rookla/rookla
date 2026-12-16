@@ -785,7 +785,7 @@ function UserPanel() {
             aria-label={t("userMenu.settings")}
             title={t("userMenu.settings")}
           >
-            ⚙
+            <Icon name="settings" size={16} />
           </button>
         </div>
       )}
