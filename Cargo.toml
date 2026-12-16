@@ -5,7 +5,7 @@ members = ["crates/rookla-proto", "crates/rookla-server", "crates/rookla-e2ee", 
 exclude = ["client/src-tauri", "server-app/src-tauri"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 # The server; rookla-proto and rookla-e2ee override this (see README "License").
 license = "AGPL-3.0-or-later"
