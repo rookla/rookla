@@ -28,7 +28,8 @@ pub async fn my_guilds(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<Vec<Guild>>> {
     let rows: Vec<GuildRow> = sqlx::query_as(
-        "SELECT g.id, g.name, g.owner_id, g.created_at, g.icon_hash, g.public, g.system_channel_id
+        "SELECT g.id, g.name, g.owner_id, g.created_at, g.icon_hash, g.public, g.system_channel_id,
+                g.description, g.welcome_message
          FROM guilds g
          JOIN members m ON m.guild_id = g.id WHERE m.user_id = $1 ORDER BY m.joined_at",
     )

@@ -1310,6 +1310,16 @@ button.user-info[aria-expanded="true"] {
   white-space: nowrap;
 }
 
+/* At most two lines; the full text in a wider window. */
+.public-guild-description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
 /* Notices the server posts (e.g. a member joined). */
 .message.system-message {
   align-items: center;

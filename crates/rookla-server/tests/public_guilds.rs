@@ -5,6 +5,7 @@ mod common;
 
 use reqwest::{Method, StatusCode};
 use rookla_proto::api::{Channel, Guild, GuildDetail, Invite, Message, MessageKind, PublicGuild};
+use rookla_proto::moderation::PublicDirectorySettings;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -320,4 +321,208 @@ async fn accept(srv: &TestServer, user: &Session, code: &str) {
         StatusCode::OK,
     )
     .await;
+}
+
+async fn patch_guild(
+    srv: &TestServer,
+    user: &Session,
+    gid: &str,
+    body: serde_json::Value,
+) -> Guild {
+    srv.ok(
+        Method::PATCH,
+        &format!("/guilds/{gid}"),
+        &user.token,
+        Some(body),
+        StatusCode::OK,
+    )
+    .await
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn description_and_welcome_message(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let guild = create_guild(&srv, &alice, "Club").await;
+    let gid = guild.guild.id.to_string();
+    let general = guild.channels[0].id.to_string();
+
+    let updated = patch_guild(
+        &srv,
+        &alice,
+        &gid,
+        json!({ "public": true, "description": "  We talk about trains.  " }),
+    )
+    .await;
+    assert_eq!(
+        updated.description.as_deref(),
+        Some("We talk about trains.")
+    );
+    assert_eq!(updated.welcome_message, None);
+    let listed = directory(&srv, &bob, "?query=TRAINS").await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].description.as_deref(),
+        Some("We talk about trains.")
+    );
+
+    // Too long is refused; leaving it out keeps it.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}"),
+            Some(&alice.token),
+            Some(json!({ "description": "x".repeat(301) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let updated = patch_guild(&srv, &alice, &gid, json!({ "name": "Train Club" })).await;
+    assert_eq!(
+        updated.description.as_deref(),
+        Some("We talk about trains.")
+    );
+
+    // The welcome message goes into the notice as it is at join time.
+    let updated = patch_guild(
+        &srv,
+        &alice,
+        &gid,
+        json!({ "welcome_message": "All aboard, {user}!" }),
+    )
+    .await;
+    assert_eq!(
+        updated.welcome_message.as_deref(),
+        Some("All aboard, {user}!")
+    );
+    join(&srv, &bob, &gid).await;
+    patch_guild(
+        &srv,
+        &alice,
+        &gid,
+        json!({ "welcome_message": "Hi {user}" }),
+    )
+    .await;
+    let notices = history(&srv, &alice, &general).await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, MessageKind::MemberJoin);
+    assert_eq!(notices[0].content, "All aboard, {user}!");
+
+    // Notices aren't search results.
+    let found: Vec<Message> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{gid}/messages/search?q=aboard"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(found.is_empty());
+
+    // Empty restores the default (empty content), and clears the description.
+    let updated = patch_guild(
+        &srv,
+        &alice,
+        &gid,
+        json!({ "welcome_message": " ", "description": "" }),
+    )
+    .await;
+    assert_eq!(updated.welcome_message, None);
+    assert_eq!(updated.description, None);
+    join(&srv, &carol, &gid).await;
+    let notices = history(&srv, &alice, &general).await;
+    assert_eq!(notices.len(), 2);
+    assert!(notices[0].content.is_empty() || notices[1].content.is_empty());
+
+    // Only with MANAGE_GUILD.
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{gid}"),
+            Some(&bob.token),
+            Some(json!({ "welcome_message": "pwned {user}" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operators_turn_the_directory_off(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let guild = create_guild(&srv, &alice, "Club").await;
+    let gid = guild.guild.id.to_string();
+    patch_guild(&srv, &alice, &gid, json!({ "public": true })).await;
+    let other = create_guild(&srv, &alice, "Other").await;
+    let other_id = other.guild.id.to_string();
+
+    // Operators only.
+    let (status, _) = srv
+        .call(
+            Method::PUT,
+            "/admin/public-directory",
+            Some(&alice.token),
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let settings: PublicDirectorySettings = srv
+        .ok(
+            Method::GET,
+            "/admin/public-directory",
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(settings.enabled);
+    let settings: PublicDirectorySettings = srv
+        .ok(
+            Method::PUT,
+            "/admin/public-directory",
+            &admin.token,
+            Some(json!({ "enabled": false })),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(!settings.enabled);
+
+    // No directory, no joining without an invite, no new public guilds.
+    let (status, body) = srv
+        .call(Method::GET, "/guilds/public", Some(&bob.token), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "directory_disabled");
+    assert_eq!(join(&srv, &bob, &gid).await, StatusCode::NOT_FOUND);
+    let (status, body) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{other_id}"),
+            Some(&alice.token),
+            Some(json!({ "public": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "directory_disabled");
+    // Members can still re-join (a no-op) and guilds can still go private.
+    assert_eq!(join(&srv, &alice, &gid).await, StatusCode::OK);
+    patch_guild(&srv, &alice, &other_id, json!({ "public": false })).await;
+
+    // Back on: the guild that stayed public is listed again.
+    srv.ok::<PublicDirectorySettings>(
+        Method::PUT,
+        "/admin/public-directory",
+        &admin.token,
+        Some(json!({ "enabled": true })),
+        StatusCode::OK,
+    )
+    .await;
+    let listed = directory(&srv, &bob, "").await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, guild.guild.id);
+    assert_eq!(join(&srv, &bob, &gid).await, StatusCode::OK);
 }

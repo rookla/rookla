@@ -1,7 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { ADMIN_PAGE, adminDeleteGuild, adminGuilds, adminOverview, type AdminGuild, type AdminOverview } from "../../api/moderation";
+import {
+  ADMIN_PAGE,
+  adminDeleteGuild,
+  adminGuilds,
+  adminOverview,
+  publicDirectorySettings,
+  setPublicDirectorySettings,
+  type AdminGuild,
+  type AdminOverview,
+  type PublicDirectorySettings,
+} from "../../api/moderation";
 import { formatSize } from "../../store/files";
 import { useApi } from "../../store/session";
 import { Avatar } from "../common";
@@ -101,6 +111,40 @@ function GuildRow({ guild, onDeleted }: { guild: AdminGuild; onDeleted: () => vo
   );
 }
 
+/** Operators turn the directory of public communities on or off. */
+function PublicDirectoryForm() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [settings, setSettings] = useState<PublicDirectorySettings | null>(null);
+  const { error, busy, run } = useAction();
+
+  useEffect(() => {
+    void run(async () => setSettings(await publicDirectorySettings(api)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
+
+  if (!settings) return error ? <p className="error">{error}</p> : null;
+  return (
+    <div className="stack">
+      <h3>{t("admin.publicDirectory.title")}</h3>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          disabled={busy}
+          onChange={(e) => {
+            const enabled = e.target.checked;
+            void run(async () => setSettings(await setPublicDirectorySettings(api, { enabled })));
+          }}
+        />
+        <span>{t("admin.publicDirectory.enable")}</span>
+      </label>
+      <p className="muted small">{t("admin.publicDirectory.hint")}</p>
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
+
 /** Communities hosted on this server. */
 export function Guilds() {
   const { t } = useTranslation();
@@ -131,6 +175,7 @@ export function Guilds() {
 
   return (
     <div className="stack">
+      <PublicDirectoryForm />
       <form className="invite-code" onSubmit={submit}>
         <input value={query} placeholder={t("admin.guilds.searchPlaceholder")} onChange={(e) => setQuery(e.target.value)} />
         <button type="submit" disabled={busy}>

@@ -265,6 +265,7 @@
     "two_factor_setup_missing": "Start the setup again.",
     "too_many_categories": "This community already has the maximum number of categories.",
     "member_invites_disabled": "Members can't invite people to this server.",
+    "directory_disabled": "The operators of this server have turned off public communities.",
     "invite_limit_reached": "You have as many open invites as you're allowed. Withdraw one or wait until one is used."
   },
   "settings": {
@@ -338,7 +339,12 @@
     "systemChannel": "Announce new members in",
     "systemChannelOff": "Don't announce",
     "systemChannelHidden": "A channel you can't see",
-    "systemChannelHint": "Posts a notice when someone joins. Only unencrypted text channels."
+    "systemChannelHint": "Posts a notice when someone joins. Only unencrypted text channels.",
+    "description": "Description",
+    "descriptionHint": "A sentence or two about the community, shown in the list of public communities.",
+    "welcomeMessage": "Welcome message",
+    "welcomeMessagePlaceholder": "Welcome aboard, {user}!",
+    "welcomeMessageHint": "Replaces the default notice. {user} stands for the new member. Empty: “{{example}}”"
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -604,6 +610,8 @@
       "two_factor_disable": "turned off two-factor authentication for",
       "user_branch_suspend": "suspended the invite branch of",
       "member_invites_set": "changed member invites:",
+      "public_directory_set": "changed public communities:",
+      "publicDirectoryOn": "on",
       "branchCount_one": "{{count}} account",
       "branchCount_other": "{{count}} accounts",
       "memberInvitesOn_one": "on, {{count}} open invite per member",
@@ -723,6 +731,11 @@
       "temporarySet": "Temporary password set. The user is signed out everywhere and must choose a new password at the next login.",
       "disable2fa": "Turn off 2FA",
       "disable2faConfirm": "Turn off two-factor authentication for {{name}}? Only do this after making sure it is really them."
+    },
+    "publicDirectory": {
+      "title": "Public communities",
+      "enable": "Communities can be listed publicly",
+      "hint": "Communities marked as public appear for everyone on this server under “Join a community” and can be joined without an invite. Turned off, the list is hidden and joining needs an invite again; communities keep their setting for when you turn it back on."
     },
     "memberInvites": {
       "title": "Member invites",

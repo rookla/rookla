@@ -307,6 +307,12 @@ export const createRegistrationInvite = (api: ApiClient, maxUses: number | null,
 export const deleteRegistrationInvite = (api: ApiClient, code: string) =>
   api.request<void>("DELETE", `/admin/registration-invites/${encodeURIComponent(code)}`);
 export const registrationInfo = (api: ApiClient) => api.request<RegistrationInfo>("GET", "/auth/registration");
+export interface PublicDirectorySettings {
+  enabled: boolean;
+}
+export const publicDirectorySettings = (api: ApiClient) => api.request<PublicDirectorySettings>("GET", "/admin/public-directory");
+export const setPublicDirectorySettings = (api: ApiClient, settings: PublicDirectorySettings) =>
+  api.request<PublicDirectorySettings>("PUT", "/admin/public-directory", settings);
 export const memberInviteSettings = (api: ApiClient) => api.request<MemberInviteSettings>("GET", "/admin/member-invites");
 export const setMemberInviteSettings = (api: ApiClient, settings: MemberInviteSettings) =>
   api.request<MemberInviteSettings>("PUT", "/admin/member-invites", settings);

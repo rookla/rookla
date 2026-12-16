@@ -265,6 +265,7 @@
     "two_factor_setup_missing": "Starte die Einrichtung noch einmal.",
     "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien.",
     "member_invites_disabled": "Mitglieder können auf diesem Server keine Leute einladen.",
+    "directory_disabled": "Die Betreiber dieses Servers haben öffentliche Communities ausgeschaltet.",
     "invite_limit_reached": "Du hast so viele offene Einladungen wie erlaubt. Ziehe eine zurück oder warte, bis eine genutzt wurde."
   },
   "settings": {
@@ -338,7 +339,12 @@
     "systemChannel": "Neue Mitglieder ankündigen in",
     "systemChannelOff": "Nicht ankündigen",
     "systemChannelHidden": "Ein Kanal, den du nicht siehst",
-    "systemChannelHint": "Postet einen Hinweis, wenn jemand beitritt. Nur unverschlüsselte Textkanäle."
+    "systemChannelHint": "Postet einen Hinweis, wenn jemand beitritt. Nur unverschlüsselte Textkanäle.",
+    "description": "Beschreibung",
+    "descriptionHint": "Ein, zwei Sätze über die Community, angezeigt in der Liste öffentlicher Communities.",
+    "welcomeMessage": "Begrüßungstext",
+    "welcomeMessagePlaceholder": "Willkommen an Bord, {user}!",
+    "welcomeMessageHint": "Ersetzt den Standardhinweis. {user} steht für das neue Mitglied. Leer: „{{example}}“"
   },
   "perms": {
     "VIEW_CHANNELS": {
@@ -604,6 +610,8 @@
       "two_factor_disable": "schaltete die Zwei-Faktor-Authentifizierung aus für",
       "user_branch_suspend": "hat den Einladungszweig gesperrt von",
       "member_invites_set": "hat Einladungen durch Mitglieder geändert:",
+      "public_directory_set": "hat öffentliche Communities geändert:",
+      "publicDirectoryOn": "an",
       "branchCount_one": "{{count}} Konto",
       "branchCount_other": "{{count}} Konten",
       "memberInvitesOn_one": "an, {{count}} offene Einladung pro Mitglied",
@@ -723,6 +731,11 @@
       "temporarySet": "Vorläufiges Passwort gesetzt. Der Nutzer ist überall abgemeldet und muss bei der nächsten Anmeldung ein neues Passwort wählen.",
       "disable2fa": "2FA ausschalten",
       "disable2faConfirm": "Zwei-Faktor-Authentifizierung für {{name}} ausschalten? Tu das nur, wenn du sicher bist, dass es wirklich diese Person ist."
+    },
+    "publicDirectory": {
+      "title": "Öffentliche Communities",
+      "enable": "Communities dürfen öffentlich gelistet werden",
+      "hint": "Als öffentlich markierte Communities sehen alle auf diesem Server unter „Community beitreten“ und können ohne Einladung beitreten. Ausgeschaltet ist die Liste verborgen und Beitreten braucht wieder eine Einladung; die Communities behalten ihre Einstellung, falls du es wieder einschaltest."
     },
     "memberInvites": {
       "title": "Einladungen durch Mitglieder",

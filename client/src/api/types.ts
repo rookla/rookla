@@ -36,13 +36,21 @@ export interface Guild {
   public?: boolean;
   /** Text channel where joins are announced (absent: off). */
   system_channel_id?: Id | null;
+  /** Shown in the directory of public guilds. */
+  description?: string | null;
+  /** Custom join notice; `{user}` stands for the new member. Absent: the default text. */
+  welcome_message?: string | null;
 }
+
+/** Stands for the new member in a welcome message. */
+export const WELCOME_USER_PLACEHOLDER = "{user}";
 
 /** An entry of the directory of public guilds (`GET /guilds/public`). */
 export interface PublicGuild {
   id: Id;
   name: string;
   icon?: string | null;
+  description?: string | null;
   member_count: number;
   /** I'm a member already. */
   joined?: boolean;
@@ -53,6 +61,10 @@ export interface GuildChanges {
   name?: string;
   public?: boolean;
   system_channel_id?: Id | null;
+  /** Empty clears it. */
+  description?: string;
+  /** Empty restores the default notice. */
+  welcome_message?: string;
 }
 
 /** A named group of channels in the guild sidebar. */
@@ -188,7 +200,8 @@ export interface Message {
   mention_roles?: Id[];
   /** Files sent with the message. */
   attachments?: Attachment[];
-  /** Absent for messages users wrote; `member_join`: the author joined (no content). */
+  /** Absent for messages users wrote; `member_join`: the author joined (`content`: the
+   * guild's welcome message then, with `{user}`, or empty for the default text). */
   kind?: MessageKind;
 }
 

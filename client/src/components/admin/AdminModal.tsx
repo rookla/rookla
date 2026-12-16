@@ -391,6 +391,8 @@ function OperatorAudit() {
     if (e.action === "user_branch_suspend") return `${d.user ?? ""} (${t("admin.audit.branchCount", { count: Number(d.count ?? 0) })})`;
     if (e.action === "member_invites_set")
       return d.enabled === "true" ? t("admin.audit.memberInvitesOn", { count: Number(d.max_open ?? 0) }) : t("admin.audit.memberInvitesOff");
+    if (e.action === "public_directory_set")
+      return d.enabled === "true" ? t("admin.audit.publicDirectoryOn") : t("admin.audit.memberInvitesOff");
     if (e.action === "report_resolve") return d.status ? t(`reports.status.${d.status}`, { defaultValue: d.status }) : "";
     return d.user ?? d.guild ?? "";
   };

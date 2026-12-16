@@ -11,6 +11,10 @@ pub mod limits {
     pub const PASSWORD_MAX: usize = 256;
     pub const DISPLAY_NAME_MAX: usize = 64;
     pub const GUILD_NAME_MAX: usize = 100;
+    /// Guild description shown in the directory of public guilds.
+    pub const GUILD_DESCRIPTION_MAX: usize = 300;
+    /// Custom join notice of a guild.
+    pub const WELCOME_MESSAGE_MAX: usize = 200;
     pub const CHANNEL_NAME_MAX: usize = 100;
     pub const CHANNEL_TOPIC_MAX: usize = 1024;
     pub const ROLE_NAME_MAX: usize = 100;
@@ -114,7 +118,18 @@ pub struct Guild {
     /// Text channel where joins are announced (`null` = no announcements).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_channel_id: Option<Snowflake>,
+    /// Short description, shown in the directory of public guilds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Custom join notice; [`WELCOME_USER_PLACEHOLDER`] stands for the new
+    /// member. `None`: the client's default text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome_message: Option<String>,
 }
+
+/// Stands for the new member in [`Guild::welcome_message`] and in the
+/// `content` of a [`MessageKind::MemberJoin`] notice.
+pub const WELCOME_USER_PLACEHOLDER: &str = "{user}";
 
 /// An entry of the directory of public guilds (`GET /guilds/public`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +139,8 @@ pub struct PublicGuild {
     /// Hash of the guild icon; anyone may load the icon of a public guild.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub member_count: i64,
     /// The requesting user is a member already.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -133,7 +150,7 @@ pub struct PublicGuild {
 /// `GET /guilds/public`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PublicGuildQuery {
-    /// Only guilds whose name contains this (case ignored).
+    /// Only guilds whose name or description contains this (case ignored).
     #[serde(default)]
     pub query: Option<String>,
 }
@@ -145,7 +162,9 @@ pub struct PublicGuildQuery {
 pub enum MessageKind {
     #[default]
     Default,
-    /// `author` joined the guild.
+    /// `author` joined the guild. `content` is the guild's welcome message
+    /// at that time (with [`WELCOME_USER_PLACEHOLDER`]), or empty for the
+    /// client's default text.
     MemberJoin,
 }
 
@@ -594,6 +613,12 @@ pub struct UpdateGuildRequest {
     /// keeps the current one. Must be an unencrypted text channel.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "nullable")]
     pub system_channel_id: Option<Option<Snowflake>>,
+    /// Empty clears it.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Custom join notice; empty restores the default.
+    #[serde(default)]
+    pub welcome_message: Option<String>,
 }
 
 /// An optional field that may also be `null`: omitted = `None`,

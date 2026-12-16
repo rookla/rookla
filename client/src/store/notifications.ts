@@ -11,6 +11,7 @@ import type { Payload } from "../e2ee/payload";
 import i18n from "../i18n";
 import { mentionedIds, parseMarkdown, toPlainText } from "../markdown";
 import { encryptedMentionsMe, mentionsMe, type MentionContext } from "../mentions";
+import { welcomeText } from "../welcome";
 import { doNotDisturb } from "./presence";
 import { pushActive } from "./push";
 import {
@@ -238,6 +239,12 @@ export function notifyMessage(server: string, message: Message): void {
   const myId = chat.meByServer[server]?.id;
   const myRoles = guildOfChannel(chat, key)?.my_roles;
   if (prefs.level === "mentions" && !mentionsMe(message, myId, myRoles, true)) return;
+  if (message.kind === "member_join") {
+    const name = message.author.display_name;
+    const text = message.content ? welcomeText(message.content, name) : i18n.t("chat.memberJoinText", { name });
+    showOrLeaveToPush(keyOf(server, message.id), () => show(server, message, text));
+    return;
+  }
   // The Android app shows the push notification instead (unless it fails).
   showOrLeaveToPush(keyOf(server, message.id), () => void showWithNames(server, key, message, message.content));
 }

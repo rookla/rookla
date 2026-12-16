@@ -188,6 +188,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/admin/member-invites",
             get(member_invites::get_settings).put(member_invites::put_settings),
         )
+        .route(
+            "/admin/public-directory",
+            get(guilds::get_directory_settings).put(guilds::put_directory_settings),
+        )
         .route("/admin/invite-tree", get(member_invites::tree))
         .route(
             "/admin/users/{user_id}/branch-suspension",
@@ -532,7 +536,7 @@ pub async fn visible_channels(
 }
 
 pub const GUILD_COLUMNS: &str =
-    "id, name, owner_id, created_at, icon_hash, public, system_channel_id";
+    "id, name, owner_id, created_at, icon_hash, public, system_channel_id, description, welcome_message";
 
 #[derive(sqlx::FromRow)]
 pub struct GuildRow {
@@ -543,6 +547,8 @@ pub struct GuildRow {
     pub icon_hash: Option<String>,
     pub public: bool,
     pub system_channel_id: Option<i64>,
+    pub description: Option<String>,
+    pub welcome_message: Option<String>,
 }
 
 impl From<GuildRow> for Guild {
@@ -555,6 +561,8 @@ impl From<GuildRow> for Guild {
             icon: row.icon_hash,
             public: row.public,
             system_channel_id: row.system_channel_id.map(sf),
+            description: row.description,
+            welcome_message: row.welcome_message,
         }
     }
 }

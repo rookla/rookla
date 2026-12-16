@@ -169,7 +169,9 @@ function PublicGuildList({ onJoined }: { onJoined: () => void }) {
 
   if (failed || (guilds && guilds.length === 0)) return null;
   const needle = filter.trim().toLowerCase();
-  const shown = (guilds ?? []).filter((g) => g.name.toLowerCase().includes(needle));
+  const shown = (guilds ?? []).filter(
+    (g) => g.name.toLowerCase().includes(needle) || !!g.description?.toLowerCase().includes(needle),
+  );
 
   const open = (guild: PublicGuild) =>
     void run(async () => {
@@ -206,6 +208,7 @@ function PublicGuildList({ onJoined }: { onJoined: () => void }) {
                 </span>
                 <span className="public-guild-name">
                   <strong>{g.name}</strong>
+                  {g.description && <span className="public-guild-description small">{g.description}</span>}
                   <span className="muted small">{t("modal.joinGuild.members", { count: g.member_count })}</span>
                 </span>
                 <button

@@ -145,6 +145,8 @@ function Overview({ guild }: { guild: GuildEntry }) {
   const [name, setName] = useState(guild.name);
   const [isPublic, setPublic] = useState(!!guild.public);
   const [systemChannel, setSystemChannel] = useState(guild.system_channel_id ?? "");
+  const [description, setDescription] = useState(guild.description ?? "");
+  const [welcome, setWelcome] = useState(guild.welcome_message ?? "");
   const { error, busy, run } = useAction();
   const canEdit = hasPermission(guild.my_permissions, Permission.MANAGE_GUILD);
   // Join notices are plaintext: only unencrypted text channels.
@@ -155,6 +157,8 @@ function Overview({ guild }: { guild: GuildEntry }) {
   if (name.trim() !== guild.name) changes.name = name.trim();
   if (isPublic !== !!guild.public) changes.public = isPublic;
   if (systemChannel !== (guild.system_channel_id ?? "")) changes.system_channel_id = systemChannel || null;
+  if (description.trim() !== (guild.description ?? "")) changes.description = description.trim();
+  if (welcome.trim() !== (guild.welcome_message ?? "")) changes.welcome_message = welcome.trim();
   const dirty = Object.keys(changes).length > 0;
 
   const onSubmit = (e: FormEvent) => {
@@ -171,6 +175,17 @@ function Overview({ guild }: { guild: GuildEntry }) {
       <label>
         {t("modal.createGuild.name")}
         <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        {t("settings.description")}
+        <textarea
+          value={description}
+          maxLength={300}
+          rows={3}
+          disabled={!canEdit}
+          onChange={(e) => setDescription(e.target.value)}
+        />
+        <span className="muted small">{t("settings.descriptionHint")}</span>
       </label>
       <label className="check-row">
         <input
@@ -199,6 +214,21 @@ function Overview({ guild }: { guild: GuildEntry }) {
         </select>
         <span className="muted small">{t("settings.systemChannelHint")}</span>
       </label>
+      {systemChannel && (
+        <label>
+          {t("settings.welcomeMessage")}
+          <input
+            value={welcome}
+            maxLength={200}
+            disabled={!canEdit}
+            placeholder={t("settings.welcomeMessagePlaceholder")}
+            onChange={(e) => setWelcome(e.target.value)}
+          />
+          <span className="muted small">
+            {t("settings.welcomeMessageHint", { example: t("chat.memberJoinText", { name: "{user}" }) })}
+          </span>
+        </label>
+      )}
       {error && <p className="error">{error}</p>}
       {canEdit && (
         <div className="actions">

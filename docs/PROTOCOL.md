@@ -149,10 +149,10 @@ existence is not revealed.
 | DELETE | `/users/@me/channels/{id}` | participant: closes the DM for the caller only (204, 404 if not theirs). It leaves their list (`GET`, `READY.dm_channels`) and their gateway gets `CHANNEL_DELETE` `{id, guild_id: null}`; nothing is deleted and the other side keeps it. It comes back (`CHANNEL_CREATE` before the event that brought it) for whoever closed it when a message is sent or a call is started in it, and for the caller on `POST /users/@me/channels` with the same recipient. Events of a closed DM still reach its participants; clients ignore them |
 | POST   | `/guilds` `{name}` | – |
 | GET    | `/guilds/{id}` | member |
-| PATCH  | `/guilds/{id}` `{name?, public?, system_channel_id?}` or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
+| PATCH  | `/guilds/{id}` `{name?, public?, system_channel_id?, description?, welcome_message?}` (empty `description` clears it, empty `welcome_message` restores the default; 403 `directory_disabled` for `public: true` while the operators turned the directory off) or `{owner_id}` (hand over to another, unsuspended member; sends `GUILD_UPDATE` and `MEMBER_UPDATE` for both) | MANAGE_GUILD; `owner_id` owner only |
 | DELETE | `/guilds/{id}` | owner |
-| GET    | `/guilds/public?query=` → `[{id, name, icon?, member_count, joined?}]`: the server's public guilds, most members first (≤ 100), without guilds that banned the caller; `query` filters by name (contains, case-insensitive) | logged in |
-| PUT    | `/guilds/{id}/members/@me` → `GuildDetail`: joins a public guild like an invite does (404 for private guilds, 403 `banned`); a member gets the guild again | logged in |
+| GET    | `/guilds/public?query=` → `[{id, name, icon?, description?, member_count, joined?}]`: the server's public guilds, most members first (≤ 100), without guilds that banned the caller; `query` filters by name or description (contains, case-insensitive); 403 `directory_disabled` if the operators turned it off | logged in |
+| PUT    | `/guilds/{id}/members/@me` → `GuildDetail`: joins a public guild like an invite does (404 for private guilds and while the directory is off, 403 `banned`); a member gets the guild again | logged in |
 | GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
 | GET    | `/guilds/{id}/members?query=` | member; up to 25 members whose username or display name starts with `query` (case-insensitive) |
 | GET    | `/guilds/{id}/members?ids=` | member; the members among up to 100 comma-separated user ids (others are left out) |
@@ -201,14 +201,19 @@ Public guilds (`Guild.public`) are listed in the server's directory
 (`GET /guilds/public`), where every user with a session on the server can
 join them without an invite. Only the guild's own server lists it; other
 servers' users see it after opening a federated session there.
+`Guild.description` (≤ 300 characters) is shown in the directory. Operators
+can turn the directory off (`/admin/public-directory`); guilds keep their
+`public` flag and are listed again once it's back on.
 
 Join announcements: `Guild.system_channel_id` names an unencrypted text
 channel (new guilds: their first channel; `null` or absent = off, also
 after the channel is deleted). Every join (invite or directory) posts a
 message there with `kind: "member_join"`, the new member as `author` and
-empty `content`, sent as `MESSAGE_CREATE` after `MEMBER_ADD`; it counts as
+as `content` the guild's `welcome_message` at that moment (≤ 200
+characters, `{user}` stands for the new member; empty = the client's
+default text), sent as `MESSAGE_CREATE` after `MEMBER_ADD`; it counts as
 read for the new member. Rejoining within a day posts no second notice. Clients render it as a notice; it can't be
-edited, but its author and MANAGE_MESSAGES can delete it. Notices of a
+edited, isn't a search result, but its author and MANAGE_MESSAGES can delete it. Notices of a
 user of another server go with the row when the server forgets that user.
 Messages users write have no `kind`.
 
@@ -608,6 +613,7 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | POST   | `/admin/registration-invites` | `{max_uses?, max_age_secs?}` (1–10000 uses, up to 1 year) → 201 invite |
 | DELETE | `/admin/registration-invites/{code}` | 204 |
 | GET/PUT | `/admin/member-invites` | `{enabled, max_open}` (1–100 open invites per member) |
+| GET/PUT | `/admin/public-directory` | `{enabled}`: the directory of public guilds (default on) |
 | GET    | `/admin/invite-tree` | local accounts with an inviter or invitees: `[{user, invited_by?, created_at, is_admin, suspended, deleted}]`, oldest first |
 | PUT    | `/admin/users/{u}/branch-suspension` `{reason?}` | suspends the user and everyone invited below them, skipping operators → `{suspended}` |
 | GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |

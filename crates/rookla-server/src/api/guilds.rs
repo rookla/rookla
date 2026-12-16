@@ -10,6 +10,7 @@ use rookla_proto::api::{
     PublicGuildQuery, UpdateGuildRequest,
 };
 use rookla_proto::gateway::ServerEvent;
+use rookla_proto::moderation::PublicDirectorySettings;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
@@ -111,6 +112,19 @@ pub async fn update(
         .as_deref()
         .map(|n| validate_text(n, limits::GUILD_NAME_MAX, "name"))
         .transpose()?;
+    let description = req
+        .description
+        .as_deref()
+        .map(|d| optional_text(d, limits::GUILD_DESCRIPTION_MAX, "description"))
+        .transpose()?;
+    let welcome = req
+        .welcome_message
+        .as_deref()
+        .map(|w| optional_text(w, limits::WELCOME_MESSAGE_MAX, "welcome_message"))
+        .transpose()?;
+    if req.public == Some(true) && !directory_enabled(&state).await? {
+        return Err(directory_disabled());
+    }
     if let Some(Some(channel)) = req.system_channel_id {
         // An unencrypted text channel of this guild that the caller sees.
         let (row, channel_access) = super::channel_access(&state, channel, me).await?;
@@ -124,7 +138,9 @@ pub async fn update(
     }
     let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
         "UPDATE guilds SET name = COALESCE($2, name), public = COALESCE($3, public),
-                system_channel_id = CASE WHEN $4 THEN $5 ELSE system_channel_id END
+                system_channel_id = CASE WHEN $4 THEN $5 ELSE system_channel_id END,
+                description = CASE WHEN $6 THEN $7 ELSE description END,
+                welcome_message = CASE WHEN $8 THEN $9 ELSE welcome_message END
          WHERE id = $1 RETURNING {GUILD_COLUMNS}"
     )))
     .bind(db_id(guild_id))
@@ -132,6 +148,10 @@ pub async fn update(
     .bind(req.public)
     .bind(req.system_channel_id.is_some())
     .bind(req.system_channel_id.flatten().map(db_id))
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .bind(welcome.is_some())
+    .bind(welcome.flatten())
     .fetch_one(&state.db)
     .await?;
     let guild = Guild::from(row);
@@ -154,6 +174,14 @@ pub async fn update(
                     .system_channel_id
                     .map(|c| c.to_string())
                     .unwrap_or_default(),
+            ),
+            (
+                "description",
+                guild.description.as_deref().unwrap_or_default(),
+            ),
+            (
+                "welcome_message",
+                guild.welcome_message.as_deref().unwrap_or_default(),
             ),
         ],
     )
@@ -385,11 +413,37 @@ pub async fn leave(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Text that may be cleared: empty (after trimming) is `None`.
+fn optional_text(value: &str, max: usize, field: &str) -> ApiResult<Option<String>> {
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    validate_text(value, max, field).map(Some)
+}
+
+/// Whether the operators list public guilds (`server_settings`).
+pub async fn directory_enabled(state: &AppState) -> ApiResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT public_directory FROM server_settings")
+            .fetch_one(&state.db)
+            .await?,
+    )
+}
+
+fn directory_disabled() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "directory_disabled",
+        "this server doesn't list public communities",
+    )
+}
+
 #[derive(sqlx::FromRow)]
 struct PublicGuildRow {
     id: i64,
     name: String,
     icon_hash: Option<String>,
+    description: Option<String>,
     member_count: i64,
     joined: bool,
 }
@@ -401,6 +455,9 @@ pub async fn directory(
     AuthUser(me): AuthUser,
     Query(query): Query<PublicGuildQuery>,
 ) -> ApiResult<Json<Vec<PublicGuild>>> {
+    if !directory_enabled(&state).await? {
+        return Err(directory_disabled());
+    }
     let pattern = match query.query.as_deref().map(str::trim) {
         Some(q) if q.chars().count() > limits::GUILD_NAME_MAX => {
             return Err(ApiError::bad_request("invalid_query", "invalid search"))
@@ -415,12 +472,12 @@ pub async fn directory(
         _ => None,
     };
     let rows: Vec<PublicGuildRow> = sqlx::query_as(
-        "SELECT g.id, g.name, g.icon_hash,
+        "SELECT g.id, g.name, g.icon_hash, g.description,
                 (SELECT count(*) FROM members m WHERE m.guild_id = g.id) AS member_count,
                 EXISTS (SELECT 1 FROM members m WHERE m.guild_id = g.id AND m.user_id = $1) AS joined
          FROM guilds g
          WHERE g.public
-           AND ($2::TEXT IS NULL OR lower(g.name) LIKE $2)
+           AND ($2::TEXT IS NULL OR lower(g.name) LIKE $2 OR lower(g.description) LIKE $2)
            AND NOT EXISTS (SELECT 1 FROM guild_bans b WHERE b.guild_id = g.id AND b.user_id = $1)
          ORDER BY member_count DESC, g.id
          LIMIT $3",
@@ -436,6 +493,7 @@ pub async fn directory(
                 id: sf(r.id),
                 name: r.name,
                 icon: r.icon_hash,
+                description: r.description,
                 member_count: r.member_count,
                 joined: r.joined,
             })
@@ -463,8 +521,10 @@ pub async fn join(
     .bind(db_id(me))
     .fetch_one(&mut *tx)
     .await?;
-    // Private guilds don't exist for non-members.
-    if public != Some(true) && !is_member {
+    // Private guilds don't exist for non-members, nor do public ones
+    // while the directory is off.
+    let joinable = public == Some(true) && directory_enabled(&state).await?;
+    if !joinable && !is_member {
         return Err(ApiError::not_found("guild"));
     }
     let joined = add_member(&state, &mut tx, guild_id, me).await?;
@@ -559,4 +619,38 @@ pub async fn finish_join(
             .publish(Topic::Guild(guild_id), ServerEvent::MessageCreate(message));
     }
     Ok(detail)
+}
+
+/// `GET /admin/public-directory`.
+pub async fn get_directory_settings(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+) -> ApiResult<Json<PublicDirectorySettings>> {
+    super::admin::require_admin(&state, me).await?;
+    Ok(Json(PublicDirectorySettings {
+        enabled: directory_enabled(&state).await?,
+    }))
+}
+
+/// `PUT /admin/public-directory`. Turning it off keeps the guilds' flag,
+/// so they are listed again once it is back on.
+pub async fn put_directory_settings(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Json(req): Json<PublicDirectorySettings>,
+) -> ApiResult<Json<PublicDirectorySettings>> {
+    super::admin::require_admin(&state, me).await?;
+    sqlx::query("UPDATE server_settings SET public_directory = $1")
+        .bind(req.enabled)
+        .execute(&state.db)
+        .await?;
+    crate::audit::record_operator(
+        &state,
+        me,
+        crate::audit::operator::PUBLIC_DIRECTORY_SET,
+        None,
+        &[("enabled", &req.enabled.to_string())],
+    )
+    .await;
+    Ok(Json(req))
 }

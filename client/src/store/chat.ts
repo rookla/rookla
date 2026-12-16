@@ -639,6 +639,8 @@ export const useChat = create<ChatState>((set, get) => {
                 icon: event.d.icon ?? null,
                 public: event.d.public ?? false,
                 system_channel_id: event.d.system_channel_id ?? null,
+                description: event.d.description ?? null,
+                welcome_message: event.d.welcome_message ?? null,
               },
               server,
             );

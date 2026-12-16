@@ -312,7 +312,7 @@ pub async fn search(
     // Every word must occur in the text or in a file name.
     let mut sql = format!(
         "{MESSAGE_SELECT} WHERE m.channel_id = ANY($1) AND m.mls_kind IS NULL AND m.id < $2
-         AND ($3::BIGINT IS NULL OR m.author_id = $3)"
+         AND ($3::BIGINT IS NULL OR m.author_id = $3) AND m.kind = {KIND_DEFAULT}"
     );
     for i in 0..patterns.len() {
         let n = i + 5;
@@ -457,7 +457,8 @@ pub async fn send(
 }
 
 /// Posts the notice that `user` joined the guild to its system channel, if
-/// it has one (and it isn't encrypted: notices are plaintext). Runs in the
+/// it has one (and it isn't encrypted: notices are plaintext), with the
+/// guild's welcome message as it is now. Runs in the
 /// join's transaction; returns the new message's channel and id. Not again
 /// within a day for the same user, so leaving and rejoining can't flood
 /// the channel.
@@ -470,7 +471,7 @@ pub async fn insert_member_join(
     let id = state.ids.next();
     let channel: Option<i64> = sqlx::query_scalar(
         "INSERT INTO messages (id, channel_id, author_id, content, kind)
-         SELECT $1, c.id, $3, '', $4 FROM guilds g
+         SELECT $1, c.id, $3, COALESCE(g.welcome_message, ''), $4 FROM guilds g
          JOIN channels c ON c.id = g.system_channel_id AND c.kind = $5 AND NOT c.encrypted
          WHERE g.id = $2
            AND NOT EXISTS (SELECT 1 FROM messages p

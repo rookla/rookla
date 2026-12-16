@@ -15,6 +15,7 @@ import { enableEncryption } from "../api/e2ee";
 import { hasPermission, Permission, type Message } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
 import { encryptedMentionsMe, fromWire, mentionsMe, toWire, type MentionContext, type MentionTarget } from "../mentions";
+import { welcomeParts, welcomeText } from "../welcome";
 import { channelPrefs, keyOf, useChat, type ChannelEntry } from "../store/chat";
 import { useGuildMembers } from "../store/hooks";
 import { useEnsureMembers } from "../store/members";
@@ -123,7 +124,9 @@ function NewMessageAnnouncer({ items, myId }: { items: DisplayMessage[]; myId: s
     if (newer && last.message.author.id !== myId && last.body !== null) {
       setText(
         last.message.kind === "member_join"
-          ? t("chat.memberJoinText", { name: last.message.author.display_name })
+          ? last.message.content
+            ? welcomeText(last.message.content, last.message.author.display_name)
+            : t("chat.memberJoinText", { name: last.message.author.display_name })
           : t("a11y.newMessage", { name: last.message.author.display_name, text: last.body.slice(0, 300) }),
       );
     }
@@ -154,6 +157,13 @@ function SystemMessageItem({
   const guildKey = channel.guild_id ? keyOf(channel.server, channel.guild_id) : undefined;
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
   const own = message.author.id === myId;
+  const nameProps = {
+    type: "button" as const,
+    className: "author",
+    title: message.author.handle,
+    onClick: () => setCard(true),
+    onContextMenu: authorMenu.onContextMenu,
+  };
 
   async function remove() {
     const ok = await confirmDialog({
@@ -180,21 +190,21 @@ function SystemMessageItem({
       </div>
       <div className="message-body">
         <span>
-          <Trans
-            i18nKey="chat.memberJoin"
-            values={{ name: message.author.display_name }}
-            components={{
-              name: (
-                <button
-                  type="button"
-                  className="author"
-                  title={message.author.handle}
-                  onClick={() => setCard(true)}
-                  onContextMenu={authorMenu.onContextMenu}
-                />
-              ),
-            }}
-          />
+          {message.content ? (
+            // The community's own welcome message, with the member in place of {user}.
+            welcomeParts(message.content).map((part, i) => (
+              <Fragment key={i}>
+                {i > 0 && <button {...nameProps}>{message.author.display_name}</button>}
+                {part}
+              </Fragment>
+            ))
+          ) : (
+            <Trans
+              i18nKey="chat.memberJoin"
+              values={{ name: message.author.display_name }}
+              components={{ name: <button {...nameProps} /> }}
+            />
+          )}
         </span>
         <time dateTime={message.created_at}>{fmt.format(new Date(message.created_at))}</time>
       </div>

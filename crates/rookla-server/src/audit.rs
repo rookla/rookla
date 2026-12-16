@@ -47,6 +47,7 @@ pub mod operator {
     pub const USER_UNSUSPEND: &str = "user_unsuspend";
     pub const USER_BRANCH_SUSPEND: &str = "user_branch_suspend";
     pub const MEMBER_INVITES_SET: &str = "member_invites_set";
+    pub const PUBLIC_DIRECTORY_SET: &str = "public_directory_set";
     pub const QUOTA_SET: &str = "quota_set";
     pub const QUOTA_RESET: &str = "quota_reset";
     pub const GUILD_DELETE: &str = "guild_delete";

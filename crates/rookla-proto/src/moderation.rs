@@ -485,6 +485,14 @@ pub struct MemberInviteSettings {
     pub max_open: u32,
 }
 
+/// `GET`/`PUT /admin/public-directory`: whether the server lists its
+/// public guilds (`GET /guilds/public`) and lets users join them without
+/// an invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicDirectorySettings {
+    pub enabled: bool,
+}
+
 /// `POST /registration-invites`: a single-use invite of a member.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateMemberInviteRequest {
