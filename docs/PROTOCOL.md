@@ -433,6 +433,41 @@ in federation tokens (`avatar` claim). Clients load avatars only from their
 own home server: its users via `/avatars/...`, everyone else via
 `/avatar-proxy`, which fetches from the user's home server and caches.
 
+#### Decorations – *implemented*
+
+Avatar frames, nameplates (background of a user's row in lists) and profile
+banners. Users upload them to their home server, wear them, and can submit
+them for that server's gallery, where every local user can put them on.
+`User.frame`, `User.nameplate` and the profile's `banner` are image hashes,
+announced like `avatar` (federation token claims `frame` and `nameplate`,
+`/s2s/profile`); the banner comes with the profile. Everything below except
+the image itself is for local users.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/users/@me/decorations` | `{items, can_review, can_manage_reviewers, open_reviews}`: own uploads |
+| PUT | `/users/@me/decorations` `{frame?, nameplate?, banner?}` | image hashes to wear, own or from the gallery; absent stays, empty takes off; `{user, profile}` |
+| POST | `/decorations?kind=&name=` | body = PNG/JPEG/GIF/WebP, at most 2048×2048; `frame`/`nameplate` ≤ 1 MiB, `banner` ≤ 2 MiB; 30 per user (409 `too_many_decorations`) |
+| DELETE | `/decorations/{id}` | own; whoever wears it keeps it |
+| PUT / DELETE | `/decorations/{id}/submission` | ask for a place in the gallery / take it back out; whoever wears it keeps it |
+| GET | `/decorations?kind=&q=&before=` | the gallery, newest first, 48 per page |
+| GET | `/decorations/images/{hash}` | public, immutable |
+| GET | `/decoration-proxy?server=&hash=` | another server's image via the own home server, cached there |
+| POST | `/decorations/images/{hash}/report` `{reason}` | once per user |
+| GET | `/decorations/review` | reviewers: `{pending, reported}` |
+| POST | `/decorations/{id}/review` `{approve, note?}` | reviewers; not their own (403 `own_decoration`), operators may |
+| DELETE | `/decorations/images/{hash}` | reviewers: removes it from the gallery and every local user wearing it |
+| DELETE | `/decorations/images/{hash}/reports` | reviewers: dismisses the reports |
+| GET | `/decorations/reviewers` | operators |
+| PUT / DELETE | `/decorations/reviewers/{username}` | operators appoint reviewers |
+
+A `Decoration` is `{id, kind, name, hash, status, creator?, builtin?,
+review_note?, users}` with `status` `private`, `pending`, `published` or
+`rejected`. Servers start with a built-in set (`builtin` is its stable name,
+for translation); one that is removed doesn't come back. An image is deleted
+once no decoration and no local user refers to it. Decisions are in the
+operator audit log. Clients show animated images still until pointed at.
+
 Storage is the local disk (`ROOKLA_STORAGE_PATH`) or an S3-compatible
 bucket (`ROOKLA_STORAGE=s3`).
 
@@ -464,8 +499,8 @@ clients render it without interpreting HTML and only link http(s) URLs.
 |--------|------|-------|
 | GET    | `/users/@me/account` | `{user, is_admin, two_factor, recovery_codes_left}`; `is_admin` marks server operators |
 | PATCH  | `/users/@me` `{display_name}` | |
-| GET    | `/users/@me/profile` | own self-written profile `{bio, accent_color?, banner_color?}`; local users |
-| PATCH  | `/users/@me/profile` | same fields, all optional; an empty string clears. `bio` ≤ 500 characters (Markdown), colours `#rrggbb` |
+| GET    | `/users/@me/profile` | own self-written profile `{bio, accent_color?, banner_color?, banner?}` (`banner`: see Decorations); local users |
+| PATCH  | `/users/@me/profile` | same fields except `banner`, all optional; an empty string clears. `bio` ≤ 500 characters (Markdown), colours `#rrggbb` |
 | GET    | `/profiles?handle=` | any user's profile, asked at the caller's home server (local users only); 404 for unknown, deleted or suspended users. Other servers' users are fetched from their home server with the signed `POST /s2s/profile/query {user}` and re-checked against the same limits. Profiles are not replicated or cached by servers |
 | POST   | `/users/@me/password` `{current_password, new_password}` | revokes every **other** session |
 | POST   | `/users/@me/two-factor/setup` | `{secret, uri}`: a new pending TOTP secret (base32 and `otpauth://` URI); 409 `two_factor_enabled` |
@@ -1099,8 +1134,8 @@ block (sending then fails with `dm_blocked`).
 
 Profile changes: home servers remember which servers know a local user
 (federation tokens issued for them, DMs in either direction). When the
-user changes their display name or avatar, the home server sends the
-signed `POST /s2s/profile {user, display_name, avatar}` to each of them
+user changes their display name, avatar or decorations, the home server sends the
+signed `POST /s2s/profile {user, display_name, avatar, frame?, nameplate?}` to each of them
 (retried via the outbox; the newest profile wins). The receiver checks
 that `user` belongs to the origin, updates only users it already knows and
 sends `USER_UPDATE` to everyone who sees them. Federated sessions also

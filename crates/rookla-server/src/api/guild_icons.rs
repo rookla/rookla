@@ -92,7 +92,12 @@ pub async fn upload(
         .await?
         .require(Permissions::MANAGE_GUILD)?;
     state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
-    let (data, hash) = prepare_image(&state, body, "guild icons").await?;
+    let (data, hash) = prepare_image(
+        body,
+        "guild icons",
+        state.config.uploads.avatar_max_bytes as usize,
+    )
+    .await?;
     state
         .storage
         .put(&key(guild_id, &hash), data, "application/octet-stream")

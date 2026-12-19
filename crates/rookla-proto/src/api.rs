@@ -50,6 +50,12 @@ pub mod limits {
     pub const MEMBER_LOOKUP_MAX: usize = 100;
     /// Self-written profile text.
     pub const BIO_MAX: usize = 500;
+    pub const DECORATION_NAME_MAX: usize = 40;
+    /// Decorations a user may have uploaded at once.
+    pub const DECORATIONS_PER_USER: i64 = 30;
+    /// Largest side of a decoration image in pixels.
+    pub const DECORATION_SIDE_MAX: u32 = 2048;
+    pub const DECORATION_PAGE: i64 = 48;
 }
 
 // ---------------------------------------------------------------- models
@@ -67,6 +73,10 @@ pub struct UserProfile {
     pub accent_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner_color: Option<String>,
+    /// Hash of the banner image (a [`Decoration`]), shown instead of the
+    /// colour. Set with `PUT /users/@me/decorations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
 }
 
 /// `PATCH /users/@me/profile`: absent fields stay; an empty string clears.
@@ -98,6 +108,155 @@ pub struct User {
     /// server (`/avatars/...` for its users, `/avatar-proxy` for others).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// Hash of the avatar frame (a [`Decoration`]); load it through the
+    /// viewer's home server like avatars (`/decorations/images/...` for its
+    /// users, `/decoration-proxy` for others).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// Hash of the image behind the user's row in lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameplate: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorationKind {
+    /// Square, mostly transparent image over the avatar.
+    Frame,
+    /// Wide background of the user's row in member and DM lists.
+    Nameplate,
+    /// Wide image at the top of the profile card.
+    Banner,
+}
+
+impl DecorationKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Frame => "frame",
+            Self::Nameplate => "nameplate",
+            Self::Banner => "banner",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Frame, Self::Nameplate, Self::Banner]
+            .into_iter()
+            .find(|k| k.as_str() == value)
+    }
+
+    /// Frames and nameplates are loaded for whole member lists, so they
+    /// have to be smaller than banners.
+    pub const fn max_bytes(self) -> usize {
+        match self {
+            Self::Frame | Self::Nameplate => 1024 * 1024,
+            Self::Banner => 2 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorationStatus {
+    /// Only its creator can put it on.
+    Private,
+    /// Waits for a reviewer.
+    Pending,
+    /// In the gallery, for everyone on the server.
+    Published,
+    Rejected,
+}
+
+impl DecorationStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "private" => Self::Private,
+            "pending" => Self::Pending,
+            "published" => Self::Published,
+            "rejected" => Self::Rejected,
+            _ => return None,
+        })
+    }
+}
+
+/// An avatar frame, nameplate or profile banner of this server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decoration {
+    pub id: Snowflake,
+    pub kind: DecorationKind,
+    pub name: String,
+    pub hash: String,
+    pub status: DecorationStatus,
+    /// `None` for the ones that ship with the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<User>,
+    /// Stable name of a decoration that ships with the server; clients
+    /// translate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    /// Why a reviewer rejected it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    /// How many local users wear it.
+    pub users: u64,
+}
+
+/// `GET /users/@me/decorations`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyDecorations {
+    /// The caller's own uploads, newest first.
+    pub items: Vec<Decoration>,
+    pub can_review: bool,
+    /// Operators: may appoint reviewers.
+    pub can_manage_reviewers: bool,
+    /// Open submissions and reported images (0 unless `can_review`).
+    pub open_reviews: u64,
+}
+
+/// `PUT /users/@me/decorations`: image hashes to wear. Absent fields stay;
+/// an empty string takes the decoration off.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WearDecorationsRequest {
+    pub frame: Option<String>,
+    pub nameplate: Option<String>,
+    pub banner: Option<String>,
+}
+
+/// `POST /decorations/{id}/review`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewDecorationRequest {
+    pub approve: bool,
+    /// Shown to the creator.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /decorations/images/{hash}/report`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportDecorationRequest {
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// An image users reported (it may be worn without being in the gallery).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportedDecoration {
+    pub hash: String,
+    pub kind: DecorationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<User>,
+    pub users: u64,
+    /// What the reporters wrote, oldest first.
+    pub reasons: Vec<String>,
+}
+
+/// `GET /decorations/review`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecorationReviewQueue {
+    /// Oldest first.
+    pub pending: Vec<Decoration>,
+    pub reported: Vec<ReportedDecoration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

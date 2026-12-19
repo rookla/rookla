@@ -2,7 +2,7 @@
 // because fetch can't report upload progress.
 
 import { ApiError, type ApiClient } from "./client";
-import type { Attachment, ErrorBody, Guild, MediaUrl, OwnAttachment, UploadLimits, User } from "./types";
+import type { Attachment, Decoration, DecorationKind, ErrorBody, Guild, MediaUrl, OwnAttachment, UploadLimits, User } from "./types";
 
 export interface UploadOptions {
   filename: string;
@@ -72,6 +72,14 @@ export async function setAvatar(api: ApiClient, image: Blob): Promise<User> {
 }
 
 export const removeAvatar = (api: ApiClient) => api.request<User>("DELETE", "/users/@me/avatar");
+
+/** Uploads a decoration; only its creator can wear it until it is shared. */
+export async function uploadDecoration(api: ApiClient, kind: DecorationKind, name: string, image: Blob): Promise<Decoration> {
+  const q = new URLSearchParams({ kind, name });
+  return (await xhrUpload(`${api.apiBaseUrl}/decorations?${q}`, await api.getAccessToken(), "POST", image, {
+    contentType: image.type,
+  })) as Decoration;
+}
 
 /** Uploads a guild icon (needs MANAGE_GUILD) to the guild's server. */
 export async function setGuildIcon(api: ApiClient, guildId: string, image: Blob): Promise<Guild> {

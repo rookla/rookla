@@ -10,6 +10,7 @@ import { MoreMembers } from "./MemberFilter";
 import { usePresence } from "../store/presence";
 import { keyOf } from "../store/chat";
 import { Modal } from "./common";
+import { Nameplate } from "./Decor";
 import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
@@ -79,7 +80,8 @@ export function MemberList({ guildId, onClose }: { guildId: string; onClose?: ()
               const roles = m.roles.map(roleName).filter(Boolean).join(", ");
               const remote = remoteServer(m.user.handle);
               return (
-                <MemberRow key={m.user.id} guildKey={guildId} user={m.user} className={isOnline(m.user.id) ? "" : "member-offline"}>
+                <MemberRow key={m.user.id} guildKey={guildId} user={m.user} className={`has-nameplate ${isOnline(m.user.id) ? "" : "member-offline"}`}>
+                  <Nameplate user={m.user} />
                   <button type="button" className="member-open" onClick={() => setCard(m.user)}>
                     <PresenceAvatar server={guild.server} name={m.user.display_name} user={m.user} size={28} />
                     <div>

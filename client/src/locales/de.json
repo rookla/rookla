@@ -266,7 +266,9 @@
     "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien.",
     "member_invites_disabled": "Mitglieder können auf diesem Server keine Leute einladen.",
     "directory_disabled": "Die Betreiber dieses Servers haben öffentliche Communities ausgeschaltet.",
-    "invite_limit_reached": "Du hast so viele offene Einladungen wie erlaubt. Ziehe eine zurück oder warte, bis eine genutzt wurde."
+    "invite_limit_reached": "Du hast so viele offene Einladungen wie erlaubt. Ziehe eine zurück oder warte, bis eine genutzt wurde.",
+    "too_many_decorations": "Du kannst höchstens 30 Uploads haben. Lösche zuerst einen.",
+    "own_decoration": "Deine eigene Dekoration muss jemand anderes prüfen."
   },
   "settings": {
     "tabs": {
@@ -520,7 +522,8 @@
       "voice": "Sprache & Video",
       "files": "Dateien",
       "data": "Deine Daten",
-      "invites": "Leute einladen"
+      "invites": "Leute einladen",
+      "decorations": "Dekoration"
     },
     "displayName": "Anzeigename",
     "saved": "Gespeichert.",
@@ -616,7 +619,12 @@
       "branchCount_other": "{{count}} Konten",
       "memberInvitesOn_one": "an, {{count}} offene Einladung pro Mitglied",
       "memberInvitesOn_other": "an, {{count}} offene Einladungen pro Mitglied",
-      "memberInvitesOff": "aus"
+      "memberInvitesOff": "aus",
+      "decoration_approve": "gab eine Dekoration frei von",
+      "decoration_reject": "lehnte eine Dekoration ab von",
+      "decoration_remove": "entfernte eine Dekoration von",
+      "decoration_reviewer_add": "ernannte zum Prüfen von Dekoration:",
+      "decoration_reviewer_remove": "lässt nicht mehr Dekoration prüfen:"
     },
     "invites": {
       "hint": "Mit Einladungslinks können Leute ein Konto erstellen, solange die Registrierung auf diesem Server nur mit Einladung möglich ist (ROOKLA_REGISTRATION=invite).",
@@ -670,7 +678,12 @@
         "guild_delete": "Communities gelöscht (Betreiber)",
         "password_reset_link": "Links zum Zurücksetzen des Passworts erstellt (Betreiber)",
         "password_set_temporary": "Vorläufige Passwörter gesetzt (Betreiber)",
-        "two_factor_disable": "Zwei-Faktor-Authentifizierung ausgeschaltet (Betreiber)"
+        "two_factor_disable": "Zwei-Faktor-Authentifizierung ausgeschaltet (Betreiber)",
+        "decoration_approve": "Dekoration freigegeben",
+        "decoration_reject": "Dekoration abgelehnt",
+        "decoration_remove": "Dekoration entfernt",
+        "decoration_reviewer_add": "Dekorations-Prüfer hinzugefügt",
+        "decoration_reviewer_remove": "Dekorations-Prüfer entfernt"
       }
     },
     "remote": "Anderer Server",
@@ -1117,7 +1130,8 @@
     "open": "{{name}}, {{status}}: Status- und Kontomenü",
     "settings": "Kontoeinstellungen",
     "profile": "Profil bearbeiten",
-    "appearance": "Darstellung & Sprache"
+    "appearance": "Darstellung & Sprache",
+    "decorations": "Dekoration"
   },
   "appearance": {
     "theme": "Design",
@@ -1228,5 +1242,99 @@
     "callsChannel": "Anrufe",
     "denied": "Benachrichtigungen für Rookla sind in den Android-Einstellungen ausgeschaltet.",
     "timeout": "Der Verteiler hat nicht geantwortet. Öffne ihn einmal und versuche es erneut."
+  },
+  "decorations": {
+    "kind": "Art",
+    "kinds": {
+      "frame": "Avatar-Rahmen",
+      "nameplate": "Namensplakette",
+      "banner": "Profilbanner"
+    },
+    "tabs": {
+      "gallery": "Galerie",
+      "mine": "Meine Uploads",
+      "review": "Prüfen"
+    },
+    "wear": "Anlegen",
+    "takeOff": "Ablegen",
+    "nothingOn": "Du trägst noch keine Dekoration. Such dir etwas aus der Galerie aus oder lade etwas Eigenes hoch.",
+    "by": "von {{name}}",
+    "byServer": "von Rookla",
+    "unnamed": "Nicht mehr in der Galerie",
+    "search": "Nach Name oder Ersteller suchen",
+    "galleryEmpty": "Hier ist noch nichts. Teile doch etwas Eigenes!",
+    "upload": "Eigenes hochladen",
+    "uploadButton": "Hochladen",
+    "image": "Bild (PNG, JPEG, GIF oder WebP)",
+    "hints": {
+      "frame": "Ein quadratisches Bild mit durchsichtiger Mitte. Es liegt über dem Avatar und darf etwas überstehen. Höchstens 1 MB.",
+      "nameplate": "Ein breites Bild (6:1) hinter deinem Namen in Listen. Dein Name steht links, das Motiv gehört also nach rechts. Höchstens 1 MB.",
+      "banner": "Ein breites Bild (3:1) oben in deinem Profil. Höchstens 2 MB."
+    },
+    "animatedHint": "Animierte Bilder werden unverändert hochgeladen. Sie bewegen sich, solange jemand mit der Maus darauf zeigt.",
+    "size": "Größe",
+    "position": "Sichtbarer Teil",
+    "name": "Name",
+    "tooLarge": "Die Datei ist zu groß (höchstens {{max}}).",
+    "mine": "Meine Uploads",
+    "mineEmpty": "Du hast noch nichts hochgeladen.",
+    "shareHint": "Deine Uploads kannst nur du tragen. Wenn du etwas teilst, finden es nach einer Prüfung alle auf diesem Server in der Galerie. Teile nur Bilder, die du weitergeben darfst.",
+    "status": {
+      "private": "Nur für dich",
+      "pending": "Wartet auf Prüfung",
+      "published": "In der Galerie",
+      "rejected": "Nicht angenommen"
+    },
+    "reviewNote": "Prüfung: {{note}}",
+    "users_one": "von {{count}} Person getragen",
+    "users_other": "von {{count}} Personen getragen",
+    "share": "Teilen",
+    "withdraw": "Nicht mehr teilen",
+    "delete": "Löschen",
+    "deleteTitle": "Dekoration löschen?",
+    "deleteConfirm": "„{{name}}“ löschen? Wer sie schon trägt, behält sie.",
+    "pending": "Wartet auf Prüfung",
+    "pendingEmpty": "Nichts zu prüfen.",
+    "approve": "Freigeben",
+    "reject": "Ablehnen",
+    "rejectReason": "Grund (sieht der Ersteller)",
+    "reported": "Gemeldet",
+    "reportedEmpty": "Keine Meldungen.",
+    "dismiss": "Behalten",
+    "remove": "Überall entfernen",
+    "removeTitle": "Überall entfernen?",
+    "removeConfirm_one": "Das löscht das Bild aus der Galerie und nimmt es {{count}} Person ab.",
+    "removeConfirm_other": "Das löscht das Bild aus der Galerie und nimmt es {{count}} Personen ab.",
+    "reviewers": "Prüfer",
+    "reviewersHint": "Neben den Betreibern dürfen diese Personen Dekoration freigeben, ablehnen und entfernen.",
+    "reviewerName": "Benutzername",
+    "addReviewer": "Hinzufügen",
+    "removeReviewer": "Entfernen",
+    "report": "Melden",
+    "reportWorn": "Dekoration melden:",
+    "reportTitle": "Dekoration melden",
+    "reportHint": "Die Prüfer dieses Servers sehen sich das Bild an.",
+    "reportReason": "Was stimmt damit nicht? (optional)",
+    "reportSent": "Gemeldet, danke.",
+    "hideOthers": "Dekoration anderer ausblenden",
+    "hideOthersHint": "auf diesem Gerät",
+    "builtin": {
+      "banner_rooks": "Turm-Skyline",
+      "banner_aurora": "Polarlicht",
+      "banner_sunset": "Synth-Sonnenuntergang",
+      "banner_waves": "Papierwellen",
+      "plate_galaxy": "Galaxie",
+      "plate_embers": "Glut",
+      "plate_circuit": "Platine",
+      "plate_forest": "Nachtwald",
+      "plate_bubbles": "Blasen",
+      "frame_castle": "Burgmauer",
+      "frame_crown": "Krone",
+      "frame_pixel": "Pixelfeuer",
+      "frame_leaves": "Blätterkranz",
+      "frame_orbit": "Umlaufbahn",
+      "frame_cat": "Katzenohren",
+      "frame_duck": "Quietscheente"
+    }
   }
 }

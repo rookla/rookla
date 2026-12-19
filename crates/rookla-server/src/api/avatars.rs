@@ -41,7 +41,7 @@ pub(crate) fn key(user_id: i64, hash: &str) -> String {
     format!("avatars/{user_id}/{hash}")
 }
 
-fn cache_key(handle: &str, hash: &str) -> String {
+pub(crate) fn cache_key(handle: &str, hash: &str) -> String {
     let digest = Sha256::digest(format!("{handle}|{hash}").as_bytes());
     let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("avatarcache/{hex}")
@@ -52,22 +52,19 @@ fn no_avatar() -> ApiError {
 }
 
 /// Reads an uploaded avatar-sized image (PNG, JPEG, GIF or WebP, at most
-/// `avatar_max_bytes`), strips its metadata and returns it with its hash.
+/// `max` bytes), strips its metadata and returns it with its hash.
 pub(crate) async fn prepare_image(
-    state: &AppState,
     body: Body,
     what: &str,
+    max: usize,
 ) -> ApiResult<(axum::body::Bytes, String)> {
-    let max = state.config.uploads.avatar_max_bytes;
-    let data = axum::body::to_bytes(body, max as usize)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "file_too_large",
-                format!("{what} may be at most {} KB", max / 1024),
-            )
-        })?;
+    let data = axum::body::to_bytes(body, max).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file_too_large",
+            format!("{what} may be at most {} KB", max / 1024),
+        )
+    })?;
     if crate::previews::sniff_image(&data).is_none() {
         return Err(ApiError::bad_request(
             "invalid_image",
@@ -95,7 +92,12 @@ pub async fn upload(
 ) -> ApiResult<Json<User>> {
     require_local(&state, me).await?;
     state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
-    let (data, hash) = prepare_image(&state, body, "avatars").await?;
+    let (data, hash) = prepare_image(
+        body,
+        "avatars",
+        state.config.uploads.avatar_max_bytes as usize,
+    )
+    .await?;
     let old: Option<String> = sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1")
         .bind(db_id(me))
         .fetch_one(&state.db)

@@ -159,7 +159,7 @@ async fn forget(state: &AppState, id: i64) -> ApiResult<Option<bool>> {
             .await?;
         // The name stays: it is shown with the user's old messages.
         sqlx::query(
-            "UPDATE users SET avatar_hash = NULL, bio = '', accent_color = NULL,
+            "UPDATE users SET avatar_hash = NULL, frame_hash = NULL, nameplate_hash = NULL, bio = '', accent_color = NULL,
                     banner_color = NULL, storage_quota = NULL,
                     inactive_since = NULL, pruned_at = now()
              WHERE id = $1",

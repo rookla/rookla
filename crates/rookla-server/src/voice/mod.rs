@@ -106,6 +106,7 @@ fn identity(user_id: Snowflake) -> String {
 
 const VOICE_SELECT: &str = "SELECT v.channel_id, v.guild_id, v.joined_at,
         u.id, u.username, u.home_server, u.display_name, u.avatar_hash,
+            u.frame_hash, u.nameplate_hash,
         (vm.user_id IS NOT NULL) AS server_muted,
         v.self_mute, v.self_deaf, v.self_video, v.self_stream
      FROM voice_states v
@@ -122,6 +123,8 @@ struct VoiceRow {
     home_server: Option<String>,
     display_name: String,
     avatar_hash: Option<String>,
+    frame_hash: Option<String>,
+    nameplate_hash: Option<String>,
     server_muted: bool,
     self_mute: bool,
     self_deaf: bool,
@@ -146,6 +149,8 @@ impl AppState {
                 home_server: row.home_server,
                 display_name: row.display_name,
                 avatar_hash: row.avatar_hash,
+                frame_hash: row.frame_hash,
+                nameplate_hash: row.nameplate_hash,
             }),
         }
     }

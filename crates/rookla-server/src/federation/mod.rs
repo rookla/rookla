@@ -94,28 +94,50 @@ pub async fn delete_expired_nonces(db: impl PgExecutor<'_>) -> ApiResult<u64> {
     Ok(deleted.rows_affected())
 }
 
+/// The image hashes a home server announces for its user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    pub avatar: Option<String>,
+    pub frame: Option<String>,
+    pub nameplate: Option<String>,
+}
+
+impl Look {
+    /// Drops everything that isn't a hash.
+    pub fn sanitized(self) -> Self {
+        let hash = |h: Option<String>| h.filter(|h| crate::api::avatars::valid_hash(h));
+        Self {
+            avatar: hash(self.avatar),
+            frame: hash(self.frame),
+            nameplate: hash(self.nameplate),
+        }
+    }
+}
+
 /// Creates or updates the local record of a user from another server.
-/// `avatar`: `Some` replaces the stored avatar hash (from a federation
-/// token), `None` keeps it.
+/// `look`: `Some` replaces the stored image hashes (from a federation
+/// token or profile update), `None` keeps them.
 pub async fn upsert_remote_user(
     state: &AppState,
     handle: &UserId,
     display_name: &str,
-    avatar: Option<Option<&str>>,
+    look: Option<Look>,
 ) -> ApiResult<Snowflake> {
     let display_name = validate_text(display_name, limits::DISPLAY_NAME_MAX, "display_name")
         .unwrap_or_else(|_| handle.localpart().to_owned());
-    let avatar = avatar.map(|a| a.filter(|h| crate::api::avatars::valid_hash(h)));
-    let before: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT display_name, avatar_hash FROM users WHERE username = $1 AND home_server = $2",
+    let look = look.map(Look::sanitized);
+    let before: Option<UserRow> = sqlx::query_as(
+        "SELECT id, username, home_server, display_name, avatar_hash, frame_hash, nameplate_hash
+         FROM users WHERE username = $1 AND home_server = $2",
     )
     .bind(handle.localpart())
     .bind(handle.server_name())
     .fetch_optional(&state.db)
     .await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (id, username, home_server, display_name, avatar_hash)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO users (id, username, home_server, display_name, avatar_hash,
+                            frame_hash, nameplate_hash)
+         VALUES ($1, $2, $3, $4, $5, $7, $8)
          ON CONFLICT ON CONSTRAINT users_handle_unique
          DO UPDATE SET pruned_at = NULL,
                        display_name = CASE WHEN users.deleted_at IS NULL
@@ -123,20 +145,32 @@ pub async fn upsert_remote_user(
                                            ELSE users.display_name END,
                        avatar_hash = CASE WHEN $6 AND users.deleted_at IS NULL
                                           THEN EXCLUDED.avatar_hash
-                                          ELSE users.avatar_hash END
+                                          ELSE users.avatar_hash END,
+                       frame_hash = CASE WHEN $6 AND users.deleted_at IS NULL
+                                         THEN EXCLUDED.frame_hash
+                                         ELSE users.frame_hash END,
+                       nameplate_hash = CASE WHEN $6 AND users.deleted_at IS NULL
+                                             THEN EXCLUDED.nameplate_hash
+                                             ELSE users.nameplate_hash END
          RETURNING id",
     )
     .bind(db_id(state.ids.next()))
     .bind(handle.localpart())
     .bind(handle.server_name())
     .bind(&display_name)
-    .bind(avatar.flatten())
-    .bind(avatar.is_some())
+    .bind(look.as_ref().and_then(|l| l.avatar.as_deref()))
+    .bind(look.is_some())
+    .bind(look.as_ref().and_then(|l| l.frame.as_deref()))
+    .bind(look.as_ref().and_then(|l| l.nameplate.as_deref()))
     .fetch_one(&state.db)
     .await?;
-    if let Some((old_name, old_avatar)) = before {
-        let avatar_changed = avatar.is_some_and(|a| a != old_avatar.as_deref());
-        if old_name != display_name || avatar_changed {
+    if let Some(before) = before {
+        let old = Look {
+            avatar: before.avatar_hash,
+            frame: before.frame_hash,
+            nameplate: before.nameplate_hash,
+        };
+        if before.display_name != display_name || look.is_some_and(|l| l != old) {
             remote_profile_changed(state, handle, sf(id), &display_name).await?;
         }
     }
@@ -198,12 +232,13 @@ pub async fn queue_profile(
         return Ok(Vec::new());
     }
     let row = local_user_row(conn, user_id).await?;
-    let avatar = row.avatar_hash.clone();
     let user = state.user_from_row(row);
     let body = serde_json::to_string(&ProfileUpdate {
         user: user.handle.clone(),
         display_name: user.display_name,
-        avatar,
+        avatar: user.avatar,
+        frame: user.frame,
+        nameplate: user.nameplate,
     })
     .map_err(anyhow::Error::from)?;
     let dedupe = format!("profile:{}", user.handle);
@@ -269,7 +304,11 @@ async fn receive_profile(
             &state,
             &update.user,
             &update.display_name,
-            Some(update.avatar.as_deref()),
+            Some(Look {
+                avatar: update.avatar,
+                frame: update.frame,
+                nameplate: update.nameplate,
+            }),
         )
         .await?;
     }
@@ -397,7 +436,8 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
 
 async fn local_user_row(conn: &mut PgConnection, user_id: Snowflake) -> ApiResult<UserRow> {
     let row: UserRow = sqlx::query_as(
-        "SELECT id, username, home_server, display_name, avatar_hash FROM users WHERE id = $1",
+        "SELECT id, username, home_server, display_name, avatar_hash, frame_hash, nameplate_hash
+         FROM users WHERE id = $1",
     )
     .bind(db_id(user_id))
     .fetch_one(conn)
@@ -442,7 +482,11 @@ async fn issue_token(
         &state,
         &handle,
         &row.display_name,
-        row.avatar_hash.as_deref(),
+        &Look {
+            avatar: row.avatar_hash,
+            frame: row.frame_hash,
+            nameplate: row.nameplate_hash,
+        },
         &audience,
     )?;
     Ok(Json(FederationTokenResponse {
@@ -474,7 +518,7 @@ async fn open_session(
         &state,
         &verified.handle,
         &verified.display_name,
-        Some(verified.avatar.as_deref()),
+        Some(verified.look),
     )
     .await?;
     // Operators can suspend remote users on this server too.

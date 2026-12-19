@@ -115,6 +115,11 @@ pub struct ProfileUpdate {
     pub display_name: String,
     /// Hash of the current avatar, `None` = no avatar.
     pub avatar: Option<String>,
+    /// Hashes of the avatar frame and nameplate the user wears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameplate: Option<String>,
 }
 
 /// `POST /s2s/profile/query`: asks a user's home server for their

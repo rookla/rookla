@@ -3498,3 +3498,283 @@ kbd {
   font-size: 1.4rem;
   overflow: hidden;
 }
+
+/* -------------------------------------------------------- decorations */
+
+.decor {
+  pointer-events: none;
+}
+
+.decor img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.decor .decor-moving {
+  display: none;
+}
+
+/* Animated decorations move only while pointed at (always, in the few
+   places where touch screens show a single one), and never for people who
+   asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.has-nameplate, .message, .profile-card, .decoration-tile, .voice-members li):is(:hover, :focus-within)
+    .decor-animated
+    .decor-moving {
+    display: block;
+  }
+
+  :is(.has-nameplate, .message, .profile-card, .decoration-tile, .voice-members li):is(:hover, :focus-within)
+    .decor-animated
+    .decor-still {
+    display: none;
+  }
+
+  @media (hover: none) {
+    .profile-card .decor-animated .decor-moving {
+      display: block;
+    }
+
+    .profile-card .decor-animated .decor-still {
+      display: none;
+    }
+  }
+}
+
+.avatar-framed {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.avatar-framed .avatar {
+  border-radius: 50%;
+}
+
+.avatar-frame {
+  position: absolute;
+  inset: -10%;
+}
+
+.avatar-frame img {
+  object-fit: contain;
+}
+
+/* The frame takes the place of the accent ring. */
+.profile-avatar .avatar-framed .avatar {
+  box-shadow: none;
+}
+
+.has-nameplate {
+  position: relative;
+  isolation: isolate;
+}
+
+.nameplate {
+  position: absolute;
+  inset: 1px 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.nameplate img {
+  object-position: right center;
+}
+
+/* Names have to be readable on any picture in any theme, so rows with a
+   nameplate are always light on dark. */
+.has-nameplate:has(> .nameplate) {
+  --surface: #14141c;
+  --surface-2: #262632;
+  --text: #f7f4ec;
+  --muted: #d3cfda;
+  --accent-fg: #ffc53d;
+  color: var(--text);
+}
+
+.nameplate::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--surface) 86%, transparent),
+    color-mix(in srgb, var(--surface) 62%, transparent) 55%,
+    color-mix(in srgb, var(--surface) 12%, transparent)
+  );
+}
+
+.has-nameplate:has(> .nameplate) :is(.user-name, .user-handle, .channel-name, .muted) {
+  color: var(--text);
+  text-shadow:
+    0 0 2px var(--surface),
+    0 0 4px var(--surface);
+}
+
+.member-offline .nameplate {
+  filter: saturate(0.4) brightness(0.7);
+}
+
+.profile-banner.with-image {
+  height: auto;
+  aspect-ratio: 3 / 1;
+}
+
+.profile-banner-image {
+  display: block;
+  height: 100%;
+}
+
+.decoration-look {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 700px) {
+  .decoration-look {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.decoration-slot,
+.decoration-report,
+.decoration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.decoration-slot {
+  justify-content: space-between;
+}
+
+.decoration-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.decoration-row .user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.decoration-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.decoration-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.decoration-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.decoration-actions {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.decoration-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 64px;
+}
+
+.tile-frame .decoration-preview {
+  min-height: 100px;
+}
+
+.decoration-banner {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 1;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.decoration-reason {
+  margin: 4px 0 0;
+  padding-left: 8px;
+  border-left: 3px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.decoration-upload {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+/* The picked file before the upload, at the size it will be shown. */
+.decoration-preview.local-frame {
+  position: relative;
+  min-height: 100px;
+}
+
+.decoration-preview.local-frame .avatar {
+  border-radius: 50%;
+}
+
+.decoration-preview.local-frame > img:last-child {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 86.4px;
+  height: 86.4px;
+  object-fit: contain;
+  transform: translate(-50%, -50%);
+}
+
+.decoration-preview.local-nameplate > img,
+.decoration-preview.local-banner > img {
+  width: 100%;
+  max-width: 360px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.decoration-preview.local-nameplate > img {
+  aspect-ratio: 6 / 1;
+}
+
+.decoration-preview.local-banner > img {
+  aspect-ratio: 3 / 1;
+}
+
+.invite-code input[type="search"] {
+  flex: 1;
+  min-width: 0;
+}

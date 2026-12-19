@@ -329,6 +329,7 @@ pub async fn bans(
                     home_server: r.home_server,
                     display_name: r.display_name,
                     avatar_hash: None,
+                    ..Default::default()
                 }),
                 reason: r.reason,
                 actor_id: r.actor_id.map(sf),
@@ -386,6 +387,7 @@ pub async fn audit_log(
                             home_server: r.home_server,
                             display_name,
                             avatar_hash: None,
+                            ..Default::default()
                         }))
                     }
                     _ => None,

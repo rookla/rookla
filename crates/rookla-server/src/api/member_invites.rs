@@ -275,6 +275,7 @@ pub async fn tree(
                     home_server: None,
                     display_name: r.display_name,
                     avatar_hash: r.avatar_hash,
+                    ..Default::default()
                 }),
                 invited_by: r.invited_by.map(sf),
                 created_at: r.created_at,

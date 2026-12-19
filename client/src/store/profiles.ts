@@ -47,6 +47,11 @@ export function myProfile(): Promise<UserProfile> {
 
 export async function updateMyProfile(handle: string, patch: UpdateProfileRequest): Promise<UserProfile> {
   const profile = await homeApi().request<UserProfile>("PATCH", "/users/@me/profile", patch);
-  cache.set(handle, { at: Date.now(), value: Promise.resolve(profile) });
+  rememberProfile(handle, profile);
   return profile;
+}
+
+/** Puts a profile the server just returned into the cache. */
+export function rememberProfile(handle: string, profile: UserProfile): void {
+  cache.set(handle, { at: Date.now(), value: Promise.resolve(profile) });
 }

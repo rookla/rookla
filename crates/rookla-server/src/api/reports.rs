@@ -105,6 +105,7 @@ pub fn to_report(state: &AppState, r: ReportRow) -> Report {
             home_server: r.reporter_home,
             display_name: r.reporter_display,
             avatar_hash: None,
+            ..Default::default()
         }),
         reported_user: state.user_from_row(UserRow {
             id: r.reported_id,
@@ -112,6 +113,7 @@ pub fn to_report(state: &AppState, r: ReportRow) -> Report {
             home_server: r.reported_home,
             display_name: r.reported_display,
             avatar_hash: None,
+            ..Default::default()
         }),
         category: ReportCategory::parse(&r.category).unwrap_or(ReportCategory::Other),
         reason: r.reason,

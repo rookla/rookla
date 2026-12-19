@@ -17,6 +17,7 @@ use rookla_proto::UserId;
 use serde::Deserialize;
 
 use super::account::require_local;
+use super::avatars::valid_hash;
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::federation::s2s;
@@ -37,6 +38,7 @@ struct ProfileRow {
     bio: String,
     accent_color: Option<String>,
     banner_color: Option<String>,
+    banner_hash: Option<String>,
 }
 
 impl From<ProfileRow> for UserProfile {
@@ -45,6 +47,7 @@ impl From<ProfileRow> for UserProfile {
             bio: row.bio,
             accent_color: row.accent_color,
             banner_color: row.banner_color,
+            banner: row.banner_hash,
         }
     }
 }
@@ -56,7 +59,7 @@ fn no_profile() -> ApiError {
 /// The profile of a local user; deleted and suspended accounts have none.
 async fn local_profile(state: &AppState, username: &str) -> ApiResult<UserProfile> {
     let row: ProfileRow = sqlx::query_as(
-        "SELECT bio, accent_color, banner_color FROM users
+        "SELECT bio, accent_color, banner_color, banner_hash FROM users
          WHERE lower(username) = lower($1) AND home_server IS NULL
            AND deleted_at IS NULL AND suspended_at IS NULL",
     )
@@ -73,12 +76,20 @@ async fn my_profile(
     AuthUser(me): AuthUser,
 ) -> ApiResult<Json<UserProfile>> {
     require_local(&state, me).await?;
-    let row: ProfileRow =
-        sqlx::query_as("SELECT bio, accent_color, banner_color FROM users WHERE id = $1")
-            .bind(db_id(me))
-            .fetch_one(&state.db)
-            .await?;
-    Ok(Json(row.into()))
+    Ok(Json(own_profile(&state, me).await?))
+}
+
+pub(super) async fn own_profile(
+    state: &AppState,
+    me: rookla_proto::Snowflake,
+) -> ApiResult<UserProfile> {
+    let row: ProfileRow = sqlx::query_as(
+        "SELECT bio, accent_color, banner_color, banner_hash FROM users WHERE id = $1",
+    )
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(row.into())
 }
 
 /// Empty (after trimming) clears the field.
@@ -131,7 +142,7 @@ async fn update_my_profile(
              accent_color = CASE WHEN $3 THEN $4 ELSE accent_color END,
              banner_color = CASE WHEN $5 THEN $6 ELSE banner_color END
          WHERE id = $1
-         RETURNING bio, accent_color, banner_color",
+         RETURNING bio, accent_color, banner_color, banner_hash",
     )
     .bind(db_id(me))
     .bind(bio)
@@ -192,6 +203,7 @@ fn sanitize(profile: UserProfile) -> UserProfile {
         bio: clip(profile.bio, limits::BIO_MAX),
         accent_color: color(profile.accent_color),
         banner_color: color(profile.banner_color),
+        banner: profile.banner.filter(|h| valid_hash(h)),
     }
 }
 
@@ -236,9 +248,11 @@ mod tests {
             bio: "x".repeat(limits::BIO_MAX + 10),
             accent_color: Some("javascript:".into()),
             banner_color: Some("#000000".into()),
+            banner: Some("../x".into()),
         });
         assert_eq!(p.bio.chars().count(), limits::BIO_MAX);
         assert_eq!(p.accent_color, None);
+        assert_eq!(p.banner, None);
         assert_eq!(p.banner_color.as_deref(), Some("#000000"));
     }
 }

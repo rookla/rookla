@@ -8,6 +8,49 @@ export interface User {
   display_name: string;
   /** Avatar hash; load through the home server. */
   avatar?: string;
+  /** Hashes of the decorations they wear, loaded the same way. */
+  frame?: string;
+  nameplate?: string;
+}
+
+export type DecorationKind = "frame" | "nameplate" | "banner";
+
+export interface Decoration {
+  id: Id;
+  kind: DecorationKind;
+  name: string;
+  hash: string;
+  status: "private" | "pending" | "published" | "rejected";
+  /** Absent for the ones that ship with the server. */
+  creator?: User;
+  /** Stable name of one that ships with the server (`decorations.builtin.*`). */
+  builtin?: string;
+  review_note?: string;
+  /** How many local users wear it. */
+  users: number;
+}
+
+/** `GET /users/@me/decorations` */
+export interface MyDecorations {
+  items: Decoration[];
+  can_review: boolean;
+  can_manage_reviewers: boolean;
+  open_reviews: number;
+}
+
+export interface ReportedDecoration {
+  hash: string;
+  kind: DecorationKind;
+  name?: string;
+  creator?: User;
+  users: number;
+  reasons: string[];
+}
+
+/** `GET /decorations/review` */
+export interface DecorationReviewQueue {
+  pending: Decoration[];
+  reported: ReportedDecoration[];
 }
 
 /** Self-written part of a profile (`GET /profiles?handle=` at the home server). */
@@ -16,6 +59,8 @@ export interface UserProfile {
   /** `#rrggbb`, absent = default. */
   accent_color?: string;
   banner_color?: string;
+  /** Hash of the banner image (a decoration), shown instead of the colour. */
+  banner?: string;
 }
 
 export interface UpdateProfileRequest {

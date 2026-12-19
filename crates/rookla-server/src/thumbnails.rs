@@ -61,6 +61,15 @@ fn swaps_sides(o: Orientation) -> bool {
     )
 }
 
+/// The size stated in an image's header (without decoding the pixels).
+pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
 pub fn analyze_blocking(data: &[u8]) -> Option<ImageInfo> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()

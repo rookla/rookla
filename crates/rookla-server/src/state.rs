@@ -33,7 +33,7 @@ pub struct AppState {
 }
 
 /// A row of the `users` table as needed to build a public [`User`].
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub struct UserRow {
     pub id: i64,
     pub username: String,
@@ -42,6 +42,10 @@ pub struct UserRow {
     /// Selected where cheap; missing means "no avatar shown".
     #[sqlx(default)]
     pub avatar_hash: Option<String>,
+    #[sqlx(default)]
+    pub frame_hash: Option<String>,
+    #[sqlx(default)]
+    pub nameplate_hash: Option<String>,
 }
 
 impl AppState {
@@ -80,6 +84,8 @@ impl AppState {
                 row.display_name
             },
             avatar: row.avatar_hash,
+            frame: row.frame_hash,
+            nameplate: row.nameplate_hash,
         }
     }
 }

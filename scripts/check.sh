@@ -12,6 +12,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export DATABASE_URL="${DATABASE_URL:-postgres://rookla:rookla-dev-only@127.0.0.1:5432/rookla}"
 
+# The tests of one binary share a small database pool; with one thread per
+# core they can starve each other into 30 s timeouts. Fewer are also faster.
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+
 parts=("$@")
 [ ${#parts[@]} -eq 0 ] && parts=(server deny client desktop server-app)
 

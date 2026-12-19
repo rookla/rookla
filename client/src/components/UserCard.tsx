@@ -7,6 +7,7 @@ import { openDmWith, setBlocked, useIsBlocked } from "../store/privacy";
 import { useProfile } from "../store/profiles";
 import { Modal } from "./common";
 import { ProfileCard } from "./ProfileCard";
+import { ReportDecoration } from "./ReportDecoration";
 import { confirmDialog } from "./dialogs";
 import { useAction } from "./useAction";
 
@@ -45,6 +46,15 @@ export function UserCard({
   const { error, busy, run } = useAction();
   const self = me?.handle === user.handle;
   const profile = useProfile(user.handle);
+  const homeServer = useChat((s) => s.homeServer);
+  // Reviewers can only act on decorations of their own server's users.
+  const reportable =
+    self || !user.handle.endsWith(`:${homeServer}`)
+      ? []
+      : (["frame", "nameplate", "banner"] as const).flatMap((kind) => {
+          const hash = kind === "banner" ? profile?.banner : user[kind];
+          return hash ? [{ kind, hash }] : [];
+        });
 
   return (
     <Modal title={user.display_name} onClose={onClose}>
@@ -54,6 +64,14 @@ export function UserCard({
           profile={profile}
           badges={blocked && <div className="badge">{t("privacy.blocked")}</div>}
         />
+        {reportable.length > 0 && (
+          <div className="decoration-report muted small">
+            <span>{t("decorations.reportWorn")}</span>
+            {reportable.map(({ kind, hash }) => (
+              <ReportDecoration key={kind} hash={hash} label={t(`decorations.kinds.${kind}`)} />
+            ))}
+          </div>
+        )}
         {error && <p className="error">{error}</p>}
         {!self && (
           <div className="actions">

@@ -119,7 +119,9 @@ export function unreadView(
  * Replaces every copy of a user's profile that came from `server`
  * (members, message authors, DM recipients, voice states, me).
  */
-function withUser(s: ChatState, server: string, user: User): Partial<ChatState> {
+function withUser(s: ChatState, server: string, update: User): Partial<ChatState> {
+  // The server leaves out what isn't set (anymore); merging must clear it.
+  const user: User = { avatar: undefined, frame: undefined, nameplate: undefined, ...update };
   const same = (u: User) => u.id === user.id;
   const patch = <T extends { user: User }>(x: T): T => (same(x.user) ? { ...x, user: { ...x.user, ...user } } : x);
   const out: Partial<ChatState> = {};

@@ -250,6 +250,7 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
             home_server: r.inv_home_server,
             display_name,
             avatar_hash: r.inv_avatar_hash,
+            ..Default::default()
         })),
         _ => None,
     };
@@ -260,6 +261,7 @@ fn to_admin_user(state: &AppState, r: AdminUserRow) -> AdminUser {
             home_server: r.home_server,
             display_name: r.display_name,
             avatar_hash: r.avatar_hash,
+            ..Default::default()
         }),
         is_admin,
         suspended: r.suspended_at.is_some(),
@@ -441,6 +443,7 @@ pub async fn guilds(
                     home_server: r.owner_home_server,
                     display_name: r.owner_display_name,
                     avatar_hash: r.owner_avatar_hash,
+                    ..Default::default()
                 }),
                 created_at: r.created_at,
                 member_count: n(r.member_count),
@@ -893,6 +896,7 @@ pub async fn audit_log(
                             home_server: r.home_server,
                             display_name,
                             avatar_hash: None,
+                            ..Default::default()
                         }))
                     }
                     _ => None,
@@ -951,6 +955,7 @@ pub(super) fn to_registration_invite(
             home_server: c.home_server,
             display_name,
             avatar_hash: c.avatar_hash,
+            ..Default::default()
         })),
         _ => None,
     };

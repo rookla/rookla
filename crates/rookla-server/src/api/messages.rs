@@ -33,6 +33,8 @@ struct MessageRow {
     home_server: Option<String>,
     display_name: String,
     avatar_hash: Option<String>,
+    frame_hash: Option<String>,
+    nameplate_hash: Option<String>,
     mls_kind: Option<i16>,
     mls_data: Option<String>,
     mls_epoch: Option<i64>,
@@ -58,6 +60,7 @@ fn message_kind(kind: i16) -> MessageKind {
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.channel_id, m.content, m.created_at, m.edited_at,
             u.id AS author_id, u.username, u.home_server, u.display_name, u.avatar_hash,
+            u.frame_hash, u.nameplate_hash,
             m.mls_kind, m.mls_data, m.mls_epoch, m.sender_device, m.mls_edit, m.franking_tag,
             m.mention_everyone, m.mention_here, m.mention_roles, m.kind
      FROM messages m JOIN users u ON u.id = m.author_id";
@@ -72,6 +75,8 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
             home_server: row.home_server,
             display_name: row.display_name,
             avatar_hash: row.avatar_hash,
+            frame_hash: row.frame_hash,
+            nameplate_hash: row.nameplate_hash,
         }),
         content: row.content,
         created_at: row.created_at,

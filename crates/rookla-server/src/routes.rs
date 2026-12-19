@@ -64,6 +64,7 @@ async fn harden(req: Request, next: Next) -> Response {
     let timeout = if path.ends_with("/attachments")
         || path.ends_with("/users/@me/avatar")
         || path.ends_with("/icon")
+        || path.ends_with("/decorations")
     {
         UPLOAD_TIMEOUT
     } else {

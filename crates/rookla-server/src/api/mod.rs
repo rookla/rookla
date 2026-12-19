@@ -8,6 +8,7 @@ pub mod avatars;
 pub mod categories;
 mod channels;
 pub mod data;
+pub mod decorations;
 pub mod e2ee;
 pub mod guild_icons;
 pub mod guilds;
@@ -285,6 +286,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(crate::federation::router())
         .merge(e2ee::router())
         .merge(profiles::router())
+        .merge(decorations::router())
         .merge(crate::push::router())
 }
 
@@ -458,7 +460,8 @@ async fn load_channel_access(
 
 // ----------------------------------------------------------------- loaders
 
-pub const USER_COLUMNS: &str = "id, username, home_server, display_name, avatar_hash";
+pub const USER_COLUMNS: &str =
+    "id, username, home_server, display_name, avatar_hash, frame_hash, nameplate_hash";
 
 pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla_proto::api::User> {
     let row: UserRow = sqlx::query_as(AssertSqlSafe(format!(
@@ -476,7 +479,8 @@ pub async fn load_user(state: &AppState, user_id: Snowflake) -> ApiResult<rookla
 pub async fn load_channel(state: &AppState, row: ChannelRow) -> ApiResult<Channel> {
     let recipients = if row.kind == KIND_DM {
         let users: Vec<UserRow> = sqlx::query_as(
-            "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash
+            "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash,
+            u.frame_hash, u.nameplate_hash
              FROM dm_participants p JOIN users u ON u.id = p.user_id
              WHERE p.channel_id = $1 ORDER BY u.id",
         )
@@ -641,7 +645,8 @@ pub async fn load_guild_detail(
 
 /// Member query; append a WHERE clause on `m.guild_id` / `m.user_id`.
 pub const MEMBER_SELECT: &str =
-    "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash, m.joined_at,
+    "SELECT u.id, u.username, u.home_server, u.display_name, u.avatar_hash,
+            u.frame_hash, u.nameplate_hash, m.joined_at,
             COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}') AS roles
      FROM members m
      JOIN users u ON u.id = m.user_id
@@ -656,6 +661,8 @@ pub struct MemberRow {
     pub home_server: Option<String>,
     pub display_name: String,
     pub avatar_hash: Option<String>,
+    pub frame_hash: Option<String>,
+    pub nameplate_hash: Option<String>,
     pub joined_at: time::OffsetDateTime,
     pub roles: Vec<i64>,
 }
@@ -669,6 +676,8 @@ impl AppState {
                 home_server: row.home_server,
                 display_name: row.display_name,
                 avatar_hash: row.avatar_hash,
+                frame_hash: row.frame_hash,
+                nameplate_hash: row.nameplate_hash,
             }),
             roles: row.roles.into_iter().map(sf).collect(),
             joined_at: row.joined_at,

@@ -266,7 +266,9 @@
     "too_many_categories": "This community already has the maximum number of categories.",
     "member_invites_disabled": "Members can't invite people to this server.",
     "directory_disabled": "The operators of this server have turned off public communities.",
-    "invite_limit_reached": "You have as many open invites as you're allowed. Withdraw one or wait until one is used."
+    "invite_limit_reached": "You have as many open invites as you're allowed. Withdraw one or wait until one is used.",
+    "too_many_decorations": "You can have at most 30 uploads. Delete one first.",
+    "own_decoration": "Someone else has to review your own decorations."
   },
   "settings": {
     "tabs": {
@@ -520,7 +522,8 @@
       "voice": "Voice",
       "files": "Files",
       "data": "Your data",
-      "invites": "Invite people"
+      "invites": "Invite people",
+      "decorations": "Decorations"
     },
     "displayName": "Display name",
     "saved": "Saved.",
@@ -616,7 +619,12 @@
       "branchCount_other": "{{count}} accounts",
       "memberInvitesOn_one": "on, {{count}} open invite per member",
       "memberInvitesOn_other": "on, {{count}} open invites per member",
-      "memberInvitesOff": "off"
+      "memberInvitesOff": "off",
+      "decoration_approve": "accepted a decoration by",
+      "decoration_reject": "rejected a decoration by",
+      "decoration_remove": "removed a decoration by",
+      "decoration_reviewer_add": "made a decoration reviewer:",
+      "decoration_reviewer_remove": "no longer lets review decorations:"
     },
     "invites": {
       "hint": "Invite links let people create an account while registration on this server is invite-only (ROOKLA_REGISTRATION=invite).",
@@ -670,7 +678,12 @@
         "guild_delete": "Communities deleted (operators)",
         "password_reset_link": "Password reset links created (operators)",
         "password_set_temporary": "Temporary passwords set (operators)",
-        "two_factor_disable": "Two-factor authentication turned off (operators)"
+        "two_factor_disable": "Two-factor authentication turned off (operators)",
+        "decoration_approve": "Decorations accepted",
+        "decoration_reject": "Decorations rejected",
+        "decoration_remove": "Decorations removed",
+        "decoration_reviewer_add": "Decoration reviewers added",
+        "decoration_reviewer_remove": "Decoration reviewers removed"
       }
     },
     "remote": "Other server",
@@ -1117,7 +1130,8 @@
     "open": "{{name}}, {{status}}: status and account menu",
     "settings": "Account settings",
     "profile": "Edit profile",
-    "appearance": "Appearance & language"
+    "appearance": "Appearance & language",
+    "decorations": "Decorations"
   },
   "appearance": {
     "theme": "Theme",
@@ -1228,5 +1242,99 @@
     "callsChannel": "Calls",
     "denied": "Notifications are turned off for Rookla in Android's settings.",
     "timeout": "The distributor didn't answer. Open it once and try again."
+  },
+  "decorations": {
+    "kind": "Kind",
+    "kinds": {
+      "frame": "Avatar frame",
+      "nameplate": "Nameplate",
+      "banner": "Profile banner"
+    },
+    "tabs": {
+      "gallery": "Gallery",
+      "mine": "My uploads",
+      "review": "Review"
+    },
+    "wear": "Wear",
+    "takeOff": "Take off",
+    "nothingOn": "You aren't wearing any decorations. Pick some from the gallery or upload your own.",
+    "by": "by {{name}}",
+    "byServer": "by Rookla",
+    "unnamed": "No longer in the gallery",
+    "search": "Search by name or creator",
+    "galleryEmpty": "Nothing here yet. Share something of your own!",
+    "upload": "Upload your own",
+    "uploadButton": "Upload",
+    "image": "Image (PNG, JPEG, GIF or WebP)",
+    "hints": {
+      "frame": "A square image with a transparent middle. It lies over the avatar and may stick out a little. At most 1 MB.",
+      "nameplate": "A wide image (6:1) behind your name in lists. Your name is on the left, so put the picture on the right. At most 1 MB.",
+      "banner": "A wide image (3:1) at the top of your profile. At most 2 MB."
+    },
+    "animatedHint": "Animated images are uploaded as they are. They move while someone points at them.",
+    "size": "Size",
+    "position": "Visible part",
+    "name": "Name",
+    "tooLarge": "The file is too large (at most {{max}}).",
+    "mine": "My uploads",
+    "mineEmpty": "You haven't uploaded anything yet.",
+    "shareHint": "Only you can wear your uploads. Share one, and after a review everyone on this server finds it in the gallery. Only share pictures you may pass on.",
+    "status": {
+      "private": "Only for you",
+      "pending": "Waiting for review",
+      "published": "In the gallery",
+      "rejected": "Not accepted"
+    },
+    "reviewNote": "Reviewer: {{note}}",
+    "users_one": "worn by {{count}} person",
+    "users_other": "worn by {{count}} people",
+    "share": "Share",
+    "withdraw": "Stop sharing",
+    "delete": "Delete",
+    "deleteTitle": "Delete decoration?",
+    "deleteConfirm": "Delete “{{name}}”? People who already wear it keep it.",
+    "pending": "Waiting for review",
+    "pendingEmpty": "Nothing to review.",
+    "approve": "Accept",
+    "reject": "Reject",
+    "rejectReason": "Reason (shown to the creator)",
+    "reported": "Reported",
+    "reportedEmpty": "No reports.",
+    "dismiss": "Keep it",
+    "remove": "Remove everywhere",
+    "removeTitle": "Remove everywhere?",
+    "removeConfirm_one": "This deletes the image from the gallery and takes it off {{count}} person.",
+    "removeConfirm_other": "This deletes the image from the gallery and takes it off {{count}} people.",
+    "reviewers": "Reviewers",
+    "reviewersHint": "Besides the operators, these people may accept, reject and remove decorations.",
+    "reviewerName": "Username",
+    "addReviewer": "Add",
+    "removeReviewer": "Remove",
+    "report": "Report",
+    "reportWorn": "Report decoration:",
+    "reportTitle": "Report decoration",
+    "reportHint": "The reviewers of this server will look at the image.",
+    "reportReason": "What is wrong with it? (optional)",
+    "reportSent": "Reported, thank you.",
+    "hideOthers": "Hide other people's decorations",
+    "hideOthersHint": "on this device",
+    "builtin": {
+      "banner_rooks": "Rook skyline",
+      "banner_aurora": "Aurora",
+      "banner_sunset": "Synth sunset",
+      "banner_waves": "Paper waves",
+      "plate_galaxy": "Galaxy",
+      "plate_embers": "Embers",
+      "plate_circuit": "Circuit",
+      "plate_forest": "Night forest",
+      "plate_bubbles": "Bubbles",
+      "frame_castle": "Castle wall",
+      "frame_crown": "Crown",
+      "frame_pixel": "Pixel fire",
+      "frame_leaves": "Leaf wreath",
+      "frame_orbit": "Orbit",
+      "frame_cat": "Cat ears",
+      "frame_duck": "Rubber duck"
+    }
   }
 }

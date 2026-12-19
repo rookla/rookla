@@ -5,6 +5,7 @@ import type { User, UserProfile } from "../api/types";
 import { parseMarkdown } from "../markdown";
 import { isColor } from "../store/theme";
 import { Avatar } from "./common";
+import { WornDecoration } from "./Decor";
 import { Markdown, type MentionRenderer } from "./Markdown";
 
 const noMentions: MentionRenderer = (node) => (node.t === "everyone" || node.t === "here" ? `@${node.t}` : null);
@@ -38,7 +39,9 @@ export function ProfileCard({
 
   return (
     <div className="profile-card" style={style}>
-      <div className="profile-banner" aria-hidden="true" />
+      <div className={profile?.banner ? "profile-banner with-image" : "profile-banner"} aria-hidden="true">
+        {profile?.banner && <WornDecoration handle={user.handle} hash={profile.banner} className="profile-banner-image" />}
+      </div>
       <div className="profile-body">
         <div className="profile-avatar">{avatar ?? <Avatar name={user.display_name} user={user} size={72} />}</div>
         <div className="profile-names">

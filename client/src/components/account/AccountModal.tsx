@@ -18,6 +18,7 @@ import { BIO_MAX, myProfile, updateMyProfile } from "../../store/profiles";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { AvatarCropper } from "./AvatarCropper";
 import { Appearance } from "./Appearance";
+import { Decorations } from "./Decorations";
 import { ProfileCard } from "../ProfileCard";
 import { EncryptionSettings } from "../e2ee/EncryptionSettings";
 import { MyData } from "./MyData";
@@ -33,6 +34,7 @@ import { isAndroidApp } from "../../external";
 
 export type AccountTab =
   | "profile"
+  | "decorations"
   | "appearance"
   | "password"
   | "privacy"
@@ -472,6 +474,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
   }, [api]);
   const tabs: AccountTab[] = [
     "profile",
+    "decorations",
     "appearance",
     "password",
     "privacy",
@@ -506,6 +509,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
         </div>
         <div className="stack settings-content">
           {tab === "profile" && <Profile />}
+          {tab === "decorations" && <Decorations api={api} />}
           {tab === "appearance" && <Appearance />}
           {tab === "password" && <Security />}
           {tab === "privacy" && <Privacy />}

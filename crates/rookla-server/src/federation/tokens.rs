@@ -35,7 +35,7 @@ pub fn issue(
     state: &AppState,
     handle: &UserId,
     display_name: &str,
-    avatar: Option<&str>,
+    look: &super::Look,
     audience: &str,
 ) -> ApiResult<String> {
     let mut jti = [0u8; 16];
@@ -47,8 +47,14 @@ pub fn issue(
         claims.subject(&handle.to_string())?;
         claims.token_identifier(&URL_SAFE_NO_PAD.encode(jti))?;
         claims.add_additional("display_name", display_name)?;
-        if let Some(avatar) = avatar {
-            claims.add_additional("avatar", avatar)?;
+        for (claim, hash) in [
+            ("avatar", &look.avatar),
+            ("frame", &look.frame),
+            ("nameplate", &look.nameplate),
+        ] {
+            if let Some(hash) = hash {
+                claims.add_additional(claim, hash.as_str())?;
+            }
         }
         claims.add_additional("kid", state.key.key_id())?;
         Ok(claims)
@@ -65,8 +71,8 @@ pub struct Verified {
     pub issuer: String,
     pub handle: UserId,
     pub display_name: String,
-    /// Avatar hash announced by the home server, if any.
-    pub avatar: Option<String>,
+    /// Avatar and decorations announced by the home server.
+    pub look: super::Look,
     pub jti: String,
     pub expires_at: OffsetDateTime,
 }
@@ -144,15 +150,19 @@ pub async fn verify(state: &AppState, token: &str) -> ApiResult<Verified> {
         })
         .unwrap_or_else(|| handle.localpart().to_owned());
 
-    let avatar = str_claim("avatar")
-        .filter(|a| crate::api::avatars::valid_hash(a))
-        .map(str::to_owned);
+    let hash_claim = |name: &str| str_claim(name).map(str::to_owned);
+    let look = super::Look {
+        avatar: hash_claim("avatar"),
+        frame: hash_claim("frame"),
+        nameplate: hash_claim("nameplate"),
+    }
+    .sanitized();
 
     Ok(Verified {
         issuer,
         handle,
         display_name,
-        avatar,
+        look,
         jti,
         expires_at,
     })

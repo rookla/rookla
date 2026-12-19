@@ -57,6 +57,11 @@ pub mod operator {
     pub const PASSWORD_RESET_LINK: &str = "password_reset_link";
     pub const PASSWORD_SET_TEMPORARY: &str = "password_set_temporary";
     pub const TWO_FACTOR_DISABLE: &str = "two_factor_disable";
+    pub const DECORATION_APPROVE: &str = "decoration_approve";
+    pub const DECORATION_REJECT: &str = "decoration_reject";
+    pub const DECORATION_REMOVE: &str = "decoration_remove";
+    pub const DECORATION_REVIEWER_ADD: &str = "decoration_reviewer_add";
+    pub const DECORATION_REVIEWER_REMOVE: &str = "decoration_reviewer_remove";
 }
 
 /// Appends an entry to the operator audit log.

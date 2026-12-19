@@ -59,6 +59,10 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
             "re-certified devices with the new signing key"
         );
     }
+    // Not worth refusing to start for; the next start tries again.
+    if let Err(e) = api::decorations::seed(&state).await {
+        tracing::warn!(error = %e.message, "adding built-in decorations failed");
+    }
     voice::spawn_background(state.clone());
     federation::outbox::spawn_background(state.clone());
     federation::cleanup::spawn_background(state.clone());

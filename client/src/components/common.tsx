@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api/client";
 import type { User } from "../api/types";
 import { useAvatarUrl } from "../store/files";
+import { WornDecoration } from "./Decor";
 import { Icon } from "./icons";
 
 /** Translates an API error code, falling back to a generic message. */
@@ -196,16 +197,27 @@ export function initials(name: string): string {
   );
 }
 
-export function Avatar({
-  name,
-  size = 36,
-  user,
-}: {
+/** Below this size (pixels) a frame would only be a smudge. */
+const FRAME_MIN_SIZE = 20;
+
+interface AvatarProps {
   name: string;
   size?: number;
-  /** Shows the user's avatar image if they have one. */
-  user?: Pick<User, "handle" | "avatar">;
-}) {
+  /** Shows the user's avatar image and frame if they have them. */
+  user?: Pick<User, "handle" | "avatar" | "frame">;
+}
+
+export function Avatar({ name, size = 36, user }: AvatarProps) {
+  if (!user?.frame || size < FRAME_MIN_SIZE) return <PlainAvatar name={name} size={size} user={user} />;
+  return (
+    <span className="avatar-framed">
+      <PlainAvatar name={name} size={size} user={user} />
+      <WornDecoration handle={user.handle} hash={user.frame} className="avatar-frame" />
+    </span>
+  );
+}
+
+function PlainAvatar({ name, size, user }: AvatarProps & { size: number }) {
   const url = useAvatarUrl(user);
   if (url) {
     return (

@@ -54,7 +54,7 @@ pub async fn export(
         &state,
         id,
         "SELECT id::text, username, home_server, display_name, avatar_hash, created_at,
-                bio, accent_color, banner_color, dm_policy, storage_quota, now() AS exported_at
+                bio, accent_color, banner_color, frame_hash, nameplate_hash, banner_hash, dm_policy, storage_quota, now() AS exported_at
          FROM users WHERE id = $1",
     )
     .await?;
@@ -138,6 +138,20 @@ pub async fn export(
          FROM reports WHERE reporter_id = $1 ORDER BY id",
     )
     .await?;
+    let decorations = rows(
+        &state,
+        id,
+        "SELECT id::text, kind, name, hash, status, review_note, created_at
+         FROM decorations WHERE creator_id = $1 ORDER BY id",
+    )
+    .await?;
+    let decoration_reports = rows(
+        &state,
+        id,
+        "SELECT hash, reason, created_at FROM decoration_reports
+         WHERE reporter_id = $1 ORDER BY created_at",
+    )
+    .await?;
     let sessions = rows(
         &state,
         id,
@@ -159,6 +173,8 @@ pub async fn export(
         "notification_settings": notification_settings,
         "read_states": read_states,
         "reports_filed": reports,
+        "decorations": decorations,
+        "decoration_reports_filed": decoration_reports,
         "sessions": sessions,
     });
     Ok((
@@ -287,6 +303,7 @@ pub async fn erase(
         "remote_dms",
         "user_blocks",
         "voice_mutes",
+        "decoration_reviewers",
     ] {
         let column = if table == "invites" {
             "creator_id"
@@ -305,8 +322,10 @@ pub async fn erase(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    let decorations = super::decorations::forget_user(&mut tx, id).await?;
     let avatar: Option<String> = sqlx::query_scalar(
         "UPDATE users u SET display_name = $2, password_hash = NULL, avatar_hash = NULL,
+                frame_hash = NULL, nameplate_hash = NULL, banner_hash = NULL,
                 bio = '', accent_color = NULL, banner_color = NULL,
                 storage_quota = NULL, suspended_at = now(), suspension_reason = NULL,
                 totp_secret = NULL, totp_pending_secret = NULL, must_change_password = false,
@@ -334,6 +353,8 @@ pub async fn erase(
         );
     }
     tx.commit().await?;
+
+    super::decorations::delete_unused(state, decorations).await;
 
     // Rejects every token and closes gateway connections.
     state.guard.set_suspended(me, true);

@@ -17,6 +17,7 @@ import { categoryMove, channelMove, sidebarGroups, sortCategories, type ChannelD
 import { GuildMenuItems, GuildModals, guildAbilities, type GuildModal } from "./GuildMenu";
 import { useApiFor, useSession, type RemoteFailure } from "../store/session";
 import { Avatar, errorText } from "./common";
+import { Nameplate } from "./Decor";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { CreateCategoryModal, NewDmModal } from "./modals/GuildModals";
 import { ChannelSettings } from "./settings/ChannelSettings";
@@ -153,7 +154,8 @@ function DmRow({ dm, title, peer, children }: { dm: ChannelEntry; title: string;
     </>
   );
   return (
-    <li className="channel-item" onContextMenu={menu.onContextMenu}>
+    <li className="channel-item has-nameplate" onContextMenu={menu.onContextMenu}>
+      <Nameplate user={peer} />
       {children}
       <button
         type="button"
@@ -763,7 +765,8 @@ function UserPanel() {
       <RemoteFailures />
       {status !== "connected" && <div className={`connection status-${status}`}>{t(`status.${status}`)}</div>}
       {me && (
-        <div className="user-bar">
+        <div className="user-bar has-nameplate">
+          <Nameplate user={me} />
           <button
             type="button"
             className="user-info"
@@ -812,6 +815,9 @@ function UserPanel() {
           <div className="menu-separator" role="separator" />
           <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "profile" })}>
             {t("userMenu.profile")}
+          </button>
+          <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "decorations" })}>
+            {t("userMenu.decorations")}
           </button>
           <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "appearance" })}>
             {t("userMenu.appearance")}
