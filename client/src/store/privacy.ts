@@ -3,8 +3,9 @@
 
 import { blockUser, unblockUser, updatePrivacy } from "../api/moderation";
 import type { DmPolicy } from "../api/types";
-import { keyOf, useChat, type ChannelEntry } from "./chat";
+import { keyOf, serverOf, useChat, type ChannelEntry, type Key } from "./chat";
 import { useSession } from "./session";
+import { useVoice } from "./voice";
 
 function homeApi() {
   const api = useSession.getState().api;
@@ -35,8 +36,8 @@ export function toHandle(input: string, homeServer: string): string {
   return handle;
 }
 
-/** Opens (or creates) the DM with `handle` and selects it (also one I closed). */
-export async function openDmWith(handle: string): Promise<void> {
+/** Opens (or creates) the DM with `handle` and selects it (also one I closed). Returns its key. */
+export async function openDmWith(handle: string): Promise<Key> {
   const api = homeApi();
   const server = api.serverName;
   // Reuse a DM with this person that is hosted on their server.
@@ -47,12 +48,32 @@ export async function openDmWith(handle: string): Promise<void> {
     if (!(keyOf(hosted.server, hosted.channel_id) in useChat.getState().dms)) {
       useChat.getState().upsertDm(await remote.openDm(handle), hosted.server);
     }
-    useChat.getState().select("@me", keyOf(hosted.server, hosted.channel_id));
-    return;
+    const key = keyOf(hosted.server, hosted.channel_id);
+    useChat.getState().select("@me", key);
+    return key;
   }
   const channel = await api.openDm(handle);
   useChat.getState().upsertDm(channel, server);
-  useChat.getState().select("@me", keyOf(server, channel.id));
+  const key = keyOf(server, channel.id);
+  useChat.getState().select("@me", key);
+  return key;
+}
+
+/** Whether the server hosting the DM with `handle` (mine for a new one) offers calls. */
+export function useCanCall(handle: string): boolean {
+  return useChat((s) => {
+    const server = s.remoteDms.find((d) => d.with === handle)?.server ?? s.homeServer;
+    return !!server && !!s.voiceAvailable[server];
+  });
+}
+
+/** Opens the DM with `handle` and starts its call, or joins the one going on. */
+export async function callUser(handle: string): Promise<void> {
+  const key = await openDmWith(handle);
+  const channel = useChat.getState().dms[key];
+  const api = useSession.getState().clients[serverOf(key)];
+  if (!channel || !api) throw new Error("not connected");
+  await useVoice.getState().join(channel, "@me", api);
 }
 
 /**

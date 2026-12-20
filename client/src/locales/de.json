@@ -1209,6 +1209,7 @@
     "codesSaved": "Ich habe die Wiederherstellungscodes gespeichert"
   },
   "contextMenu": {
+    "call": "Anrufen",
     "closeDm": "Unterhaltung schließen",
     "label": "Optionen",
     "user": "Optionen für {{name}}",

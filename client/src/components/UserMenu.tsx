@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { hasPermission, Permission, type User } from "../api/types";
 import { useChat, type GuildEntry, type Key } from "../store/chat";
-import { openDmWith, useIsBlocked } from "../store/privacy";
+import { callUser, openDmWith, useCanCall, useIsBlocked } from "../store/privacy";
 import { AccountModal } from "./account/AccountModal";
 import { errorText } from "./common";
 import { alertDialog } from "./dialogs";
@@ -23,7 +23,7 @@ export function moderation(guild: GuildEntry | undefined, myId: string | undefin
 }
 
 /**
- * Profile, message, copy address, moderate and block. `guildKey` is the
+ * Profile, message, call, copy address, moderate and block. `guildKey` is the
  * guild the user is seen in (for moderation); `children` go before the
  * block entry (e.g. voice actions).
  */
@@ -34,6 +34,7 @@ export function UserMenuItems({ user, guildKey, children }: { user: User; guildK
   const guild = useChat((s) => (guildKey ? s.guilds[guildKey] : undefined));
   const myId = useChat((s) => (guild ? s.meByServer[guild.server]?.id : undefined));
   const blocked = useIsBlocked(user.handle);
+  const canCall = useCanCall(user.handle);
   const self = me?.handle === user.handle;
   const mod = moderation(guild, myId, user);
 
@@ -41,7 +42,7 @@ export function UserMenuItems({ user, guildKey, children }: { user: User; guildK
     host?.openDialog((done) => (
       <ModerateMemberModal guild={guild!} user={user} canKick={mod.canKick} canBan={mod.canBan} onClose={done} />
     ));
-  const attempt = (fn: () => Promise<void>) =>
+  const attempt = (fn: () => Promise<unknown>) =>
     void fn().catch((err: unknown) => alertDialog(t("common.error"), errorText(t, err)));
 
   return (
@@ -62,6 +63,9 @@ export function UserMenuItems({ user, guildKey, children }: { user: User; guildK
       )}
       {!self && !blocked && (
         <MenuItem onSelect={() => attempt(() => openDmWith(user.handle))}>{t("privacy.message")}</MenuItem>
+      )}
+      {!self && !blocked && canCall && (
+        <MenuItem onSelect={() => attempt(() => callUser(user.handle))}>{t("contextMenu.call")}</MenuItem>
       )}
       <MenuItem onSelect={() => copyText(user.handle)}>{t("contextMenu.copyHandle")}</MenuItem>
       {children}
