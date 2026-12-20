@@ -1271,6 +1271,32 @@
       "nameplate": "A wide image (6:1) behind your name in lists. Your name is on the left, so put the picture on the right. At most 1 MB.",
       "banner": "A wide image (3:1) at the top of your profile. At most 2 MB."
     },
+    "template": {
+      "png": "Template (PNG)",
+      "svg": "Template (SVG)",
+      "hint": "Put the template ({{width}} × {{height}} pixels) on its own layer above your picture and hide it before you save. The PNG opens in every program; the SVG has the layers ready, e.g. for Inkscape. Save as PNG or WebP to keep transparent areas.",
+      "show": "Show areas",
+      "guidesLayer": "Areas (hide before saving)",
+      "artLayer": "Your picture",
+      "areas": {
+        "frame": {
+          "outside": "Around the avatar",
+          "edge": "Covers the avatar's edge",
+          "avatar": "Avatar: keep transparent",
+          "status": "Status dot in lists"
+        },
+        "nameplate": {
+          "art": "Your picture goes here",
+          "name": "Darkened, behind avatar and name",
+          "crop": "Outside the lines, and on the far left, parts may be cut off"
+        },
+        "banner": {
+          "art": "Free for your picture",
+          "avatar": "Hidden by the avatar",
+          "frame": "Reach of an avatar frame"
+        }
+      }
+    },
     "animatedHint": "Animated images are uploaded as they are. They move while someone points at them.",
     "size": "Size",
     "position": "Visible part",

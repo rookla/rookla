@@ -23,7 +23,16 @@ import {
 import { uploadDecoration } from "../../api/files";
 import type { ApiClient } from "../../api/client";
 import type { Decoration, DecorationKind, DecorationReviewQueue, MyDecorations, User, UserProfile } from "../../api/types";
+import { isAndroidApp } from "../../external";
 import { useChat } from "../../store/chat";
+import {
+  svgBlob,
+  TEMPLATE_AREAS,
+  templatePng,
+  templateSize,
+  templateSvg,
+  type TemplateLabels,
+} from "../../store/decorationTemplates";
 import {
   blobIsAnimated,
   DECORATION_MAX_BYTES,
@@ -31,7 +40,7 @@ import {
   setHideDecorations,
   useDecorationPrefs,
 } from "../../store/decorations";
-import { formatSize } from "../../store/files";
+import { formatSize, saveBlob } from "../../store/files";
 import { myProfile, rememberProfile } from "../../store/profiles";
 import { Avatar, onTabListKey } from "../common";
 import { DecorationPicture, Nameplate } from "../Decor";
@@ -199,6 +208,66 @@ function Gallery({ api, me, worn, wear }: TabProps) {
   );
 }
 
+/** The areas of a kind over the picked image, their legend and the templates to download. */
+function Template({ kind, me, image }: { kind: DecorationKind; me: User; image: string | null }) {
+  const { t } = useTranslation();
+  const [areas, setAreas] = useState(true);
+  const overlay = useMemo(() => `data:image/svg+xml,${encodeURIComponent(templateSvg(kind, null))}`, [kind]);
+  const { error, busy, run } = useAction();
+  const { width, height } = templateSize(kind);
+  const labels: TemplateLabels = {
+    area: (area) => t(`decorations.template.areas.${kind}.${area}`),
+    guides: t("decorations.template.guidesLayer"),
+    art: t("decorations.template.artLayer"),
+  };
+  const save = (format: "png" | "svg") =>
+    void run(async () => {
+      const blob = format === "png" ? await templatePng(kind, labels) : svgBlob(templateSvg(kind, labels));
+      saveBlob(blob, `rookla-${kind}-template.${format}`);
+    });
+
+  return (
+    <div className="decoration-template">
+      <div className={`template-stage stage-${kind}`}>
+        {kind === "frame" && <Avatar name={me.display_name} user={{ ...me, frame: undefined }} size={200} />}
+        {image && <img src={image} alt={t("profile.preview")} />}
+        {(areas || !image) && <img src={overlay} alt="" />}
+      </div>
+      <div className="stack">
+        <ul className="template-legend small">
+          {Object.entries(TEMPLATE_AREAS[kind]).map(([area, tone]) => (
+            <li key={area}>
+              <span className={`template-swatch area-${tone}`} aria-hidden="true" />
+              {t(`decorations.template.areas.${kind}.${area}`)}
+            </li>
+          ))}
+        </ul>
+        {image && (
+          <label className="check-row">
+            <input type="checkbox" checked={areas} onChange={(e) => setAreas(e.target.checked)} />
+            {t("decorations.template.show")}
+          </label>
+        )}
+        {/* The Android web view can't save files. */}
+        {!isAndroidApp() && (
+          <>
+            <div className="segmented">
+              <button type="button" className="secondary" disabled={busy} onClick={() => save("png")}>
+                {t("decorations.template.png")}
+              </button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => save("svg")}>
+                {t("decorations.template.svg")}
+              </button>
+            </div>
+            <p className="muted small">{t("decorations.template.hint", { width, height })}</p>
+          </>
+        )}
+        {error && <p className="error small">{error}</p>}
+      </div>
+    </div>
+  );
+}
+
 /** Picks an image, fits it to its kind and uploads it. */
 function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploaded: () => void }) {
   const { t } = useTranslation();
@@ -258,6 +327,7 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
       <h3 className="section-title">{t("decorations.upload")}</h3>
       <KindPicker kind={kind} onChange={setKind} />
       <p className="muted small">{t(`decorations.hints.${kind}`)}</p>
+      <Template kind={kind} me={me} image={url} />
       <label>
         {t("decorations.image")}
         <input
@@ -277,10 +347,15 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
       </label>
       {file && (
         <>
-          <div className={`decoration-preview local-${kind}`}>
-            {kind === "frame" && <Avatar name={me.display_name} user={{ ...me, frame: undefined }} size={72} />}
-            {url && <img src={url} alt={t("profile.preview")} />}
-          </div>
+          {url && kind === "nameplate" && (
+            <div className="decoration-row has-nameplate local-nameplate">
+              <span className="decor nameplate" aria-hidden="true">
+                <img src={url} alt="" />
+              </span>
+              <Avatar name={me.display_name} user={{ ...me, frame: undefined }} size={28} />
+              <span className="user-name">{me.display_name}</span>
+            </div>
+          )}
           {animated ? (
             <p className="muted small">{t("decorations.animatedHint")}</p>
           ) : (

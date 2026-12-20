@@ -3738,40 +3738,108 @@ kbd {
   border-radius: 10px;
 }
 
-/* The picked file before the upload, at the size it will be shown. */
-.decoration-preview.local-frame {
+/* The picked file before the upload, below the areas of its kind. */
+.decoration-template {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.template-stage {
   position: relative;
-  min-height: 100px;
-}
-
-.decoration-preview.local-frame .avatar {
-  border-radius: 50%;
-}
-
-.decoration-preview.local-frame > img:last-child {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 86.4px;
-  height: 86.4px;
-  object-fit: contain;
-  transform: translate(-50%, -50%);
-}
-
-.decoration-preview.local-nameplate > img,
-.decoration-preview.local-banner > img {
   width: 100%;
-  max-width: 360px;
+  overflow: hidden;
   border-radius: 6px;
-  object-fit: cover;
+  background: var(--surface-2);
 }
 
-.decoration-preview.local-nameplate > img {
+.stage-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 240px;
+  height: 240px;
+  justify-self: center;
+}
+
+.stage-frame .avatar {
+  border-radius: 50%;
+  font-size: 4rem;
+}
+
+.stage-nameplate {
   aspect-ratio: 6 / 1;
 }
 
-.decoration-preview.local-banner > img {
+.stage-banner {
   aspect-ratio: 3 / 1;
+}
+
+.template-stage > img:not(.avatar) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.stage-frame > img:not(.avatar) {
+  object-fit: contain;
+}
+
+.stage-nameplate > img {
+  object-position: right center;
+}
+
+.template-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.template-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The same colours as in decorationTemplates.ts. */
+.template-swatch {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--area);
+}
+
+.area-art {
+  --area: #2fb672;
+}
+
+.area-care {
+  --area: #f0a020;
+}
+
+.area-free {
+  --area: repeating-linear-gradient(45deg, #e5484d 0 3px, #f3a5a8 3px 6px);
+}
+
+.area-mark {
+  border: 2px dashed #3a8dff;
+}
+
+/* As wide as a row in the member list. */
+.local-nameplate {
+  width: 224px;
+}
+
+@media (min-width: 701px) {
+  .decoration-template:has(> .stage-frame) {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
 }
 
 .invite-code input[type="search"] {

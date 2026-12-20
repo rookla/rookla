@@ -1271,6 +1271,32 @@
       "nameplate": "Ein breites Bild (6:1) hinter deinem Namen in Listen. Dein Name steht links, das Motiv gehört also nach rechts. Höchstens 1 MB.",
       "banner": "Ein breites Bild (3:1) oben in deinem Profil. Höchstens 2 MB."
     },
+    "template": {
+      "png": "Vorlage (PNG)",
+      "svg": "Vorlage (SVG)",
+      "hint": "Leg die Vorlage ({{width}} × {{height}} Pixel) als eigene Ebene über dein Bild und blende sie vor dem Speichern aus. Das PNG lässt sich in jedem Programm öffnen, das SVG bringt die Ebenen schon mit, z. B. für Inkscape. Speichere als PNG oder WebP, damit durchsichtige Stellen erhalten bleiben.",
+      "show": "Bereiche anzeigen",
+      "guidesLayer": "Bereiche (vor dem Speichern ausblenden)",
+      "artLayer": "Dein Bild",
+      "areas": {
+        "frame": {
+          "outside": "Rund um den Avatar",
+          "edge": "Verdeckt den Avatar-Rand",
+          "avatar": "Avatar: durchsichtig lassen",
+          "status": "Statuspunkt in Listen"
+        },
+        "nameplate": {
+          "art": "Hier kommt dein Motiv hin",
+          "name": "Abgedunkelt, hinter Avatar und Name",
+          "crop": "Außerhalb der Linien und ganz links kann etwas abgeschnitten werden"
+        },
+        "banner": {
+          "art": "Frei für dein Motiv",
+          "avatar": "Vom Avatar verdeckt",
+          "frame": "So weit reicht ein Avatar-Rahmen"
+        }
+      }
+    },
     "animatedHint": "Animierte Bilder werden unverändert hochgeladen. Sie bewegen sich, solange jemand mit der Maus darauf zeigt.",
     "size": "Größe",
     "position": "Sichtbarer Teil",

@@ -151,13 +151,17 @@ export function useMediaUrl(api: ApiClient, attachment: Attachment, ref: FileRef
   return state && state.key === key ? state.url : null;
 }
 
-/** Saves an attachment to disk via a temporary link. */
+/** Saves an attachment to disk. */
 export async function saveAttachment(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<void> {
-  const blob = await loadAttachmentBlob(api, attachment, ref);
+  saveBlob(await loadAttachmentBlob(api, attachment, ref), ref?.name ?? attachment.filename);
+}
+
+/** Saves a file to disk via a temporary link. */
+export function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = ref?.name ?? attachment.filename;
+  a.download = name;
   a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
