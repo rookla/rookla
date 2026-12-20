@@ -271,7 +271,7 @@ impl Settings {
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        crate::fsutil::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
 
     /// Checks names and ports.

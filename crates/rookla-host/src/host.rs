@@ -206,7 +206,7 @@ impl Host {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let aside = self.layout.root.join(format!("postgres-unused-{secs}"));
-            std::fs::rename(&data, &aside)
+            crate::fsutil::rename(&data, &aside)
                 .context("moving aside a database without a known password")?;
             self.logs.push(
                 "host",

@@ -129,10 +129,10 @@ fn repair_renames(data: &Path, logs: &Logs) -> Result<()> {
     }
     if upgrading.join("PG_VERSION").exists() {
         logs.push("host", "finishing an interrupted database upgrade");
-        std::fs::rename(&upgrading, data).context("finishing the database upgrade")?;
+        crate::fsutil::rename(&upgrading, data).context("finishing the database upgrade")?;
     } else if let Some((_, newest)) = olds.iter().max_by_key(|(m, _)| *m) {
         logs.push("host", "rolling back an interrupted database upgrade");
-        std::fs::rename(newest, data).context("rolling back the database upgrade")?;
+        crate::fsutil::rename(newest, data).context("rolling back the database upgrade")?;
     }
     Ok(())
 }
@@ -225,7 +225,7 @@ async fn fetch_binaries(data: &Path, source: &UpgradeSource, logs: &Logs) -> Res
     std::fs::create_dir_all(&partial)?;
     extract(&bytes, &partial).context("extracting the PostgreSQL archive")?;
     let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(&partial, &dest)?;
+    crate::fsutil::rename(&partial, &dest)?;
     find_bin(&dest).context("unexpected PostgreSQL archive layout")
 }
 
@@ -335,8 +335,9 @@ async fn upgrade(pg: &Postgres, old_bin: &Path, old: u32, logs: &Logs) -> Result
         .args(["--username", USER, "--old-port", &port, "--new-port", &port]);
     run("pg_upgrade", cmd, logs).await?;
 
-    std::fs::rename(&pg.data, old_dir(&pg.data, old)).context("moving the old database aside")?;
-    std::fs::rename(&upgrading, &pg.data).context("moving the upgraded database in place")?;
+    crate::fsutil::rename(&pg.data, old_dir(&pg.data, old))
+        .context("moving the old database aside")?;
+    crate::fsutil::rename(&upgrading, &pg.data).context("moving the upgraded database in place")?;
     Ok(())
 }
 

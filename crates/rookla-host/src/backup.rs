@@ -112,7 +112,7 @@ pub async fn create(
         let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
-    std::fs::rename(&partial, &target)?;
+    crate::fsutil::rename(&partial, &target)?;
     logs.push("host", format!("backup written: {}", target.display()));
     Ok(target)
 }
@@ -244,11 +244,11 @@ fn roll_back_files(layout: &Layout) -> Result<()> {
         if server_data.exists() {
             std::fs::remove_dir_all(&server_data).context("removing the restored server files")?;
         }
-        std::fs::rename(&old, &server_data).context("putting the server files back")?;
+        crate::fsutil::rename(&old, &server_data).context("putting the server files back")?;
     }
     let settings_before = layout.root.join(SETTINGS_BEFORE_RESTORE);
     if settings_before.exists() {
-        std::fs::rename(&settings_before, layout.settings())
+        crate::fsutil::rename(&settings_before, layout.settings())
             .context("putting the settings back")?;
     }
     Ok(())
@@ -413,9 +413,9 @@ async fn restore_staged(
         pg.swap_in().await?;
         let server_data = layout.server_data();
         if server_data.exists() {
-            std::fs::rename(&server_data, &old)?;
+            crate::fsutil::rename(&server_data, &old)?;
         }
-        std::fs::rename(&restored, &server_data)?;
+        crate::fsutil::rename(&restored, &server_data)?;
         settings.save(&layout.settings())
     }
     .await;

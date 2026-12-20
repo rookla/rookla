@@ -10,6 +10,7 @@
 
 pub mod backup;
 pub mod edge;
+mod fsutil;
 pub mod host;
 pub mod logs;
 pub mod paths;
