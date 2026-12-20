@@ -6,14 +6,18 @@
 //! 2. all overwrites of roles the member has (denies first, then allows),
 //! 3. the overwrite for the member personally.
 //!
+//! Channels in a category inherit its overwrites: for each target, the bits
+//! that the channel's own overwrite leaves unset come from the category
+//! ([`merge_overwrites`]). The three steps above then use the merged ones.
+//!
 //! Owners and administrators are never restricted. Overwrites only touch
 //! [`Permissions::CHANNEL_SCOPED`] bits.
 
 use std::collections::HashMap;
 
-use rookla_proto::api::{OverwriteKind, PermissionOverwrite};
+use rookla_proto::api::{ChannelCategory, OverwriteKind, PermissionOverwrite};
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::{AssertSqlSafe, PgExecutor};
+use sqlx::{AssertSqlSafe, PgConnection, PgExecutor};
 
 use super::GuildAccess;
 use crate::error::ApiResult;
@@ -24,7 +28,8 @@ pub const TARGET_MEMBER: i16 = 1;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OverwriteRow {
-    pub channel_id: i64,
+    /// The channel or category it is set on.
+    pub scope_id: i64,
     pub target_id: i64,
     pub target_kind: i16,
     pub allow: i64,
@@ -46,7 +51,22 @@ impl From<&OverwriteRow> for PermissionOverwrite {
     }
 }
 
-pub const OVERWRITE_COLUMNS: &str = "channel_id, target_id, target_kind, allow, deny";
+/// A channel's overwrites including those inherited from its category. The
+/// channel's own bits win, per target.
+pub fn merge_overwrites(own: &[OverwriteRow], inherited: &[OverwriteRow]) -> Vec<OverwriteRow> {
+    let mut merged = own.to_vec();
+    for parent in inherited {
+        match merged.iter_mut().find(|o| o.target_id == parent.target_id) {
+            Some(o) => {
+                let set = o.allow | o.deny;
+                o.allow |= parent.allow & !set;
+                o.deny |= parent.deny & !set;
+            }
+            None => merged.push(parent.clone()),
+        }
+    }
+    merged
+}
 
 /// Guild-level access from a member's roles: the single definition used by
 /// both [`super::guild_access`] (REST) and [`GuildSnapshot`] (gateway).
@@ -154,38 +174,135 @@ impl MemberContext {
     }
 }
 
-/// Loads the overwrites of all channels in a guild, grouped by channel.
-pub async fn guild_overwrites(
-    db: impl PgExecutor<'_>,
-    guild_id: Snowflake,
-) -> ApiResult<HashMap<i64, Vec<OverwriteRow>>> {
-    let rows: Vec<OverwriteRow> = sqlx::query_as(
-        "SELECT o.channel_id, o.target_id, o.target_kind, o.allow, o.deny
-         FROM channel_overwrites o JOIN channels c ON c.id = o.channel_id
-         WHERE c.guild_id = $1",
-    )
-    .bind(db_id(guild_id))
-    .fetch_all(db)
-    .await?;
-    let mut map: HashMap<i64, Vec<OverwriteRow>> = HashMap::new();
-    for row in rows {
-        map.entry(row.channel_id).or_default().push(row);
-    }
-    Ok(map)
+/// All overwrites of a guild.
+pub struct GuildOverwrites {
+    /// Set on the channel or category itself, by channel or category id.
+    own: HashMap<i64, Vec<OverwriteRow>>,
+    /// In effect, by id: a channel's merged with its category's, or a
+    /// category's own. Has an entry for every channel and category.
+    effective: HashMap<i64, Vec<OverwriteRow>>,
+    /// Channel id -> category id.
+    channels: HashMap<i64, Option<i64>>,
 }
 
-/// Loads the overwrites of one channel.
+impl GuildOverwrites {
+    pub async fn load(conn: &mut PgConnection, guild_id: Snowflake) -> ApiResult<Self> {
+        let rows: Vec<OverwriteRow> = sqlx::query_as(
+            "SELECT o.channel_id AS scope_id, o.target_id, o.target_kind, o.allow, o.deny
+             FROM channel_overwrites o JOIN channels c ON c.id = o.channel_id
+             WHERE c.guild_id = $1
+             UNION ALL
+             SELECT o.category_id, o.target_id, o.target_kind, o.allow, o.deny
+             FROM category_overwrites o JOIN channel_categories c ON c.id = o.category_id
+             WHERE c.guild_id = $1
+             ORDER BY target_kind, target_id",
+        )
+        .bind(db_id(guild_id))
+        .fetch_all(&mut *conn)
+        .await?;
+        let channels: Vec<(i64, Option<i64>)> =
+            sqlx::query_as("SELECT id, category_id FROM channels WHERE guild_id = $1")
+                .bind(db_id(guild_id))
+                .fetch_all(&mut *conn)
+                .await?;
+        let categories: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM channel_categories WHERE guild_id = $1")
+                .bind(db_id(guild_id))
+                .fetch_all(&mut *conn)
+                .await?;
+        let mut own: HashMap<i64, Vec<OverwriteRow>> = HashMap::new();
+        for row in rows {
+            own.entry(row.scope_id).or_default().push(row);
+        }
+        let mut all = Self {
+            own,
+            effective: HashMap::new(),
+            channels: channels.into_iter().collect(),
+        };
+        all.effective = all
+            .channels
+            .iter()
+            .map(|(id, category)| (*id, all.effective_in(*id, *category)))
+            .chain(categories.iter().map(|id| (*id, all.own(*id).to_vec())))
+            .collect();
+        Ok(all)
+    }
+
+    /// Overwrites set on the channel or category itself.
+    pub fn own(&self, id: i64) -> &[OverwriteRow] {
+        self.own.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Overwrites in effect in a channel or category.
+    pub fn effective(&self, id: i64) -> &[OverwriteRow] {
+        self.effective.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What would be in effect in a channel if it were in `category`.
+    pub fn effective_in(&self, channel_id: i64, category: Option<i64>) -> Vec<OverwriteRow> {
+        let inherited = category.map_or(&[][..], |c| self.own(c));
+        merge_overwrites(self.own(channel_id), inherited)
+    }
+
+    /// The overwrites in effect in every channel and category.
+    pub fn scopes(&self) -> impl Iterator<Item = &[OverwriteRow]> {
+        self.effective.values().map(Vec::as_slice)
+    }
+
+    /// The channels of a category.
+    pub fn channels_in(&self, category_id: i64) -> impl Iterator<Item = i64> + '_ {
+        self.channels
+            .iter()
+            .filter(move |(_, c)| **c == Some(category_id))
+            .map(|(id, _)| *id)
+    }
+
+    /// Whether a category of this guild is visible to the member: they have
+    /// VIEW_CHANNELS in it, or in one of its channels.
+    pub fn category_visible(&self, ctx: &MemberContext, category_id: i64) -> bool {
+        self.effective.contains_key(&category_id)
+            && std::iter::once(category_id)
+                .chain(self.channels_in(category_id))
+                .any(|id| {
+                    ctx.channel_permissions(self.effective(id))
+                        .has(Permissions::VIEW_CHANNELS)
+                })
+    }
+}
+
+/// Loads the overwrites set on one channel (without inherited ones).
 pub async fn channel_overwrites(
     db: impl PgExecutor<'_>,
     channel_id: i64,
 ) -> ApiResult<Vec<OverwriteRow>> {
-    Ok(sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {OVERWRITE_COLUMNS} FROM channel_overwrites WHERE channel_id = $1
-         ORDER BY target_kind, target_id"
-    )))
+    Ok(sqlx::query_as(
+        "SELECT channel_id AS scope_id, target_id, target_kind, allow, deny
+         FROM channel_overwrites WHERE channel_id = $1
+         ORDER BY target_kind, target_id",
+    )
     .bind(channel_id)
     .fetch_all(db)
     .await?)
+}
+
+/// Loads the overwrites in effect in one channel, with inherited ones.
+pub async fn effective_overwrites(
+    conn: &mut PgConnection,
+    channel_id: i64,
+    category_id: Option<i64>,
+) -> ApiResult<Vec<OverwriteRow>> {
+    let own = channel_overwrites(&mut *conn, channel_id).await?;
+    let Some(category_id) = category_id else {
+        return Ok(own);
+    };
+    let inherited: Vec<OverwriteRow> = sqlx::query_as(
+        "SELECT category_id AS scope_id, target_id, target_kind, allow, deny
+         FROM category_overwrites WHERE category_id = $1",
+    )
+    .bind(category_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(merge_overwrites(&own, &inherited))
 }
 
 /// Everything needed to compute any member's channel permissions in a
@@ -197,28 +314,32 @@ pub struct GuildSnapshot {
     /// Role id -> (permissions, position); includes `@everyone`.
     roles: HashMap<i64, (u64, i32)>,
     channels: Vec<super::ChannelRow>,
-    overwrites: HashMap<i64, Vec<OverwriteRow>>,
+    categories: Vec<ChannelCategory>,
+    overwrites: GuildOverwrites,
 }
 
 impl GuildSnapshot {
     pub async fn load(db: &sqlx::PgPool, guild_id: Snowflake) -> ApiResult<Self> {
+        let mut conn = db.acquire().await?;
         let owner_id: i64 = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1")
             .bind(db_id(guild_id))
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await?
             .ok_or_else(|| crate::error::ApiError::not_found("guild"))?;
         let roles: Vec<(i64, i64, i32)> =
             sqlx::query_as("SELECT id, permissions, position FROM roles WHERE guild_id = $1")
                 .bind(db_id(guild_id))
-                .fetch_all(db)
+                .fetch_all(&mut *conn)
                 .await?;
         let channels = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {} FROM channels WHERE guild_id = $1 ORDER BY position, id",
             super::CHANNEL_COLUMNS
         )))
         .bind(db_id(guild_id))
-        .fetch_all(db)
+        .fetch_all(&mut *conn)
         .await?;
+        let overwrites = GuildOverwrites::load(&mut conn, guild_id).await?;
+        let categories = super::categories::load(&mut *conn, guild_id, &overwrites).await?;
         Ok(Self {
             guild_id,
             owner_id,
@@ -227,7 +348,8 @@ impl GuildSnapshot {
                 .map(|(id, p, pos)| (id, (p as u64, pos)))
                 .collect(),
             channels,
-            overwrites: guild_overwrites(db, guild_id).await?,
+            categories,
+            overwrites,
         })
     }
 
@@ -248,37 +370,45 @@ impl GuildSnapshot {
             access: self.access(user_id, &role_ids),
             role_ids,
         };
-        let empty = Vec::new();
-        let ows = self.overwrites.get(&channel_id).unwrap_or(&empty);
-        ctx.channel_permissions(ows).has(Permissions::VIEW_CHANNELS)
+        ctx.channel_permissions(self.overwrites.effective(channel_id))
+            .has(Permissions::VIEW_CHANNELS)
     }
 
-    /// Channels the member can see, with their permissions.
-    pub fn visible_channels(
+    /// Channels (with the member's permissions) and categories the member
+    /// can see.
+    pub fn visible(
         &self,
         user_id: Snowflake,
         role_ids: Vec<i64>,
-    ) -> Vec<rookla_proto::api::Channel> {
+    ) -> (Vec<rookla_proto::api::Channel>, Vec<ChannelCategory>) {
         let ctx = MemberContext {
             guild_id: db_id(self.guild_id),
             user_id: db_id(user_id),
             access: self.access(user_id, &role_ids),
             role_ids,
         };
-        self.channels_for(&ctx)
+        (self.channels_for(&ctx), self.categories_for(&ctx))
+    }
+
+    /// Categories visible to an already loaded member context.
+    pub fn categories_for(&self, ctx: &MemberContext) -> Vec<ChannelCategory> {
+        self.categories
+            .iter()
+            .filter(|c| self.overwrites.category_visible(ctx, db_id(c.id)))
+            .cloned()
+            .collect()
     }
 
     /// Channels visible to an already loaded member context.
     pub fn channels_for(&self, ctx: &MemberContext) -> Vec<rookla_proto::api::Channel> {
-        let empty = Vec::new();
         self.channels
             .iter()
             .filter_map(|row| {
-                let ows = self.overwrites.get(&row.id).unwrap_or(&empty);
-                let perms = ctx.channel_permissions(ows);
+                let perms = ctx.channel_permissions(self.overwrites.effective(row.id));
+                let own = self.overwrites.own(row.id);
                 perms
                     .has(Permissions::VIEW_CHANNELS)
-                    .then(|| super::channel_from_row(row.clone(), Vec::new(), ows, Some(perms)))
+                    .then(|| super::channel_from_row(row.clone(), Vec::new(), own, Some(perms)))
             })
             .collect()
     }
@@ -327,7 +457,7 @@ mod tests {
 
     fn ow(target_id: i64, kind: i16, allow: Permissions, deny: Permissions) -> OverwriteRow {
         OverwriteRow {
-            channel_id: 1,
+            scope_id: 1,
             target_id,
             target_kind: kind,
             allow: allow.0 as i64,
@@ -377,6 +507,31 @@ mod tests {
     fn read_only_announcements() {
         let ows = [ow(GUILD, TARGET_ROLE, NONE, SEND)];
         let p = ctx(Permissions::DEFAULT_EVERYONE, &[]).channel_permissions(&ows);
+        assert!(p.has(VIEW) && !p.has(SEND));
+    }
+
+    #[test]
+    fn channels_inherit_unset_bits_from_their_category() {
+        // A hidden category for moderators.
+        let category = [
+            ow(GUILD, TARGET_ROLE, NONE, VIEW | SEND),
+            ow(MOD_ROLE, TARGET_ROLE, VIEW | SEND, NONE),
+        ];
+        let everyone = ctx(Permissions::DEFAULT_EVERYONE, &[]);
+        let moderator = ctx(Permissions::DEFAULT_EVERYONE, &[MOD_ROLE]);
+        let merged = merge_overwrites(&[], &category);
+        assert!(!everyone.channel_permissions(&merged).has(VIEW));
+        assert!(moderator.channel_permissions(&merged).has(VIEW | SEND));
+
+        // The channel shows itself to everyone but leaves SEND inherited.
+        let own = [ow(GUILD, TARGET_ROLE, VIEW, NONE)];
+        let merged = merge_overwrites(&own, &category);
+        let p = everyone.channel_permissions(&merged);
+        assert!(p.has(VIEW) && !p.has(SEND));
+
+        // A deny of the channel beats the category's allow.
+        let own = [ow(MOD_ROLE, TARGET_ROLE, NONE, SEND)];
+        let p = moderator.channel_permissions(&merge_overwrites(&own, &category));
         assert!(p.has(VIEW) && !p.has(SEND));
     }
 

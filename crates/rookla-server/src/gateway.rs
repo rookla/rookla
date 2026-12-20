@@ -17,7 +17,7 @@ use axum::extract::ws::{
 };
 use axum::extract::State;
 use axum::response::Response;
-use rookla_proto::api::{Channel, ChannelKind};
+use rookla_proto::api::{Channel, ChannelCategory, ChannelKind};
 use rookla_proto::gateway::{ClientOp, ServerEvent};
 use rookla_proto::{Permissions, Snowflake};
 use tokio::sync::broadcast::error::RecvError;
@@ -275,6 +275,15 @@ struct Session {
     /// publish my MEMBER_UPDATE, which drops the entry, so role and channel
     /// events need no per-connection query.
     roles: HashMap<Snowflake, Vec<i64>>,
+    /// Categories the client knows, per guild.
+    categories: HashMap<Snowflake, HashSet<Snowflake>>,
+}
+
+/// What a user sees of a guild.
+#[derive(Default)]
+struct GuildView {
+    channels: Vec<Channel>,
+    categories: Vec<ChannelCategory>,
 }
 
 impl Session {
@@ -284,30 +293,38 @@ impl Session {
             .is_some_and(|(_, p)| p.has(Permissions::VIEW_CHANNELS))
     }
 
-    fn add_guild_channels(&mut self, guild_id: Snowflake, channels: &[Channel]) {
+    fn set_view(
+        &mut self,
+        guild_id: Snowflake,
+        channels: &[Channel],
+        categories: &[ChannelCategory],
+    ) {
         self.channels.retain(|_, (g, _)| *g != guild_id);
         for c in channels {
             if let Some(p) = c.my_permissions {
                 self.channels.insert(c.id, (guild_id, p));
             }
         }
+        self.categories
+            .insert(guild_id, categories.iter().map(|c| c.id).collect());
     }
 
     fn drop_guild(&mut self, guild_id: Snowflake) {
         self.channels.retain(|_, (g, _)| *g != guild_id);
         self.roles.remove(&guild_id);
+        self.categories.remove(&guild_id);
     }
 
-    /// Recomputes visible channels of a guild after permission changes and
-    /// returns them. The guild data is loaded once per event and shared by
-    /// all connections. `Err` means the database could not be read: the
-    /// caller must resync rather than keep or drop the view silently.
-    async fn reload_guild(
+    /// Computes what the user sees of a guild now, without applying it. The
+    /// guild data is loaded once per event and shared by all connections.
+    /// `Err` means the database could not be read: the caller must resync
+    /// rather than keep or drop the view silently.
+    async fn current_view(
         &mut self,
         state: &AppState,
         envelope: &Envelope,
         guild_id: Snowflake,
-    ) -> Result<Vec<Channel>, ()> {
+    ) -> Result<GuildView, ()> {
         let roles = match self.roles.get(&guild_id) {
             Some(roles) => roles.clone(),
             None => match member_role_ids(&state.db, guild_id, self.user_id).await {
@@ -316,10 +333,7 @@ impl Session {
                     roles
                 }
                 // No longer a member: hide everything.
-                Ok(None) => {
-                    self.channels.retain(|_, (g, _)| *g != guild_id);
-                    return Ok(Vec::new());
-                }
+                Ok(None) => return Ok(GuildView::default()),
                 Err(_) => return Err(()),
             },
         };
@@ -336,9 +350,88 @@ impl Session {
         let Some(snapshot) = snapshot else {
             return Err(());
         };
-        let channels = snapshot.visible_channels(self.user_id, roles);
-        self.add_guild_channels(guild_id, &channels);
-        Ok(channels)
+        let (channels, categories) = snapshot.visible(self.user_id, roles);
+        Ok(GuildView {
+            channels,
+            categories,
+        })
+    }
+
+    /// Recomputes and applies the user's view of a guild. Only for events
+    /// after which the client has the whole view again.
+    async fn reload_guild(
+        &mut self,
+        state: &AppState,
+        envelope: &Envelope,
+        guild_id: Snowflake,
+    ) -> Result<GuildView, ()> {
+        let view = self.current_view(state, envelope, guild_id).await?;
+        self.set_view(guild_id, &view.channels, &view.categories);
+        Ok(view)
+    }
+
+    /// `CHANNEL_CREATE` for channels that became visible, with who is in
+    /// them (voice).
+    async fn show_channels(
+        state: &AppState,
+        guild_id: Snowflake,
+        channels: Vec<Channel>,
+    ) -> Vec<ServerEvent> {
+        if channels.is_empty() {
+            return Vec::new();
+        }
+        let ids: HashSet<Snowflake> = channels.iter().map(|c| c.id).collect();
+        let mut events: Vec<_> = channels
+            .into_iter()
+            .map(ServerEvent::ChannelCreate)
+            .collect();
+        if let Ok(states) = crate::voice::guild_voice_states(state, guild_id, &ids).await {
+            events.extend(states.into_iter().map(ServerEvent::VoiceStateUpdate));
+        }
+        events
+    }
+
+    /// Categories changed, maybe with the overwrites their channels inherit:
+    /// sends the visible categories and every channel that appeared,
+    /// disappeared or has other permissions now.
+    async fn route_categories(
+        &mut self,
+        state: &AppState,
+        envelope: &Envelope,
+        guild_id: Snowflake,
+    ) -> Route {
+        let before: HashMap<Snowflake, Permissions> = self
+            .channels
+            .iter()
+            .filter(|(_, (g, _))| *g == guild_id)
+            .map(|(id, (_, p))| (*id, *p))
+            .collect();
+        let Ok(view) = self.reload_guild(state, envelope, guild_id).await else {
+            return Route::Resync;
+        };
+        let mut events = vec![ServerEvent::CategoriesUpdate {
+            guild_id,
+            categories: view.categories,
+        }];
+        let now: HashSet<Snowflake> = view.channels.iter().map(|c| c.id).collect();
+        events.extend(before.keys().filter(|id| !now.contains(id)).map(|id| {
+            ServerEvent::ChannelDelete {
+                id: *id,
+                guild_id: Some(guild_id),
+            }
+        }));
+        let mut shown = Vec::new();
+        for c in view.channels {
+            match before.get(&c.id) {
+                None => shown.push(c),
+                Some(p) if c.my_permissions != Some(*p) => {
+                    events.push(ServerEvent::ChannelUpdate(c));
+                }
+                Some(_) => {}
+            }
+        }
+        events.extend(Self::show_channels(state, guild_id, shown).await);
+        Route::ReplaceMany(events)
     }
 
     async fn reload_then_forward(
@@ -363,10 +456,16 @@ impl Session {
                 // The payload was built before this subscription existed, so
                 // permission changes in between were missed: recompute.
                 match self.reload_guild(state, envelope, guild_id).await {
-                    Ok(channels) if channels == detail.channels => Route::Forward,
-                    Ok(channels) => {
+                    Ok(view)
+                        if view.channels == detail.channels
+                            && view.categories == detail.categories =>
+                    {
+                        Route::Forward
+                    }
+                    Ok(view) => {
                         let mut detail = detail.clone();
-                        detail.channels = channels;
+                        detail.channels = view.channels;
+                        detail.categories = view.categories;
                         Route::Replace(Box::new(ServerEvent::GuildCreate(detail)))
                     }
                     Err(()) => Route::Resync,
@@ -422,23 +521,40 @@ impl Session {
                     return Route::Skip;
                 };
                 let was_visible = self.can_view(c.id);
-                if self.reload_guild(state, envelope, guild_id).await.is_err() {
+                let Ok(view) = self.current_view(state, envelope, guild_id).await else {
                     return Route::Resync;
-                }
-                match self.channels.get(&c.id) {
-                    Some((_, perms)) => {
+                };
+                // Applied to this channel only: the client hears about
+                // others that changed through their own events.
+                let perms = view
+                    .channels
+                    .iter()
+                    .find(|x| x.id == c.id)
+                    .and_then(|x| x.my_permissions);
+                match perms {
+                    Some(p) => self.channels.insert(c.id, (guild_id, p)),
+                    None => self.channels.remove(&c.id),
+                };
+                match perms {
+                    Some(perms) => {
                         let mut mine = c.clone();
-                        mine.my_permissions = Some(*perms);
-                        if was_visible {
-                            return Route::Replace(Box::new(ServerEvent::ChannelUpdate(mine)));
+                        mine.my_permissions = Some(perms);
+                        let mut events = Vec::new();
+                        // The channel can make its category visible.
+                        let known = self.categories.entry(guild_id).or_default();
+                        if mine.category_id.is_some_and(|id| {
+                            !known.contains(&id) && view.categories.iter().any(|x| x.id == id)
+                        }) {
+                            *known = view.categories.iter().map(|x| x.id).collect();
+                            events.push(ServerEvent::CategoriesUpdate {
+                                guild_id,
+                                categories: view.categories,
+                            });
                         }
-                        // Newly visible: also show who is in it (voice).
-                        let mut events = vec![ServerEvent::ChannelCreate(mine)];
-                        let only = HashSet::from([c.id]);
-                        if let Ok(states) =
-                            crate::voice::guild_voice_states(state, guild_id, &only).await
-                        {
-                            events.extend(states.into_iter().map(ServerEvent::VoiceStateUpdate));
+                        if was_visible {
+                            events.push(ServerEvent::ChannelUpdate(mine));
+                        } else {
+                            events.extend(Self::show_channels(state, guild_id, vec![mine]).await);
                         }
                         Route::ReplaceMany(events)
                     }
@@ -455,6 +571,10 @@ impl Session {
                 } else {
                     Route::Skip
                 }
+            }
+
+            ServerEvent::CategoriesUpdate { guild_id, .. } => {
+                self.route_categories(state, envelope, *guild_id).await
             }
 
             // Role changes may change what this user can see.
@@ -502,6 +622,7 @@ async fn build_ready(
         user_id,
         channels: HashMap::new(),
         roles: HashMap::new(),
+        categories: HashMap::new(),
     };
     let mut guilds = Vec::with_capacity(guild_ids.len());
     for id in guild_ids {
@@ -509,7 +630,7 @@ async fn build_ready(
         let detail = load_guild_detail(state, id, user_id)
             .await
             .map_err(|e| anyhow::anyhow!(e.message))?;
-        session.add_guild_channels(id, &detail.channels);
+        session.set_view(id, &detail.channels, &detail.categories);
         guilds.push(detail);
     }
     let remote_dms = crate::federation::list_remote_dms(state, user_id)

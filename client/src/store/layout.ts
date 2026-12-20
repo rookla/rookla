@@ -87,3 +87,28 @@ export function categoryMove(categories: ChannelCategory[], categoryId: string, 
   ids.splice(at < 0 ? ids.length : at, 0, categoryId);
   return ids;
 }
+
+/**
+ * Whether a channel inherits other permissions in category `categoryId`
+ * (`null` = none) than where it is now.
+ */
+export function moveChangesPermissions(
+  guild: Pick<GuildEntry, "channels" | "categories">,
+  channelId: string,
+  categoryId: string | null,
+): boolean {
+  const channel = guild.channels.find((c) => c.id === channelId);
+  const inherited = (id: string | null) =>
+    (guild.categories.find((c) => c.id === id)?.overwrites ?? [])
+      .map((o) => {
+        // Bits the channel sets for this target itself aren't inherited.
+        const own = channel?.overwrites?.find((x) => x.id === o.id);
+        const free = ~(BigInt(own?.allow ?? 0) | BigInt(own?.deny ?? 0));
+        return { id: o.id, allow: BigInt(o.allow) & free, deny: BigInt(o.deny) & free };
+      })
+      .filter((o) => o.allow || o.deny)
+      .map((o) => `${o.id}:${o.allow}:${o.deny}`)
+      .sort()
+      .join();
+  return inherited(channel?.category_id ?? null) !== inherited(categoryId);
+}

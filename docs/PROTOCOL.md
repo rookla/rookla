@@ -169,8 +169,10 @@ member's highest coloured role.
 | PATCH  | `/guilds/{id}/channels` `[{id, position, category_id}]` (≤ 500): moves channels; `category_id: null` = uncategorized. Clients send the visible channels of the target group renumbered; hidden channels keep their place. Channels the caller can't see are 404, a missing MANAGE_CHANNELS in any listed channel is 403. Returns the changed channels, sends `CHANNEL_UPDATE` | MANAGE_CHANNELS in each channel |
 | POST   | `/guilds/{id}/categories` `{name}` (≤ 100 chars, ≤ 50 per guild, else 400 `too_many_categories`) | MANAGE_CHANNELS |
 | PATCH  | `/guilds/{id}/categories/{category}` `{name}` | MANAGE_CHANNELS |
-| PATCH  | `/guilds/{id}/categories` `{category_ids}`: all categories, top to bottom; renumbers positions 0..n | MANAGE_CHANNELS |
-| DELETE | `/guilds/{id}/categories/{category}`: its channels move to the end of the uncategorized ones (`CHANNEL_UPDATE` each) | MANAGE_CHANNELS |
+| PATCH  | `/guilds/{id}/categories` `{category_ids}`: all categories the caller can see, top to bottom (hidden ones keep their place); renumbers positions 0..n | MANAGE_CHANNELS |
+| DELETE | `/guilds/{id}/categories/{category}`: its channels move to the end of the uncategorized ones (`CHANNEL_UPDATE` each) and keep inherited overwrites as their own | MANAGE_CHANNELS |
+| PUT    | `/guilds/{id}/categories/{category}/overwrites/{target}` `{kind, allow?, deny?}` → the category, or `null` if the edit hid it from the caller | MANAGE_ROLES |
+| DELETE | `/guilds/{id}/categories/{category}/overwrites/{target}` → same | MANAGE_ROLES |
 | PUT / DELETE | `/guilds/{id}/icon` (body = PNG/JPEG/GIF/WebP, avatar size limit) → `Guild`; sends `GUILD_UPDATE` | MANAGE_GUILD |
 | GET    | `/guilds/{id}/icon/{hash}` (`Guild.icon`; private, immutable) | member; anyone for public guilds |
 | PATCH  | `/channels/{id}` `{name?, topic?, position?, user_limit?, bitrate?}` (`user_limit` and `bitrate` only for voice channels: limit 1–99, bitrate 8–128 kbps; 0 removes either) | MANAGE_CHANNELS |
@@ -190,12 +192,16 @@ member's highest coloured role.
 | POST   | `/invites/{code}` | logged in (joins the guild) |
 
 Channel categories (`GuildDetail.categories`, `ChannelCategory {id,
-guild_id, name, position}`) only sort the sidebar and carry no
-permissions: every member sees all of them, clients hide empty ones from
-members without MANAGE_CHANNELS. `Channel.category_id` names the category,
+guild_id, name, position, overwrites?}`) sort the sidebar and can carry
+permission overwrites their channels inherit (see
+[Channel overwrites](#channel-overwrites)). A member sees a category with
+VIEW_CHANNELS in it or in one of its channels; others don't get it at all
+(404). Clients hide empty ones from members without MANAGE_CHANNELS. `Channel.category_id` names the category,
 `Channel.position` orders channels within it; clients show uncategorized
 channels first, then the categories. Each change sends the complete list
-as `CATEGORIES_UPDATE {guild_id, categories}`.
+of the categories the receiver can see as `CATEGORIES_UPDATE {guild_id,
+categories}`, followed by `CHANNEL_CREATE`, `CHANNEL_UPDATE` and
+`CHANNEL_DELETE` for channels whose permissions changed with it.
 
 Public guilds (`Guild.public`) are listed in the server's directory
 (`GET /guilds/public`), where every user with a session on the server can
@@ -289,6 +295,11 @@ VIDEO) for a role
 2. all overwrites of the member's roles combined (denies, then allows),
 3. the member's own overwrite.
 
+Channels inherit the overwrites of their category, live: for each target,
+bits that the channel's own overwrite neither allows nor denies come from
+the category's overwrite for the same target. `Channel.overwrites` lists
+only the channel's own ones, `ChannelCategory.overwrites` the inherited.
+
 Owner and ADMINISTRATOR are never restricted. A bit in both `allow` and
 `deny` counts as denied. The same no-escalation rules as for roles apply:
 role and member targets must rank below the editor's highest role (so no
@@ -296,6 +307,11 @@ overwrites on oneself), and only bits the editor has *in that channel* can
 be set or cleared, including those of an overwrite being replaced. If an
 edit hides the channel from the editor, the response has
 `my_permissions: null`.
+For a category the editor needs the bits in the category and in every
+channel that inherits the change (403 `category_changes_channels`). Moving
+a channel between categories that pass on different permissions counts as
+such an edit too: it needs MANAGE_ROLES and follows the same rules (403
+`move_changes_permissions`).
 Guild channels carry their `overwrites` and the receiving user's
 `my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
 

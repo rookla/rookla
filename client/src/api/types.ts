@@ -118,6 +118,8 @@ export interface ChannelCategory {
   guild_id: Id;
   name: string;
   position: number;
+  /** Overwrites its channels inherit (absent = none). */
+  overwrites?: PermissionOverwrite[];
 }
 
 /** Where `PATCH /guilds/{id}/channels` puts a channel. */
@@ -129,7 +131,7 @@ export interface ChannelPlacement {
 
 export interface GuildDetail extends Guild {
   channels: Channel[];
-  /** Channel categories by position (all of them, even empty ones). */
+  /** Channel categories I can see, by position (even empty ones). */
   categories?: ChannelCategory[];
   roles: Role[];
   my_permissions: string;
@@ -188,6 +190,7 @@ export interface Channel {
   /** The category of a guild channel (absent = none). */
   category_id?: Id | null;
   recipients?: User[];
+  /** Set on the channel itself, without those inherited from its category. */
   overwrites?: PermissionOverwrite[];
   /** My permissions in this guild channel (set by the server; null when an
    * edit I just made hid the channel from me). */

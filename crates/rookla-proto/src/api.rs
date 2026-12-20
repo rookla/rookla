@@ -339,7 +339,7 @@ pub struct GuildDetail {
     #[serde(flatten)]
     pub guild: Guild,
     pub channels: Vec<Channel>,
-    /// Channel categories, by position. Every member sees all of them.
+    /// Channel categories the requesting user can see, by position.
     #[serde(default)]
     pub categories: Vec<ChannelCategory>,
     pub roles: Vec<Role>,
@@ -390,7 +390,8 @@ pub struct Channel {
     /// Participants of a DM channel; empty for guild channels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<User>,
-    /// Permission overwrites of a guild channel.
+    /// Permission overwrites set on a guild channel itself, without those
+    /// it inherits from its category.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overwrites: Vec<PermissionOverwrite>,
     /// Effective permissions of the receiving user in this guild channel.
@@ -418,6 +419,9 @@ pub struct ChannelCategory {
     pub name: String,
     /// Order among the guild's categories, from 0.
     pub position: i32,
+    /// Permission overwrites the category's channels inherit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwrites: Vec<PermissionOverwrite>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,7 +432,8 @@ pub enum OverwriteKind {
 }
 
 /// Allows or denies channel-scoped permissions for a role or member in one
-/// channel. Precedence: `@everyone` overwrite, then role overwrites (all
+/// channel, or in all channels of a category: there, bits a channel's own
+/// overwrite for the same target sets win. Precedence: `@everyone` overwrite, then role overwrites (all
 /// denies, then all allows), then the member overwrite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionOverwrite {

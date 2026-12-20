@@ -970,6 +970,20 @@ button.user-info[aria-expanded="true"] {
   flex-shrink: 0;
 }
 
+.perm-inherited {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.perm-inherited.deny {
+  color: var(--error);
+}
+
+.perm-inherited.allow {
+  color: var(--ok);
+}
+
 .tri-state {
   display: inline-flex;
   flex-shrink: 0;

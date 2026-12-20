@@ -85,21 +85,27 @@ async fn remove_member(state: &AppState, guild_id: Snowflake, user_id: Snowflake
         .bind(db_id(user_id))
         .execute(&mut *tx)
         .await?;
-    let channels = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
+    let removed = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
     tx.commit().await?;
-    publish_channel_updates(state, guild_id, &channels).await;
+    publish_removed_overwrites(state, guild_id, &removed).await;
     Ok(())
 }
 
-/// Removes a removed member's own channel overwrites, so they don't apply
+/// Where a removed member's own overwrites were deleted.
+struct RemovedOverwrites {
+    channels: Vec<i64>,
+    categories: bool,
+}
+
+/// Removes a removed member's own channel and category overwrites, so they don't apply
 /// again if the person rejoins later. (Leaving keeps them: a member must not
-/// shed a deny by leaving and rejoining.) Returns the affected channels.
+/// shed a deny by leaving and rejoining.)
 async fn delete_member_overwrites(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     guild_id: Snowflake,
     user_id: Snowflake,
-) -> ApiResult<Vec<i64>> {
-    Ok(sqlx::query_scalar(
+) -> ApiResult<RemovedOverwrites> {
+    let channels = sqlx::query_scalar(
         "DELETE FROM channel_overwrites o USING channels c
          WHERE o.channel_id = c.id AND c.guild_id = $1
            AND o.target_id = $2 AND o.target_kind = $3
@@ -109,11 +115,35 @@ async fn delete_member_overwrites(
     .bind(db_id(user_id))
     .bind(super::perms::TARGET_MEMBER)
     .fetch_all(&mut **tx)
-    .await?)
+    .await?;
+    let categories = sqlx::query(
+        "DELETE FROM category_overwrites o USING channel_categories c
+         WHERE o.category_id = c.id AND c.guild_id = $1
+           AND o.target_id = $2 AND o.target_kind = $3",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(user_id))
+    .bind(super::perms::TARGET_MEMBER)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(RemovedOverwrites {
+        channels,
+        categories: categories > 0,
+    })
 }
 
-async fn publish_channel_updates(state: &AppState, guild_id: Snowflake, channels: &[i64]) {
-    for &id in channels {
+async fn publish_removed_overwrites(
+    state: &AppState,
+    guild_id: Snowflake,
+    removed: &RemovedOverwrites,
+) {
+    if removed.categories {
+        if let Err(err) = super::categories::announce(state, guild_id).await {
+            tracing::warn!(error = %err.message, "failed to announce categories");
+        }
+    }
+    for &id in &removed.channels {
         let Ok(row) = super::users::fetch_channel(state, id).await else {
             continue;
         };
@@ -226,7 +256,7 @@ pub async fn ban(
         Vec::new()
     };
     tx.commit().await?;
-    publish_channel_updates(&state, guild_id, &overwritten).await;
+    publish_removed_overwrites(&state, guild_id, &overwritten).await;
 
     for (id, channel_id) in &purged {
         state.bus.publish(

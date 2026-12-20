@@ -36,7 +36,7 @@ use rookla_proto::api::{
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgExecutor};
 
-use self::perms::{channel_overwrites, MemberContext, OverwriteRow};
+use self::perms::{channel_overwrites, effective_overwrites, MemberContext, OverwriteRow};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
 
@@ -231,6 +231,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/guilds/{guild_id}/categories/{category_id}",
             patch(categories::update).delete(categories::delete),
+        )
+        .route(
+            "/guilds/{guild_id}/categories/{category_id}/overwrites/{target_id}",
+            put(categories::set_overwrite).delete(categories::delete_overwrite),
         )
         .route(
             "/guilds/{guild_id}/icon",
@@ -435,7 +439,7 @@ async fn load_channel_access(
                 .await
                 .map_err(|_| ApiError::not_found("channel"))?;
             let ctx = MemberContext::load(&mut *conn, guild_id, user_id, access).await?;
-            let overwrites = channel_overwrites(&mut *conn, channel.id).await?;
+            let overwrites = effective_overwrites(conn, channel.id, channel.category_id).await?;
             access.permissions = ctx.channel_permissions(&overwrites);
             if !access.permissions.has(Permissions::VIEW_CHANNELS) {
                 return Err(ApiError::not_found("channel"));
@@ -616,7 +620,10 @@ pub async fn load_guild_detail(
     .bind(db_id(guild_id))
     .fetch_all(&state.db)
     .await?;
-    let channels = visible_channels(state, guild_id, user_id, access).await?;
+    let ctx = MemberContext::load(&state.db, guild_id, user_id, access).await?;
+    // Same code path as the gateway's per-event recomputation.
+    let snapshot = perms::GuildSnapshot::load(&state.db, guild_id).await?;
+    let channels = snapshot.channels_for(&ctx);
     let visible = channels.iter().map(|c| c.id).collect();
     let voice_states = crate::voice::guild_voice_states(state, guild_id, &visible).await?;
     let my_roles: Vec<i64> = sqlx::query_scalar(
@@ -633,7 +640,7 @@ pub async fn load_guild_detail(
     Ok(GuildDetail {
         guild: guild.into(),
         channels,
-        categories: categories::load(&state.db, guild_id).await?,
+        categories: snapshot.categories_for(&ctx),
         roles: roles.into_iter().map(Role::from).collect(),
         my_permissions: access.permissions,
         voice_states,

@@ -1283,7 +1283,7 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
   const guildId =
     event.t === "MEMBER_REMOVE" || event.t === "MEMBER_UPDATE" || event.t === "MEMBER_ADD"
       ? event.d.guild_id
-      : event.t === "ROLE_UPDATE" || event.t === "ROLE_DELETE"
+      : event.t === "ROLE_UPDATE" || event.t === "ROLE_DELETE" || event.t === "CATEGORIES_UPDATE"
         ? event.d.guild_id
         : event.t === "CHANNEL_UPDATE" && event.d.guild_id
           ? event.d.guild_id

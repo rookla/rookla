@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChannelCategory, ChannelKind } from "../api/types";
 import { channelEntry, type GuildEntry } from "./chat";
-import { categoryMove, channelMove, sidebarGroups, sidebarOrder } from "./layout";
+import { categoryMove, channelMove, moveChangesPermissions, sidebarGroups, sidebarOrder } from "./layout";
 
 const SERVER = "home.example";
 
@@ -71,5 +71,18 @@ describe("sidebar layout", () => {
     const { categories } = guild();
     expect(categoryMove(categories, "200", "100")).toEqual(["200", "100"]);
     expect(categoryMove(categories, "100", null)).toEqual(["200", "100"]);
+  });
+
+  it("notices moves that change inherited permissions", () => {
+    const g = guild();
+    const hidden = { id: "1", kind: "role" as const, allow: "0", deny: "1" };
+    const id = g.channels.find((c) => !c.category_id)!.id;
+    expect(moveChangesPermissions(g, id, "200")).toBe(false);
+    g.categories = g.categories.map((c) => (c.id === "200" ? { ...c, overwrites: [hidden] } : c));
+    expect(moveChangesPermissions(g, id, "200")).toBe(true);
+    expect(moveChangesPermissions(g, id, "100")).toBe(false);
+    // The channel already sets that bit itself.
+    g.channels = g.channels.map((c) => (c.id === id ? { ...c, overwrites: [hidden] } : c));
+    expect(moveChangesPermissions(g, id, "200")).toBe(false);
   });
 });

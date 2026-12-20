@@ -13,13 +13,15 @@ import {
   type GuildEntry,
   type Key,
 } from "../store/chat";
-import { categoryMove, channelMove, sidebarGroups, sortCategories, type ChannelDrop } from "../store/layout";
+import { categoryMove, sidebarGroups, sortCategories, type ChannelDrop } from "../store/layout";
 import { GuildMenuItems, GuildModals, guildAbilities, type GuildModal } from "./GuildMenu";
 import { useApiFor, useSession, type RemoteFailure } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { Nameplate } from "./Decor";
 import { alertDialog, confirmDialog } from "./dialogs";
 import { CreateCategoryModal, NewDmModal } from "./modals/GuildModals";
+import { moveChannel } from "./moveChannel";
+import { CategoryPermissions } from "./settings/CategoryPermissions";
 import { ChannelSettings } from "./settings/ChannelSettings";
 import { AccountModal, type AccountTab } from "./account/AccountModal";
 import { AdminModal } from "./admin/AdminModal";
@@ -230,6 +232,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const [modal, setModal] = useState<GuildModal | null>(null);
   const [channelSettings, setChannelSettings] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<ChannelCategory | null>(null);
+  const [categoryPermissions, setCategoryPermissions] = useState<string | null>(null);
   const [categoryMenu, setCategoryMenu] = useState<(Point & { category: ChannelCategory | null }) | null>(null);
   const [channelMenu, setChannelMenu] = useState<(Point & { channel: ChannelEntry }) | null>(null);
   const voiceChannel = useVoice((s) => s.channelKey);
@@ -239,9 +242,9 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
   const [mark, setMark] = useState<DropMark>(null);
   const menu = useMenu();
   const { canManageChannels } = guildAbilities(guild, myId);
+  const canManageRoles = hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
   const canEditChannel = (c: Channel) =>
-    hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) ||
-    hasPermission(guild.my_permissions, Permission.MANAGE_ROLES);
+    hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS) || canManageRoles;
   const canMoveChannel = (c: Channel) =>
     hasPermission(c.my_permissions ?? guild.my_permissions, Permission.MANAGE_CHANNELS);
   const groups = sidebarGroups(guild);
@@ -268,14 +271,8 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
     }
   }
 
-  const moveChannel = (channelId: string, drop: ChannelDrop) =>
-    attempt(async () => {
-      const placements = channelMove(guild, channelId, drop);
-      if (!placements.length) return;
-      for (const c of await api.placeChannels(guild.id, placements)) {
-        useChat.getState().apply({ t: "CHANNEL_UPDATE", d: c }, guild.server);
-      }
-    });
+  const dropChannel = (channelId: string, drop: ChannelDrop) =>
+    attempt(() => moveChannel(t, api, guild, channelId, drop));
 
   const moveCategory = (categoryId: string, beforeId: string | null) =>
     attempt(async () => {
@@ -330,7 +327,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         e.stopPropagation();
         const ids = siblings.map((x) => x.id);
         const beforeId = lowerHalf(e) ? nextId(ids, c.id, dragging.id) : c.id;
-        void moveChannel(dragging.id, { categoryId, beforeId });
+        void dropChannel(dragging.id, { categoryId, beforeId });
         endDrag();
       },
     };
@@ -364,7 +361,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
         if (!dragging) return;
         e.preventDefault();
         if (dragging.type === "channel") {
-          void moveChannel(dragging.id, { categoryId: category?.id ?? null, beforeId: null });
+          void dropChannel(dragging.id, { categoryId: category?.id ?? null, beforeId: null });
         } else if (category && dragging.id !== category.id) {
           const ids = sortCategories(categories).map((x) => x.id);
           const beforeId = lowerHalf(e) ? nextId(ids, category.id, dragging.id) : category.id;
@@ -409,6 +406,9 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
             </MenuItem>
             {!category && <MenuItem onSelect={() => setModal({ kind: "category" })}>{t("sidebar.createCategory")}</MenuItem>}
           </>
+        )}
+        {canManageRoles && category && (
+          <MenuItem onSelect={() => setCategoryPermissions(category.id)}>{t("sidebar.category.permissions")}</MenuItem>
         )}
         {canManageChannels && category && (
           <>
@@ -520,7 +520,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                 ) : (
                   <span>{t("sidebar.channels")}</span>
                 )}
-                {canManageChannels && (
+                {(canManageChannels || (canManageRoles && category)) && (
                   <span className="category-actions">
                     {category && (
                       <button
@@ -533,17 +533,19 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
                         <Icon name="more" size={16} />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="icon-button"
-                      onClick={() =>
-                        setModal({ kind: "channel", channelKind: "text", categoryId: category?.id ?? null })
-                      }
-                      aria-label={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
-                      title={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
-                    >
-                      <Icon name="plus" size={16} />
-                    </button>
+                    {canManageChannels && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() =>
+                          setModal({ kind: "channel", channelKind: "text", categoryId: category?.id ?? null })
+                        }
+                        aria-label={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
+                        title={t("sidebar.createChannelIn", { name: category?.name ?? t("sidebar.channels") })}
+                      >
+                        <Icon name="plus" size={16} />
+                      </button>
+                    )}
                   </span>
                 )}
               </div>
@@ -606,6 +608,13 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
       )}
       <GuildModals guild={guild} modal={modal} onClose={() => setModal(null)} />
       {renaming && <CreateCategoryModal guild={guild} category={renaming} onClose={() => setRenaming(null)} />}
+      {categoryPermissions && (
+        <CategoryPermissions
+          guildKey={guild.key}
+          categoryId={categoryPermissions}
+          onClose={() => setCategoryPermissions(null)}
+        />
+      )}
       {channelSettings && (
         <ChannelSettings guildId={guild.key} channelId={channelSettings} onClose={() => setChannelSettings(null)} />
       )}

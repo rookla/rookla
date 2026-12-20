@@ -86,10 +86,16 @@
     "category": {
       "menu": "Optionen für Kategorie {{name}}",
       "rename": "Kategorie umbenennen",
+      "permissions": "Berechtigungen",
       "moveUp": "Nach oben",
       "moveDown": "Nach unten",
       "delete": "Kategorie löschen",
-      "confirmDelete": "Kategorie {{name}} löschen? Die Kanäle bleiben erhalten und rücken an den Anfang der Liste."
+      "confirmDelete": "Kategorie {{name}} löschen? Die Kanäle bleiben mit ihren jetzigen Berechtigungen erhalten und rücken an den Anfang der Liste."
+    },
+    "moveChannel": {
+      "title": "Kanal verschieben",
+      "message": "#{{name}} verschieben? Der Kanal übernimmt Berechtigungen von seiner Kategorie. Dadurch ändert sich, wer ihn sehen und nutzen kann.",
+      "confirm": "Verschieben"
     }
   },
   "chat": {
@@ -264,6 +270,8 @@
     "two_factor_disabled": "Die Zwei-Faktor-Authentifizierung ist ausgeschaltet.",
     "two_factor_setup_missing": "Starte die Einrichtung noch einmal.",
     "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien.",
+    "move_changes_permissions": "Der Kanal würde dort andere Berechtigungen übernehmen, die du nicht ändern darfst.",
+    "category_changes_channels": "In einem Kanal dieser Kategorie würden sich Berechtigungen ändern, die du dort selbst nicht hast.",
     "member_invites_disabled": "Mitglieder können auf diesem Server keine Leute einladen.",
     "directory_disabled": "Die Betreiber dieses Servers haben öffentliche Communities ausgeschaltet.",
     "invite_limit_reached": "Du hast so viele offene Einladungen wie erlaubt. Ziehe eine zurück oder warte, bis eine genutzt wurde.",
@@ -322,8 +330,13 @@
       "deny": "Verbieten",
       "remove": "Überschreibung entfernen",
       "add": "+ Rolle oder Mitglied hinzufügen",
-      "hint": "Überschreibungen gelten nur in diesem Kanal. Reihenfolge: @everyone, dann Rollen, dann das Mitglied."
+      "hint": "Überschreibungen gelten nur in diesem Kanal. Reihenfolge: @everyone, dann Rollen, dann das Mitglied.",
+      "inheritHint": "Dieser Kanal übernimmt die Berechtigungen der Kategorie {{name}}. Was du hier einstellst, hat Vorrang.",
+      "categoryHint": "Alle Kanäle dieser Kategorie übernehmen diese Berechtigungen, solange ein Kanal nichts Eigenes festlegt. Um die Kategorie zu verstecken, verbiete „{{view}}“ für @everyone und erlaube es den Rollen, die sie sehen sollen.",
+      "categoryAllows": "Von der Kategorie erlaubt",
+      "categoryDenies": "Von der Kategorie verboten"
     },
+    "categoryPermissions": "Berechtigungen: {{name}}",
     "transferTitle": "Eigentum übertragen",
     "transferHint": "Wer übernimmt, bekommt alle Rechte und kann dich entfernen. Deine Rollen behältst du.",
     "transferTo": "Mitglied auswählen…",

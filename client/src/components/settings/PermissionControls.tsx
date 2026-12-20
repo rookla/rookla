@@ -54,13 +54,14 @@ export function PermissionChecklist({
 const STATES: OverwriteState[] = ["deny", "inherit", "allow"];
 const SYMBOL: Record<OverwriteState, IconName> = { deny: "close", inherit: "slash", allow: "check" };
 
-/** Allow / inherit / deny switches for a channel overwrite. */
+/** Allow / inherit / deny switches for a channel or category overwrite. */
 export function OverwriteGrid({
   allow,
   deny,
   onChange,
   disabled,
   grantable,
+  inherited,
 }: {
   allow: string;
   deny: string;
@@ -68,17 +69,26 @@ export function OverwriteGrid({
   disabled?: boolean;
   /** Permissions the editor holds in this channel; only those can be changed. */
   grantable?: (name: PermissionName) => boolean;
+  /** What the channel's category sets for this target. */
+  inherited?: { allow: string; deny: string };
 }) {
   const { t } = useTranslation();
   return (
     <ul className="perm-list">
       {CHANNEL_PERMISSIONS.map((name) => {
         const current = overwriteState(allow, deny, name);
+        const parent = inherited ? overwriteState(inherited.allow, inherited.deny, name) : "inherit";
         return (
           <li key={name} className="perm-row">
             <span>
               <span className="perm-name">{t(`perms.${name}.name`)}</span>
               <span className="muted small">{t(`perms.${name}.description`)}</span>
+              {current === "inherit" && parent !== "inherit" && (
+                <span className={`small perm-inherited ${parent}`}>
+                  <Icon name={SYMBOL[parent]} size={12} />
+                  {t(parent === "allow" ? "settings.overwrite.categoryAllows" : "settings.overwrite.categoryDenies")}
+                </span>
+              )}
             </span>
             <span className="tri-state" role="radiogroup" aria-label={t(`perms.${name}.name`)}>
               {STATES.map((state) => (

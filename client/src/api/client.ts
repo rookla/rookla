@@ -457,6 +457,22 @@ export class ApiClient {
   /** New order of all categories, top to bottom. */
   reorderCategories = (guildId: string, categoryIds: string[]) =>
     this.request<ChannelCategory[]>("PATCH", `/guilds/${guildId}/categories`, { category_ids: categoryIds });
+  /** Permissions the category's channels inherit; `null` if the edit hid it from me. */
+  setCategoryOverwrite = (
+    guildId: string,
+    categoryId: string,
+    targetId: string,
+    kind: OverwriteKind,
+    allow: string,
+    deny: string,
+  ) =>
+    this.request<ChannelCategory | null>("PUT", `/guilds/${guildId}/categories/${categoryId}/overwrites/${targetId}`, {
+      kind,
+      allow,
+      deny,
+    });
+  deleteCategoryOverwrite = (guildId: string, categoryId: string, targetId: string) =>
+    this.request<ChannelCategory | null>("DELETE", `/guilds/${guildId}/categories/${categoryId}/overwrites/${targetId}`);
   deleteCategory = (guildId: string, categoryId: string) =>
     this.request<void>("DELETE", `/guilds/${guildId}/categories/${categoryId}`);
 

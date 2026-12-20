@@ -86,10 +86,16 @@
     "category": {
       "menu": "Options for category {{name}}",
       "rename": "Rename category",
+      "permissions": "Permissions",
       "moveUp": "Move up",
       "moveDown": "Move down",
       "delete": "Delete category",
-      "confirmDelete": "Delete the category {{name}}? Its channels are kept and move to the top of the list."
+      "confirmDelete": "Delete the category {{name}}? Its channels are kept with their current permissions and move to the top of the list."
+    },
+    "moveChannel": {
+      "title": "Move channel",
+      "message": "Move #{{name}}? It inherits permissions from its category, so who can see and use it will change.",
+      "confirm": "Move"
     }
   },
   "chat": {
@@ -264,6 +270,8 @@
     "two_factor_disabled": "Two-factor authentication is off.",
     "two_factor_setup_missing": "Start the setup again.",
     "too_many_categories": "This community already has the maximum number of categories.",
+    "move_changes_permissions": "The channel would inherit other permissions there, and you can't change those.",
+    "category_changes_channels": "A channel in this category would get permissions changed that you don't have there.",
     "member_invites_disabled": "Members can't invite people to this server.",
     "directory_disabled": "The operators of this server have turned off public communities.",
     "invite_limit_reached": "You have as many open invites as you're allowed. Withdraw one or wait until one is used.",
@@ -322,8 +330,13 @@
       "deny": "Deny",
       "remove": "Remove override",
       "add": "+ Add role or member",
-      "hint": "Overrides apply in this channel only. Order: @everyone, then roles, then the member."
+      "hint": "Overrides apply in this channel only. Order: @everyone, then roles, then the member.",
+      "inheritHint": "This channel inherits the permissions of the category {{name}}. What you set here takes priority.",
+      "categoryHint": "All channels in this category inherit these permissions unless a channel sets its own. To hide the category, deny “{{view}}” for @everyone and allow it for the roles that should see it.",
+      "categoryAllows": "Allowed by the category",
+      "categoryDenies": "Denied by the category"
     },
+    "categoryPermissions": "Permissions: {{name}}",
     "transferTitle": "Transfer ownership",
     "transferHint": "The new owner gets every permission and can remove you. You keep your roles.",
     "transferTo": "Choose a member…",

@@ -19,7 +19,7 @@ use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgConnection};
 
-use super::perms::{guild_overwrites, MemberContext, TARGET_ROLE};
+use super::perms::{GuildOverwrites, MemberContext, TARGET_ROLE};
 use super::{guild_access, load_member, GuildAccess, RoleRow};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -295,6 +295,10 @@ pub async fn delete(
         .bind(db_id(role_id))
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM category_overwrites WHERE target_id = $1 AND target_kind = 0")
+        .bind(db_id(role_id))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(db_id(role_id))
         .execute(&mut *tx)
@@ -377,18 +381,20 @@ async fn change_assignment(
         "DELETE FROM member_roles WHERE guild_id = $1 AND user_id = $2 AND role_id = $3"
     };
     let mut tx = state.db.begin().await?;
-    let overwrites = guild_overwrites(&mut *tx, guild_id).await?;
+    let overwrites = GuildOverwrites::load(&mut tx, guild_id).await?;
     let role_overwrites: Vec<_> = overwrites
-        .iter()
-        .filter_map(|(channel, ows)| {
+        .scopes()
+        .filter_map(|ows| {
             ows.iter()
                 .find(|o| o.target_kind == TARGET_ROLE && o.target_id == db_id(role_id))
-                .map(|o| (*channel, (o.allow | o.deny) as u64))
+                .map(|o| (ows, (o.allow | o.deny) as u64))
         })
         .collect();
     let check = !role_overwrites.is_empty() && !access.permissions.has(Permissions::ADMINISTRATOR);
     let before = if check {
-        Some(member_context(&mut tx, guild_id, user_id).await?)
+        // The editor too: they may be assigning the role to themselves.
+        let editor = MemberContext::load(&mut *tx, guild_id, me, access).await?;
+        Some((member_context(&mut tx, guild_id, user_id).await?, editor))
     } else {
         None
     };
@@ -398,15 +404,13 @@ async fn change_assignment(
         .bind(db_id(role_id))
         .execute(&mut *tx)
         .await?;
-    if let Some(before) = before {
+    if let Some((before, editor)) = before {
         // Compare the member's channel permissions before and after, in
-        // every channel where this role has an overwrite. Bits outside the
-        // overwrite only change through the role's guild permissions,
-        // which `check_grantable` covers.
+        // every channel and category where this role has an overwrite (its
+        // own or inherited). Bits outside the overwrite only change through
+        // the role's guild permissions, which `check_grantable` covers.
         let after = member_context(&mut tx, guild_id, user_id).await?;
-        let editor = MemberContext::load(&mut *tx, guild_id, me, access).await?;
-        for (channel, touched) in role_overwrites {
-            let ows = &overwrites[&channel];
+        for (ows, touched) in role_overwrites {
             let gained = after.channel_permissions(ows).0
                 & !before.channel_permissions(ows).0
                 & touched

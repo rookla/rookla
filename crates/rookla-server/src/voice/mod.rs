@@ -1078,6 +1078,8 @@ async fn react(state: &AppState, envelope: &Envelope) {
     let scope = match &envelope.event {
         ServerEvent::RoleUpdate(_) | ServerEvent::RoleDelete { .. } => Scope::Guild,
         ServerEvent::GuildDelete { .. } => Scope::Guild,
+        // May carry new category overwrites, which channels inherit.
+        ServerEvent::CategoriesUpdate { .. } => Scope::Guild,
         ServerEvent::MemberUpdate { member, .. } => Scope::User(member.user.id),
         ServerEvent::MemberRemove { user_id, .. } => Scope::User(*user_id),
         ServerEvent::ChannelUpdate(c) => Scope::Channel(c.id),
