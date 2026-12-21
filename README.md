@@ -228,6 +228,13 @@ DATABASE_URL=postgres://rookla:rookla-dev-only@127.0.0.1:5432/rookla cargo test
 cd client && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
+first, and open an issue before starting on anything big. Everyone taking
+part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems
+go through [SECURITY.md](SECURITY.md), not public issues.
+
 ## License
 
 © keksi2k. The parts have different licenses:
