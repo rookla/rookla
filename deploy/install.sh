@@ -351,7 +351,7 @@ services:
         ipv4_address: 172.31.255.10
 
   livekit:
-    image: livekit/livekit-server:v1.13
+    image: livekit/livekit-server:v1.14
     profiles: [voice]
     restart: unless-stopped
     command: --config /etc/livekit.yaml

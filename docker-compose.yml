@@ -17,7 +17,7 @@ services:
       retries: 15
 
   livekit:
-    image: livekit/livekit-server:v1.13
+    image: livekit/livekit-server:v1.14
     command: --config /etc/livekit.yaml
     environment:
       # The address announced to browsers for media. Firefox ignores

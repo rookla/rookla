@@ -20,7 +20,7 @@ const POSTGRES_VERSION = "18.7.0";
 // which downloads these binaries. When bumping POSTGRES_VERSION to a new
 // major, set this to the release that was bundled until then.
 const PREVIOUS_POSTGRES_VERSION = "17.12.0";
-const LIVEKIT_VERSION = "1.13.11";
+const LIVEKIT_VERSION = "1.14.1";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "..");
