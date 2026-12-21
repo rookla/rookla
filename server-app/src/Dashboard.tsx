@@ -11,6 +11,7 @@ import {
   type LogLine,
   type Registration,
   type SettingsView,
+  type UpdateOutcome,
 } from "./api";
 import { Icon } from "./icons";
 
@@ -500,7 +501,7 @@ function SettingsForm({ info, settings, refresh }: { info: AppInfo; settings: Se
       <hr />
       <Autostart initial={info.autostart} />
       <p className="muted small">{t("settings.dataDir", { dir: info.data_dir })}</p>
-      <p className="muted small">{t("settings.version", { version: info.version })}</p>
+      <Version version={info.version} updates={info.updates} />
     </form>
   );
 }
@@ -535,6 +536,36 @@ function RouterCheck({ gateway, setGateway }: { gateway: string; setGateway: (g:
       {error && <p className="error">{error}</p>}
       {checks && <CheckList checks={checks} />}
     </div>
+  );
+}
+
+function Version({ version, updates }: { version: string; updates: boolean }) {
+  const { t } = useTranslation();
+  const [result, setResult] = useState<UpdateOutcome | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <div className="row">
+        <span className="muted small">{t("settings.version", { version })}</span>
+        {updates && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                setResult(null);
+                setResult(await api.checkForUpdates());
+              })
+            }
+          >
+            {busy ? t("updates.checking") : t("updates.check")}
+          </button>
+        )}
+        {result === "up_to_date" && <span className="ok-text small">{t("updates.upToDate")}</span>}
+      </div>
+      {error && <p className="error">{error}</p>}
+    </>
   );
 }
 

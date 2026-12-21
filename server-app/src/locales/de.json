@@ -166,6 +166,11 @@
     "routerCheck": "Router prüfen",
     "routerChecking": "Router wird geprüft …"
   },
+  "updates": {
+    "check": "Nach Updates suchen",
+    "checking": "Suche…",
+    "upToDate": "Du hast die neueste Version."
+  },
   "federation": {
     "title": "Verbindung zu anderen Rookla-Servern",
     "mode_open": "Mit allen Servern (empfohlen)",
@@ -193,7 +198,8 @@
     "invalid_backup": "Diese Datei ist kein Rookla-Backup: {{message}}",
     "invalid_gateway": "„{{message}}“ ist keine IP-Adresse.",
     "unknown_user": "Auf diesem Server gibt es kein Konto mit diesem Benutzernamen.",
-    "invalid_server_list": "Bitte prüfe die Serverlisten: {{message}}"
+    "invalid_server_list": "Bitte prüfe die Serverlisten: {{message}}",
+    "update_check_failed": "Die Suche nach Updates ist fehlgeschlagen: {{message}}"
   },
   "recovery": {
     "title": "Anmeldung klappt nicht?",

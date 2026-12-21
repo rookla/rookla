@@ -63,8 +63,13 @@ export interface AppInfo {
   lan_addresses: string[];
   autostart: boolean;
   version: string;
+  /** Whether this build checks for updates (release builds). */
+  updates: boolean;
   data_dir: string;
 }
+
+/** Result of `check_for_updates`; an available update is offered in a dialog. */
+export type UpdateOutcome = "disabled" | "busy" | "up_to_date" | "offered";
 
 export interface Check {
   id: string;
@@ -148,6 +153,7 @@ export const api = {
   /** A password reset link for a local account (and optionally 2FA off). */
   recoverAccount: (username: string, disable2fa: boolean) => call<string>("recover_account", { username, disableTwoFactor: disable2fa }),
   updateSettings: (update: SettingsUpdate) => call<void>("update_settings", { update }),
+  checkForUpdates: () => call<UpdateOutcome>("check_for_updates"),
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),
   backups: () => call<BackupInfo[]>("backups"),
   backupNow: () => call<string>("backup_now"),

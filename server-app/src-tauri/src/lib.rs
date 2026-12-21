@@ -112,6 +112,8 @@ struct AppInfo {
     lan_addresses: Vec<String>,
     autostart: bool,
     version: &'static str,
+    /// Whether this build checks for updates (release builds).
+    updates: bool,
     data_dir: String,
 }
 
@@ -127,8 +129,17 @@ async fn info(app: AppHandle, host: State<'_, Host>) -> CmdResult<AppInfo> {
             .collect(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         version: env!("CARGO_PKG_VERSION"),
+        updates: update::enabled(),
         data_dir: host.layout().root.display().to_string(),
     })
+}
+
+/// Looks for an update now; an available one is offered in a dialog.
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> CmdResult<update::Outcome> {
+    update::check_now(&app)
+        .await
+        .map_err(|e| CmdError::new("update_check_failed", e))
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,6 +435,7 @@ struct TrayItems {
 struct TrayTexts {
     open: &'static str,
     open_web: &'static str,
+    check_updates: &'static str,
     quit: &'static str,
     running: &'static str,
     stopped: &'static str,
@@ -438,6 +450,7 @@ fn tray_texts() -> TrayTexts {
         TrayTexts {
             open: "Server-App öffnen",
             open_web: "Rookla im Browser öffnen",
+            check_updates: "Nach Updates suchen",
             quit: "Server beenden und schließen",
             running: "Server läuft",
             stopped: "Server gestoppt",
@@ -449,6 +462,7 @@ fn tray_texts() -> TrayTexts {
         TrayTexts {
             open: "Open server app",
             open_web: "Open Rookla in the browser",
+            check_updates: "Check for updates",
             quit: "Stop server and quit",
             running: "Server running",
             stopped: "Server stopped",
@@ -484,8 +498,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", t.stopped, false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", t.open, true, None::<&str>)?;
     let open_web = MenuItem::with_id(app, "open_web", t.open_web, false, None::<&str>)?;
+    let check_updates =
+        MenuItem::with_id(app, "check_updates", t.check_updates, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", t.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&status, &open, &open_web, &quit])?;
+    let menu = if update::enabled() {
+        Menu::with_items(app, &[&status, &open, &open_web, &check_updates, &quit])?
+    } else {
+        Menu::with_items(app, &[&status, &open, &open_web, &quit])?
+    };
     app.manage(TrayItems { status, open_web });
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip(t.tooltip)
@@ -502,6 +522,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     }
                 });
             }
+            "check_updates" => update::check_from_tray(app),
             "quit" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(shutdown_and_exit(app));
@@ -560,6 +581,7 @@ pub fn run() {
             create_invite,
             recover_account,
             update_settings,
+            check_for_updates,
             set_autostart,
             backups,
             backup_now,

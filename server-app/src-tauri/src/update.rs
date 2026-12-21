@@ -2,13 +2,20 @@
 //!
 //! Release builds are compiled with the updater's public key and endpoint
 //! (`ROOKLA_UPDATER_PUBKEY`, `ROOKLA_UPDATER_ENDPOINT`, set by the release
-//! workflow). Other builds don't check for updates. On start the app asks
-//! the endpoint for a newer version; updates are signed with the matching
-//! private key, which the updater verifies before installing. The user is
-//! asked before anything is downloaded. This runs in Rust only: the web
-//! view has no updater permissions. The server is stopped cleanly before
-//! the installer runs; database migrations run when it starts again.
+//! workflow). Other builds don't check for updates. The app asks the
+//! endpoint for a newer version on start, once a day while running, and
+//! when the user asks (dashboard button or tray menu). Updates are signed
+//! with the matching private key, which the updater verifies before
+//! installing. The user is asked before anything is downloaded. This runs
+//! in Rust only: the web view has no updater permissions (it calls the
+//! app's own `check_for_updates` command). The server is stopped cleanly
+//! before the installer runs; database migrations run when it starts again.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
@@ -23,6 +30,8 @@ struct Texts {
     install: &'static str,
     later: &'static str,
     failed: &'static str,
+    up_to_date: &'static str,
+    check_failed: &'static str,
 }
 
 fn texts() -> Texts {
@@ -34,6 +43,8 @@ fn texts() -> Texts {
             install: "Installieren",
             later: "Später",
             failed: "Das Update konnte nicht installiert werden: {error}",
+            up_to_date: "Die Rookla-Server-App ist aktuell (Version {current}).",
+            check_failed: "Die Suche nach Updates ist fehlgeschlagen: {error}",
         }
     } else {
         Texts {
@@ -43,6 +54,8 @@ fn texts() -> Texts {
             install: "Install",
             later: "Later",
             failed: "The update could not be installed: {error}",
+            up_to_date: "The Rookla server app is up to date (version {current}).",
+            check_failed: "Checking for updates failed: {error}",
         }
     }
 }
@@ -52,23 +65,87 @@ pub fn enabled() -> bool {
     PUBKEY.is_some_and(|k| !k.trim().is_empty()) && ENDPOINT.is_some_and(|e| !e.trim().is_empty())
 }
 
-/// Checks for an update in the background and offers to install it.
+/// How often a running app looks for updates on its own.
+const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// One check at a time, so a manual check can't open a second dialog.
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// The version the user answered "Later" to; automatic checks don't offer
+/// it again, a manual check does.
+static DECLINED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Result of a check the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// This build doesn't check for updates.
+    Disabled,
+    /// Another check is running (its dialog may be open).
+    Busy,
+    UpToDate,
+    /// An update was offered; the user installed it or chose "Later".
+    Offered,
+}
+
+/// Checks in the background on start and then once a day.
 pub fn check_on_start<R: Runtime>(app: &AppHandle<R>) {
     if !enabled() {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = check(&app).await {
-            // Offline or the endpoint is unreachable: try again next start.
-            eprintln!("update check failed: {err}");
+        loop {
+            if let Err(err) = check(&app, false).await {
+                // Offline or the endpoint is unreachable: try again later.
+                eprintln!("update check failed: {err}");
+            }
+            tokio::time::sleep(CHECK_EVERY).await;
         }
     });
 }
 
-async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
+/// A check the user asked for: also offers a version they postponed.
+pub async fn check_now<R: Runtime>(app: &AppHandle<R>) -> Result<Outcome, String> {
+    check(app, true).await.map_err(|e| e.to_string())
+}
+
+/// A check from the tray menu: answers with a dialog, as there is no page
+/// to show the result on.
+pub fn check_from_tray<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let t = texts();
+        let message = match check_now(&app).await {
+            Ok(Outcome::UpToDate) => t.up_to_date.replace("{current}", env!("CARGO_PKG_VERSION")),
+            Ok(_) => return,
+            Err(err) => t.check_failed.replace("{error}", &err),
+        };
+        app.dialog()
+            .message(message)
+            .title(t.title)
+            .kind(MessageDialogKind::Info)
+            .blocking_show();
+    });
+}
+
+type CheckResult = Result<Outcome, Box<dyn std::error::Error + Send + Sync>>;
+
+async fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) -> CheckResult {
+    if !enabled() {
+        return Ok(Outcome::Disabled);
+    }
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return Ok(Outcome::Busy);
+    }
+    let result = check_and_offer(app, manual).await;
+    CHECKING.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn check_and_offer<R: Runtime>(app: &AppHandle<R>, manual: bool) -> CheckResult {
     let (Some(pubkey), Some(endpoint)) = (PUBKEY, ENDPOINT) else {
-        return Ok(());
+        return Ok(Outcome::Disabled);
     };
     let updater = app
         .updater_builder()
@@ -76,8 +153,12 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
         .endpoints(vec![endpoint.parse()?])?
         .build()?;
     let Some(update) = updater.check().await? else {
-        return Ok(());
+        return Ok(Outcome::UpToDate);
     };
+    let declined = DECLINED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !manual && declined.as_deref() == Some(update.version.as_str()) {
+        return Ok(Outcome::Offered);
+    }
     let t = texts();
     let question = t
         .available
@@ -94,7 +175,8 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
         ))
         .blocking_show();
     if !yes {
-        return Ok(());
+        *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) = Some(update.version.clone());
+        return Ok(Outcome::Offered);
     }
     let bytes = update.download(|_, _| {}, || {}).await?;
     // Stop the database before the installer replaces the programs.
@@ -114,7 +196,7 @@ async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
                 .title(t.title)
                 .kind(MessageDialogKind::Error)
                 .blocking_show();
-            Ok(())
+            Ok(Outcome::Offered)
         }
     }
 }

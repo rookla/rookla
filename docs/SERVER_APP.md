@@ -127,9 +127,13 @@ next start puts the previous database, server files and settings back
 
 ## Updates
 
-Release builds check for a new version on start and ask before
-installing it. The server stops cleanly first; database changes are
-applied automatically when it starts again.
+Release builds check for a new version on start and once a day while
+running, and ask before installing it. To check right away, use
+**Check for updates** next to the version in the settings, or the same
+entry in the tray menu. A version you postponed with "Later" is offered
+again by the next manual check or start, not by the daily one. The server
+stops cleanly first; database changes are applied automatically when it
+starts again.
 
 When an update brings a new major version of PostgreSQL, the first start
 upgrades the database: the app downloads the previous PostgreSQL version
