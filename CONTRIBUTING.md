@@ -22,6 +22,23 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/PROTOCOL.md](docs/PROTOCOL.md) describe how things fit together.
 
+## One thing per pull request
+
+Each pull request should do one thing: one feature, one fix or one
+refactoring. If you have several changes, open a separate pull request for
+each, even if they touch the same files. A pull request with five features
+in it will be sent back to be split.
+
+- Unrelated cleanups, renames or formatting changes go into their own pull
+  request, not into a feature.
+- If a feature needs groundwork (for example a refactoring or a new
+  protocol type), the groundwork can be its own pull request first.
+- If one change depends on another, say so in the description and link
+  the other pull request.
+
+Small, focused pull requests are reviewed faster, are easier to test, and
+can be reverted on their own if something goes wrong.
+
 ## Development setup
 
 Requirements: Rust (stable), Node.js 24+, Docker (for PostgreSQL) and,
@@ -52,8 +69,6 @@ approves it.
 **General**
 
 - Code, comments, commit messages and documentation are in English.
-- Keep pull requests focused: one change per pull request is easier to
-  review than several mixed together.
 - Add tests for what you change. Server integration tests live in
   `crates/rookla-server/tests` and run against a real database; client
   tests sit next to the code (`*.test.ts`).

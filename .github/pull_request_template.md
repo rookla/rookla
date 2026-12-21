@@ -8,6 +8,7 @@
 
 ## Checklist
 
+- [ ] This pull request does one thing (one feature, fix or refactoring); other changes have their own pull requests
 - [ ] `scripts/check.sh` passes locally (or the parts this touches)
 - [ ] Tests cover the change
 - [ ] New UI text is in both `en.json` and `de.json`

@@ -231,9 +231,10 @@ cd client && npm run lint && npm run typecheck && npm test && npm run build
 ## Contributing
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
-first, and open an issue before starting on anything big. Everyone taking
-part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems
-go through [SECURITY.md](SECURITY.md), not public issues.
+first: open an issue before starting on anything big, and send one pull
+request per feature or fix. Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through
+[SECURITY.md](SECURITY.md), not public issues.
 
 ## License
 
