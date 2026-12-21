@@ -439,7 +439,7 @@ async fn permission_changes_are_enforced(db: PgPool) {
         b["identity"] == bob.id.as_str() && b["room"] == room(&srv, &s.voice).as_str()
     })
     .await;
-    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+    wait_voice_empty(&srv, &owner, &s.guild).await;
     let (status, _) = srv
         .call(
             Method::POST,
