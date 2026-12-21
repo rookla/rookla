@@ -3246,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-e2ee"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305 0.11.0",
@@ -3267,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-host"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-proto"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-push"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -3330,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "rookla-server"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "argon2",
