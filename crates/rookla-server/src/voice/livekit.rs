@@ -37,37 +37,51 @@ pub struct VoiceConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PublishRights {
     pub microphone: bool,
-    /// Camera and screen share (with its audio).
-    pub video: bool,
+    pub camera: bool,
+    /// Screen share video; its audio also needs `microphone`, so a member
+    /// who may not be heard can't be heard through a screen share either.
+    pub screen: bool,
 }
 
 impl PublishRights {
-    fn token_sources(self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if self.microphone {
-            out.push("microphone");
-        }
-        if self.video {
-            out.extend(["camera", "screen_share", "screen_share_audio"]);
-        }
-        out
-    }
+    /// Everything: DM calls and the tests.
+    pub const ALL: Self = Self {
+        microphone: true,
+        camera: true,
+        screen: true,
+    };
 
-    fn api_sources(self) -> Vec<&'static str> {
+    fn sources(self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.microphone {
             out.push("MICROPHONE");
         }
-        if self.video {
-            out.extend(["CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"]);
+        if self.camera {
+            out.push("CAMERA");
+        }
+        if self.screen {
+            out.push("SCREEN_SHARE");
+            if self.microphone {
+                out.push("SCREEN_SHARE_AUDIO");
+            }
         }
         out
+    }
+
+    /// Source names as join tokens spell them.
+    fn token_sources(self) -> Vec<String> {
+        self.sources().into_iter().map(str::to_lowercase).collect()
+    }
+
+    /// Source names as the RoomService API spells them.
+    fn api_sources(self) -> Vec<&'static str> {
+        self.sources()
     }
 
     /// LiveKit treats an empty source list as "everything", so publishing
     /// must be switched off explicitly when nothing is allowed.
     fn can_publish(self) -> bool {
-        self.microphone || self.video
+        self.microphone || self.camera || self.screen
     }
 }
 
@@ -390,7 +404,8 @@ mod tests {
             metadata: "{}",
             rights: PublishRights {
                 microphone: true,
-                video: false,
+                camera: false,
+                screen: false,
             },
         });
         let claims = verify(&c.api_secret, &token).unwrap();
@@ -411,6 +426,19 @@ mod tests {
             verify(&c.api_secret, &muted).unwrap()["video"]["canPublish"],
             false
         );
+    }
+
+    #[test]
+    fn screen_share_audio_needs_the_microphone() {
+        assert_eq!(
+            PublishRights::ALL.token_sources(),
+            ["microphone", "camera", "screen_share", "screen_share_audio"]
+        );
+        let no_mic = PublishRights {
+            microphone: false,
+            ..PublishRights::ALL
+        };
+        assert_eq!(no_mic.api_sources(), ["CAMERA", "SCREEN_SHARE"]);
     }
 
     #[test]

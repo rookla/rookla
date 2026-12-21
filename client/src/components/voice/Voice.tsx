@@ -532,7 +532,7 @@ function Controls({ compact }: { compact?: boolean }) {
           v.screenEnabled ? t("voice.screenOff") : t("voice.screenOn"),
           "screen",
           () => void run(v.toggleScreen),
-          { on: v.screenEnabled, disabled: !v.canVideo || !navigator.mediaDevices?.getDisplayMedia },
+          { on: v.screenEnabled, disabled: !v.canShare || !navigator.mediaDevices?.getDisplayMedia },
         )}
       {button(t("voice.settings"), "settings", () => setSettings(true))}
       {button(t("voice.leave"), "hangup", () => void v.leave(), { danger: true })}

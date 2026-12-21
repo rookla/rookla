@@ -296,8 +296,8 @@ const ITEMS = [
     note: "Verify microphone/camera/screen-share prompts in the Tauri WebView (WebView2, WKWebView, WebKitGTK); macOS needs usage descriptions in Info.plist." },
   { area: "Voice", status: "open", priority: "low", title: "Shared voice state across a cluster",
     note: "Enforcement listens to the in-process event bus; with several server processes each must react (or one leader) once the NATS bus lands." },
-  { area: "Voice", status: "open", priority: "normal", title: "Server mute still allows screen share audio",
-    note: "A server-muted member keeps canPublishSources CAMERA, SCREEN_SHARE and SCREEN_SHARE_AUDIO (voice/livekit.rs), so they can still be heard through a screen share's audio. Decide whether mute means no audio at all and drop SCREEN_SHARE_AUDIO then (LiveKit >= 1.14 ties sources to the media kind, so audio can no longer be sent as CAMERA)." },
+  { area: "Voice", status: "done", priority: "normal", title: "Server mute also stops screen sharing",
+    note: "Done: a server mute takes away the microphone and screen sharing, the camera stays; a screen share's audio also needs SPEAK. Join answers carry can_share_screen; the client disables the button and ends a running share when the right goes away. LiveKit >= 1.14 ties sources to the media kind, so audio can't be sent as CAMERA." },
   // ---------------------------------------------------------------- M5 end-to-end encryption
   { area: "E2EE (M5)", status: "done", priority: "normal", title: "End-to-end encrypted DMs (MLS)",
     note: "Done: OpenMLS via WebAssembly, home-server device certificates, epoch-ordered delivery service, external joins, multi-device, federation via S2S key claims, recovery-key backup, encrypted IndexedDB state, reports with reporter-supplied content." },

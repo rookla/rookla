@@ -45,6 +45,7 @@ export interface RoomSnapshot {
   screenEnabled: boolean;
   canSpeak: boolean;
   canVideo: boolean;
+  canShare: boolean;
   status: VoiceStatus | null;
 }
 
@@ -178,6 +179,7 @@ export function snapshot(room: Room): RoomSnapshot {
     screenEnabled: local.isScreenShareEnabled,
     canSpeak: canPublish(local, Track.Source.Microphone),
     canVideo: canPublish(local, Track.Source.Camera),
+    canShare: canPublish(local, Track.Source.ScreenShare),
     status: reconnecting ? "reconnecting" : room.state === ConnectionState.Connected ? "connected" : null,
   };
 }
@@ -225,13 +227,14 @@ const SCREEN_PRESETS: Record<
 };
 
 /** Capture and publish options of a screen share. */
-export function screenShareOptions(quality: ScreenQuality): {
+/** `audio`: also capture the shared screen's sound (needs the right to speak). */
+export function screenShareOptions(quality: ScreenQuality, audio: boolean): {
   capture: ScreenShareCaptureOptions;
   publish: TrackPublishOptions;
 } {
   const { preset, hint } = SCREEN_PRESETS[quality];
   return {
-    capture: { audio: true, resolution: preset.resolution, contentHint: hint },
+    capture: { audio, resolution: preset.resolution, contentHint: hint },
     publish: {
       screenShareEncoding: preset.encoding,
       ...(hint === "motion" ? { degradationPreference: "maintain-framerate" as const } : {}),

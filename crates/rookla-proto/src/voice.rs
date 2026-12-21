@@ -42,9 +42,15 @@ pub struct VoiceJoinResponse {
     pub url: String,
     /// LiveKit access token; only valid for connecting within a short time.
     pub token: String,
-    /// What the user may publish in this channel.
+    /// What the user may publish in this channel: microphone, camera and
+    /// screen share. A server mute takes away the microphone and screen
+    /// sharing; a screen share's audio also needs `can_speak`.
     pub can_speak: bool,
     pub can_video: bool,
+    /// Missing in answers of servers before 0.1.7, which tied screen
+    /// sharing to `can_video`.
+    #[serde(default)]
+    pub can_share_screen: bool,
 }
 
 /// Body of `PATCH /channels/{channel_id}/voice/@me`: my own state in the

@@ -177,6 +177,8 @@ export interface VoiceJoinResponse {
   token: string;
   can_speak: boolean;
   can_video: boolean;
+  /** Missing from servers before 0.1.7, which tied it to `can_video`. */
+  can_share_screen?: boolean;
 }
 
 export interface Channel {

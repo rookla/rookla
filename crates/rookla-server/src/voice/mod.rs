@@ -258,13 +258,7 @@ async fn rights_for(
         if row.kind != KIND_DM || crate::api::privacy::dm_blocked(state, channel_id).await? {
             return Ok(None);
         }
-        return Ok(Some((
-            None,
-            PublishRights {
-                microphone: true,
-                video: true,
-            },
-        )));
+        return Ok(Some((None, PublishRights::ALL)));
     };
     if row.kind != KIND_VOICE || !access.permissions.has(Permissions::CONNECT) {
         return Ok(None);
@@ -272,9 +266,12 @@ async fn rights_for(
     let muted = is_muted(state, guild_id, user_id).await?;
     Ok(Some((
         Some(guild_id),
+        // A server mute takes away the microphone and screen sharing (which
+        // can carry audio too); the camera stays.
         PublishRights {
             microphone: access.permissions.has(Permissions::SPEAK) && !muted,
-            video: access.permissions.has(Permissions::VIDEO),
+            camera: access.permissions.has(Permissions::VIDEO),
+            screen: access.permissions.has(Permissions::VIDEO) && !muted,
         },
     )))
 }
@@ -361,7 +358,8 @@ async fn grant_for(
         url: config.url.clone(),
         token,
         can_speak: rights.microphone,
-        can_video: rights.video,
+        can_video: rights.camera,
+        can_share_screen: rights.screen,
     }))
 }
 

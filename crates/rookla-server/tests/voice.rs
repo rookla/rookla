@@ -299,7 +299,7 @@ async fn join_token_and_webhooks(db: PgPool) {
         )
         .await;
     assert_eq!(join.url, "ws://livekit.test");
-    assert!(join.can_speak && join.can_video);
+    assert!(join.can_speak && join.can_video && join.can_share_screen);
     let claims = verify(SECRET, &join.token).unwrap();
     assert_eq!(claims["sub"], bob.id);
     assert_eq!(claims["video"]["room"], room(&srv, &s.voice));
@@ -393,7 +393,8 @@ async fn permission_changes_are_enforced(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Server mute: the microphone is taken away now and on the next join.
+    // Server mute: the microphone and screen sharing (which could carry
+    // audio) are taken away now and on the next join; the camera stays.
     let (status, _) = srv
         .call(
             Method::PATCH,
@@ -406,10 +407,7 @@ async fn permission_changes_are_enforced(db: PgPool) {
     let update = mock
         .wait_for("UpdateParticipant", |b| b["identity"] == bob.id.as_str())
         .await;
-    assert_eq!(
-        update["permission"]["canPublishSources"],
-        json!(["CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"])
-    );
+    assert_eq!(update["permission"]["canPublishSources"], json!(["CAMERA"]));
     let join: VoiceJoinResponse = srv
         .ok(
             Method::POST,
@@ -419,7 +417,11 @@ async fn permission_changes_are_enforced(db: PgPool) {
             StatusCode::OK,
         )
         .await;
-    assert!(!join.can_speak);
+    assert!(!join.can_speak && join.can_video && !join.can_share_screen);
+    assert_eq!(
+        verify(SECRET, &join.token).unwrap()["video"]["canPublishSources"],
+        json!(["camera"])
+    );
     assert_eq!(
         voice_states(&srv, &owner, &s.guild).await[0]["server_muted"],
         true
@@ -633,7 +635,7 @@ async fn dm_calls(db: PgPool) {
             StatusCode::OK,
         )
         .await;
-    assert!(join.can_speak && join.can_video);
+    assert!(join.can_speak && join.can_video && join.can_share_screen);
     assert_eq!(
         verify(SECRET, &join.token).unwrap()["video"]["room"],
         room(&srv, &dm_id)

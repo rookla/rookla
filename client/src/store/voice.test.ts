@@ -22,6 +22,7 @@ const lk = vi.hoisted(() => ({
     screenEnabled: false,
     canSpeak: false,
     canVideo: false,
+    canShare: false,
     status: "connected",
   })),
 }));

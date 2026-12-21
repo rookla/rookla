@@ -324,7 +324,7 @@ identities are the user's id on that server.
 
 | Method | Path | Permission |
 |--------|------|------------|
-| POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video}` | CONNECT (voice channels); DM participant, not blocked (DM calls) |
+| POST   | `/channels/{id}/voice` → `{url, token, can_speak, can_video, can_share_screen}` | CONNECT (voice channels); DM participant, not blocked (DM calls) |
 | DELETE | `/channels/{id}/voice/{user}` | yourself, or MOVE_MEMBERS + higher role (in DMs only yourself) |
 | PATCH  | `/channels/{id}/voice/@me` `{self_mute?, self_deaf?, self_video?, self_stream?}` → 204; client-reported state, sent as `VOICE_STATE_UPDATE` (fields reset on every new connection; 404 if not connected) | connected to the channel |
 | POST   | `/channels/{id}/voice/decline` → 204; sends `CALL_DECLINE {channel_id, user_id}` to the DM's participants if someone else is in its call (else a no-op) | DM participant |
@@ -333,8 +333,10 @@ identities are the user's id on that server.
 | POST   | `/voice/webhook` | LiveKit webhook signature |
 
 The join token is valid for 2 minutes and only allows the sources the user
-may publish (microphone needs SPEAK and no server mute; camera and screen
-share need VIDEO). Without LiveKit configured the join answers 503
+may publish: the microphone needs SPEAK and no server mute, the camera
+needs VIDEO, screen sharing needs VIDEO and no server mute, and a screen
+share's audio also needs SPEAK. So a server-muted member can't be heard
+through a screen share either. Without LiveKit configured the join answers 503
 `voice_unavailable`; `READY.voice_available` tells clients up front, so they
 can hide call buttons. `GuildDetail.voice_states` lists who is connected to
 the visible voice channels; changes arrive as `VOICE_STATE_UPDATE` /

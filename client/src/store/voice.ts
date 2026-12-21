@@ -142,6 +142,8 @@ interface VoiceState {
   deafened: boolean;
   canSpeak: boolean;
   canVideo: boolean;
+  /** Screen sharing; a server mute takes it away along with the microphone. */
+  canShare: boolean;
   /** Last error (an ApiError with a translatable code). */
   error: unknown;
   /** Calls in encrypted channels are end-to-end encrypted (key from the MLS group). */
@@ -186,6 +188,7 @@ const idle = {
   screenEnabled: false,
   canSpeak: false,
   canVideo: false,
+  canShare: false,
   pttActive: false,
   encryption: "none" as CallEncryptionState,
 };
@@ -238,6 +241,11 @@ export const useVoice = create<VoiceState>((set, get) => {
     if (get().room !== room) return;
     const { status, ...rest } = snapshot(room);
     set({ ...rest, ...(status ? { status } : {}) });
+    // LiveKit unpublishes a source whose right was taken away (server
+    // mute); also end the capture so the browser stops sharing.
+    if (rest.screenEnabled && !rest.canShare) {
+      await room.localParticipant.setScreenShareEnabled(false).catch(() => {});
+    }
   };
 
   return {
@@ -319,6 +327,7 @@ export const useVoice = create<VoiceState>((set, get) => {
           status: "connected",
           canSpeak: grant.can_speak,
           canVideo: grant.can_video,
+          canShare: grant.can_share_screen ?? grant.can_video,
           encryption: encryption ? "e2ee" : "none",
         });
         await refresh();
@@ -400,7 +409,7 @@ export const useVoice = create<VoiceState>((set, get) => {
       const { room, screenEnabled } = get();
       if (!room) return;
       try {
-        const { capture, publish } = (await loadLiveKit()).screenShareOptions(get().video.screen);
+        const { capture, publish } = (await loadLiveKit()).screenShareOptions(get().video.screen, get().canSpeak);
         await room.localParticipant.setScreenShareEnabled(!screenEnabled, capture, publish);
       } catch (err) {
         // Cancelling the picker is not an error worth showing.
