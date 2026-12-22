@@ -23,15 +23,16 @@ use anyhow::Context;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rookla_proto::federation::Empty;
 use rookla_proto::gateway::PresenceStatus;
 use rookla_proto::push::{
-    GatewayPushRequest, PushDevice, PushEvent, PushKind, PushNotice, PushNotification, PushUrgency,
-    RegisterPushDeviceRequest, GATEWAY_PAYLOAD_MAX, PUSH_NOTICE_MAX_USERS,
+    GatewayPushRequest, MovePushDeviceRequest, PushDevice, PushEvent, PushKind, PushNotice,
+    PushNotification, PushUrgency, RegisterPushDeviceRequest, GATEWAY_PAYLOAD_MAX,
+    PUSH_NOTICE_MAX_USERS,
 };
 use rookla_proto::Snowflake;
 use time::OffsetDateTime;
@@ -128,6 +129,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/users/@me/push-devices", get(list).post(register))
         .route("/users/@me/push-devices/{id}", delete(remove))
+        .route("/push-devices/endpoint", put(move_endpoint))
         .route("/s2s/push", post(receive_notice))
 }
 
@@ -170,6 +172,76 @@ fn valid_unifiedpush_endpoint(state: &AppState, endpoint: &str) -> bool {
     scheme_ok && url.host_str().is_some() && url.username().is_empty()
 }
 
+/// Checks a registration; returns its decoded keys.
+fn check_registration(
+    state: &AppState,
+    req: &RegisterPushDeviceRequest,
+) -> ApiResult<(Vec<u8>, Vec<u8>)> {
+    if !state.config.push.allows(req.kind) {
+        return Err(unavailable());
+    }
+    let endpoint = req.endpoint.trim();
+    if endpoint.is_empty()
+        || endpoint.len() > ENDPOINT_MAX
+        || endpoint.chars().any(char::is_control)
+        || (req.kind == PushKind::UnifiedPush && !valid_unifiedpush_endpoint(state, endpoint))
+    {
+        return Err(ApiError::bad_request(
+            "invalid_endpoint",
+            "invalid push endpoint",
+        ));
+    }
+    match (decode_key(&req.p256dh), decode_key(&req.auth)) {
+        (Some(p256dh), Some(auth)) if webpush::validate_keys(&p256dh, &auth) => Ok((p256dh, auth)),
+        _ => Err(ApiError::bad_request("invalid_keys", "invalid push keys")),
+    }
+}
+
+/// `PUT /push-devices/endpoint`: see [`MovePushDeviceRequest`].
+async fn move_endpoint(
+    State(state): State<Arc<AppState>>,
+    crate::auth::ClientIp(ip): crate::auth::ClientIp,
+    Json(req): Json<MovePushDeviceRequest>,
+) -> ApiResult<StatusCode> {
+    use sha2::{Digest, Sha256};
+    state.rate_limit(&format!("push-move:{ip}"), state.config.limits.refresh)?;
+    let (p256dh, auth) = check_registration(&state, &req.new)?;
+    let kind = kind_to_db(req.new.kind);
+    let given = decode_key(&req.auth).unwrap_or_default();
+    let mut tx = state.db.begin().await?;
+    let device: Option<(i64, i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, user_id, auth FROM push_devices WHERE kind = $1 AND endpoint = $2",
+    )
+    .bind(kind)
+    .bind(req.endpoint.trim())
+    .fetch_optional(&mut *tx)
+    .await?;
+    // Digests, so that the time taken tells nothing about the secret.
+    let (id, user, _) = device
+        .filter(|(_, _, secret)| Sha256::digest(secret) == Sha256::digest(&given))
+        .ok_or_else(|| ApiError::not_found("device"))?;
+    // In turn with `register`: if the app registered the new endpoint
+    // itself meanwhile, it also removes the old one.
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE push_devices SET endpoint = $3, p256dh = $4, auth = $5
+         WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM push_devices
+             WHERE kind = $2 AND endpoint = $3 AND id <> $1)",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(req.new.endpoint.trim())
+    .bind(&p256dh)
+    .bind(&auth)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /users/@me/push-devices`: registers a device for the current
 /// session. The same endpoint registered again (also by another account)
 /// moves to this session with the new keys.
@@ -183,26 +255,8 @@ async fn register(
         ApiError::bad_request("session_required", "log in again to enable notifications")
     })?;
     require_local(&state, me).await?;
-    if !state.config.push.allows(req.kind) {
-        return Err(unavailable());
-    }
+    let (p256dh, auth) = check_registration(&state, &req)?;
     let endpoint = req.endpoint.trim();
-    if endpoint.is_empty()
-        || endpoint.len() > ENDPOINT_MAX
-        || endpoint.chars().any(char::is_control)
-        || (req.kind == PushKind::UnifiedPush && !valid_unifiedpush_endpoint(&state, endpoint))
-    {
-        return Err(ApiError::bad_request(
-            "invalid_endpoint",
-            "invalid push endpoint",
-        ));
-    }
-    let (Some(p256dh), Some(auth)) = (decode_key(&req.p256dh), decode_key(&req.auth)) else {
-        return Err(ApiError::bad_request("invalid_keys", "invalid push keys"));
-    };
-    if !webpush::validate_keys(&p256dh, &auth) {
-        return Err(ApiError::bad_request("invalid_keys", "invalid push keys"));
-    }
 
     let mut tx = state.db.begin().await?;
     // Serialize registrations of one user so the device limit holds.
@@ -359,7 +413,9 @@ async fn receive_notice(
     let users: Vec<Snowflake> = users.into_iter().map(sf).collect();
     let mut notification = notice.notification;
     notification.body = notification.body.map(|b| notify::shorten(&b));
-    deliver(&state, &users, &notification).await;
+    // Accepted: the origin mustn't wait for slow gateways. If it gave up, it
+    // would tell the users' clients to notify themselves as well.
+    tokio::spawn(async move { deliver(&state, &users, &notification).await });
     Ok(Json(Empty {}))
 }
 

@@ -6,6 +6,7 @@ Everything the Rookla client needs: register for pushes, report the open channel
 
 - `allow-status`
 - `allow-register`
+- `allow-announced`
 - `allow-unregister`
 - `allow-current`
 - `allow-configure`
@@ -23,6 +24,32 @@ Everything the Rookla client needs: register for pushes, report the open channel
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`rookla-push:allow-announced`
+
+</td>
+<td>
+
+Enables the announced command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`rookla-push:deny-announced`
+
+</td>
+<td>
+
+Denies the announced command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

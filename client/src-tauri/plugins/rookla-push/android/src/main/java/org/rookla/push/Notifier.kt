@@ -34,6 +34,9 @@ object Notifier {
   /** Notification id of a channel (the same for every message in it). */
   fun idOf(server: String, channelId: String): Int = "$server|$channelId".hashCode()
 
+  /** A ringing call has its own, so that a message doesn't replace it. */
+  private fun callIdOf(server: String, channelId: String): Int = "$server|$channelId|call".hashCode()
+
   /** Shows one decrypted push; malformed ones are dropped. */
   fun show(context: Context, plaintext: ByteArray) {
     val n =
@@ -55,8 +58,8 @@ object Notifier {
     if (event == "call" && PushPlugin.foreground) return
 
     ensureChannels(context)
-    val id = idOf(server, channelId)
     val isCall = event == "call"
+    val id = if (isCall) callIdOf(server, channelId) else idOf(server, channelId)
     val text =
       when {
         isCall -> Store.label(context, "call", "Incoming call")
@@ -110,8 +113,16 @@ object Notifier {
   /** Removes the notification of a channel (read on this or another device). */
   fun clear(context: Context, server: String, channelId: String) {
     val id = idOf(server, channelId)
-    NotificationManagerCompat.from(context).cancel(id)
+    val manager = NotificationManagerCompat.from(context)
+    manager.cancel(id)
+    manager.cancel(callIdOf(server, channelId))
     Store.clearLines(context, id)
+  }
+
+  /** Removes everything shown and stored (signed out, or pushes turned off). */
+  fun clearAll(context: Context) {
+    NotificationManagerCompat.from(context).cancelAll()
+    Store.clearAllLines(context)
   }
 
   private fun post(context: Context, id: Int, notification: android.app.Notification) {

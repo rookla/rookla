@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the announced command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-announced",
+          "markdownDescription": "Enables the announced command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the announced command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-announced",
+          "markdownDescription": "Denies the announced command without any pre-configured scope."
+        },
+        {
           "description": "Enables the clear command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear",
@@ -415,10 +427,10 @@
           "markdownDescription": "Denies the unregister command without any pre-configured scope."
         },
         {
-          "description": "Everything the Rookla client needs: register for pushes, report the open channel, clear or open notifications and listen to the plugin's events.\n#### This default permission set includes:\n\n- `allow-status`\n- `allow-register`\n- `allow-unregister`\n- `allow-current`\n- `allow-configure`\n- `allow-focus`\n- `allow-clear`\n- `allow-take-opened`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "description": "Everything the Rookla client needs: register for pushes, report the open channel, clear or open notifications and listen to the plugin's events.\n#### This default permission set includes:\n\n- `allow-status`\n- `allow-register`\n- `allow-announced`\n- `allow-unregister`\n- `allow-current`\n- `allow-configure`\n- `allow-focus`\n- `allow-clear`\n- `allow-take-opened`\n- `allow-register-listener`\n- `allow-remove-listener`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Everything the Rookla client needs: register for pushes, report the open channel, clear or open notifications and listen to the plugin's events.\n#### This default permission set includes:\n\n- `allow-status`\n- `allow-register`\n- `allow-unregister`\n- `allow-current`\n- `allow-configure`\n- `allow-focus`\n- `allow-clear`\n- `allow-take-opened`\n- `allow-register-listener`\n- `allow-remove-listener`"
+          "markdownDescription": "Everything the Rookla client needs: register for pushes, report the open channel, clear or open notifications and listen to the plugin's events.\n#### This default permission set includes:\n\n- `allow-status`\n- `allow-register`\n- `allow-announced`\n- `allow-unregister`\n- `allow-current`\n- `allow-configure`\n- `allow-focus`\n- `allow-clear`\n- `allow-take-opened`\n- `allow-register-listener`\n- `allow-remove-listener`"
         }
       ]
     }

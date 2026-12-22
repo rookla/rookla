@@ -22,6 +22,8 @@ import { useSession } from "./session";
 const PLUGIN = "rookla-push";
 /** The user's choice on this device: "off", "fcm", "unifiedpush"; unset = automatic. */
 const MODE_KEY = "rookla.push";
+/** The UnifiedPush distributor chosen last. */
+const DISTRIBUTOR_KEY = "rookla.push.distributor";
 /** How long a distributor may take to hand out an endpoint. */
 const REGISTER_TIMEOUT_MS = 30_000;
 
@@ -58,10 +60,13 @@ export const usePush = create<PushState>(() => ({ status: null, device: null, er
 
 /**
  * Called on sign-out: the registration belongs to the signed-in account and
- * must not keep the next account's local notifications quiet.
+ * must not keep the next account's local notifications quiet. The device
+ * itself also stops receiving, in case the server can't be told now; the
+ * next sign-in registers it again.
  */
-export function forgetPushDevice(): void {
+export async function forgetPushDevice(): Promise<void> {
   if (usePush.getState().device) usePush.setState({ device: null });
+  if (isAndroidApp()) await plugin("unregister").catch((err: unknown) => console.warn("[push] unregister failed", err));
 }
 
 /** Whether pushes reach this device; the web client then doesn't notify itself. */
@@ -82,12 +87,24 @@ function storedMode(): PushKind | "off" | null {
   }
 }
 
-function storeMode(mode: PushKind | "off"): void {
+function storeChoice(choice: PushChoice): void {
   try {
-    localStorage.setItem(MODE_KEY, mode);
+    localStorage.setItem(MODE_KEY, choice.kind);
+    if (choice.kind === "unifiedpush") localStorage.setItem(DISTRIBUTOR_KEY, choice.distributor);
   } catch {
     // Not persisted; applies until the app restarts.
   }
+}
+
+/** The distributor to use without asking: the one chosen last, else any. */
+export function pickDistributor(distributors: Distributor[]): Distributor | undefined {
+  let last: string | null = null;
+  try {
+    last = localStorage.getItem(DISTRIBUTOR_KEY);
+  } catch {
+    // Not known.
+  }
+  return distributors.find((d) => d.id === last) ?? distributors[0];
 }
 
 /** Push kinds the home server offers (READY), or null before it. */
@@ -154,6 +171,8 @@ async function announce(registration: NativeRegistration): Promise<void> {
   if (useSession.getState().api !== api) return;
   // Stored before the next await, which a sign-out could overtake.
   usePush.setState({ device, error: null });
+  // Lets the native side report a new endpoint while the app is closed.
+  await plugin("announced", { apiUrl: api.apiBaseUrl }).catch(() => {});
   if (previous && previous.id !== device.id) await deletePushDevice(api, previous.id).catch(() => {});
 }
 
@@ -170,7 +189,7 @@ async function registerNative(choice: Exclude<PushChoice, { kind: "off" }>): Pro
 
 /** Changes how this device gets pushes (from the settings). */
 export async function choosePush(choice: PushChoice): Promise<void> {
-  storeMode(choice.kind);
+  storeChoice(choice);
   usePush.setState({ lastFailure: null });
   try {
     if (choice.kind === "off") {
@@ -201,14 +220,14 @@ async function syncPush(kinds: PushKind[]): Promise<void> {
   if (registration && !kinds.includes(registration.kind)) registration = null;
   if (!registration) {
     const fcm = status.fcm && kinds.includes("fcm");
-    const distributor = kinds.includes("unifiedpush") ? status.distributors[0] : undefined;
+    const distributor = kinds.includes("unifiedpush") ? pickDistributor(status.distributors) : undefined;
     let choice: PushChoice | null = null;
     if (fcm && mode !== "unifiedpush") choice = { kind: "fcm" };
     else if (distributor) choice = { kind: "unifiedpush", distributor: distributor.id };
     else if (fcm) choice = { kind: "fcm" };
     if (!choice || !(await notificationsAllowed())) return;
     registration = await registerNative(choice);
-    storeMode(choice.kind);
+    storeChoice(choice);
     await refreshPushStatus().catch(() => {});
   }
   await announce(registration);

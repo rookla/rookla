@@ -39,5 +39,7 @@ class FcmService : FirebaseMessagingService() {
     val updated = current.copy(endpoint = token)
     Store.saveRegistration(this, updated)
     PushPlugin.registrationChanged(updated)
+    // Called on a worker thread.
+    HomeServer.move(this, current, updated)
   }
 }

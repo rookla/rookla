@@ -591,6 +591,7 @@ registered them: once it ends, the device gets nothing and is removed.
 | POST   | `/users/@me/push-devices` `{kind, endpoint, p256dh, auth}` | `kind`: `fcm` (endpoint = FCM registration token, sent through the server's push gateway) or `unifiedpush` (endpoint = https URL the server posts to). `p256dh`: the device's uncompressed P-256 public key, `auth`: 16 random bytes, both base64url. 201 `{id, kind, created_at, current}`; the same endpoint again (from any account) moves to this session → 200. 400 `push_unavailable` if the operator didn't enable that kind (`READY.push_kinds`), `invalid_endpoint`, `invalid_keys`, `too_many_devices` (10), `session_required` |
 | GET    | `/users/@me/push-devices` | the user's devices with a live session; `current` marks the caller's |
 | DELETE | `/users/@me/push-devices/{id}` | 204 |
+| PUT    | `/push-devices/endpoint` `{endpoint, auth, new: {kind, endpoint, p256dh, auth}}` | no login: a device whose endpoint changed while the app was closed moves its registration; the old endpoint and its `auth` prove that it is the device. 204; 404 if they don't match |
 
 A push carries one JSON `PushNotification`, encrypted for the device
 with RFC 8291 (`aes128gcm`, one record, as in Web Push):
@@ -1224,8 +1225,8 @@ users; `notification` as in "Push notifications" above, with
 `server` = A). B ignores it when push is off, otherwise checks that
 `notification.server` is the origin and keeps only its own users who have
 used A (federation token issued for A or a DM with A, see profile changes
-above), then delivers like for its own channels. Not retried: a late push
-is worthless.
+above), answers, then delivers like for its own channels. Not retried: a
+late push is worthless.
 
 ### Signed S2S requests
 

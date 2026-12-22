@@ -167,6 +167,18 @@ fn client_ip(peer: IpAddr, trusted: Option<IpAddr>, headers: &HeaderMap) -> IpAd
         .unwrap_or(peer)
 }
 
+/// What the per-address limit counts by: an IPv6 client usually holds a
+/// whole /64.
+fn limit_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+        v4 => v4.to_string(),
+    }
+}
+
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({ "status": "ok", "fcm": state.fcm.is_some() }))
 }
@@ -178,7 +190,7 @@ async fn push(
     body: Result<Json<GatewayPushRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let ip = client_ip(peer.ip(), state.config.trusted_proxy, &headers);
-    if !state.ips.check(&ip.to_string()) {
+    if !state.ips.check(&limit_key(ip)) {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -250,5 +262,13 @@ mod tests {
         let other: IpAddr = "10.0.0.3".parse().unwrap();
         assert_eq!(client_ip(other, Some(proxy), &headers), other);
         assert_eq!(client_ip(proxy, None, &headers), proxy);
+    }
+
+    #[test]
+    fn ipv6_is_limited_per_prefix() {
+        let key = |s: &str| limit_key(s.parse().unwrap());
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:192.0.2.1"), "192.0.2.1");
     }
 }

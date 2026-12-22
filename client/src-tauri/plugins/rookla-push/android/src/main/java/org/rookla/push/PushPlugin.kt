@@ -25,6 +25,11 @@ class RegisterArgs {
 }
 
 @InvokeArg
+class AnnouncedArgs {
+  lateinit var apiUrl: String
+}
+
+@InvokeArg
 class ConfigureArgs {
   /** Notification texts in the app's language (see `Store.label` keys). */
   var labels: Map<String, String>? = null
@@ -212,7 +217,14 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     FcmKeys.delete(activity)
   }
 
-  /** Stops receiving pushes on this device. */
+  /** The home server at this API URL knows the current registration. */
+  @Command
+  fun announced(invoke: Invoke) {
+    Store.saveApiUrl(activity, invoke.parseArgs(AnnouncedArgs::class.java).apiUrl)
+    invoke.resolve()
+  }
+
+  /** Stops receiving pushes on this device and removes what they left. */
   @Command
   fun unregister(invoke: Invoke) {
     when (Store.registration(activity)?.kind) {
@@ -223,6 +235,8 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       }
     }
     Store.saveRegistration(activity, null)
+    Store.saveApiUrl(activity, null)
+    Notifier.clearAll(activity)
     invoke.resolve()
   }
 

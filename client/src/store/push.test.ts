@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PushDevice } from "../api/push";
-import { nativeError, pushActive, usePush } from "./push";
+import { nativeError, pickDistributor, pushActive, usePush } from "./push";
 import { useSession } from "./session";
 
 describe("push registration", () => {
@@ -10,6 +10,18 @@ describe("push registration", () => {
     expect(pushActive()).toBe(true);
     await useSession.getState().signOut();
     expect(pushActive()).toBe(false);
+  });
+});
+
+describe("pickDistributor", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the last choice while it is installed", () => {
+    vi.stubGlobal("localStorage", { getItem: () => "b" });
+    const [a, b] = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+    expect(pickDistributor([a, b])).toBe(b);
+    expect(pickDistributor([a])).toBe(a);
+    expect(pickDistributor([])).toBeUndefined();
   });
 });
 

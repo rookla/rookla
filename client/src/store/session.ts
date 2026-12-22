@@ -507,6 +507,7 @@ export const useSession = create<SessionState>((set, get) => {
             .filter((c) => c !== api)
             .map((c) => c.logout()),
           api?.logout(),
+          forgetPushDevice(),
         ]),
         SIGN_OUT_WAIT_MS,
       );
@@ -515,7 +516,6 @@ export const useSession = create<SessionState>((set, get) => {
       retryTimers.clear();
       restoring.clear();
       guildReloads.clear();
-      forgetPushDevice();
       clearClosedRemoteDms();
       clearLocalMentions();
       clearComposers();

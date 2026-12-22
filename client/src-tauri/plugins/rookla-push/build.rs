@@ -3,6 +3,7 @@
 const COMMANDS: &[&str] = &[
     "status",
     "register",
+    "announced",
     "unregister",
     "current",
     "configure",

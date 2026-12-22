@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-announced"
+description = "Enables the announced command without any pre-configured scope."
+commands.allow = ["announced"]
+
+[[permission]]
+identifier = "deny-announced"
+description = "Denies the announced command without any pre-configured scope."
+commands.deny = ["announced"]

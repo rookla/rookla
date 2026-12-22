@@ -36,6 +36,7 @@ object Store {
   private const val PREFS = "rookla_push"
   private const val REGISTRATION = "registration"
   private const val LABELS = "labels"
+  private const val API_URL = "api_url"
   private const val HISTORY = "history_"
   private const val MAX_LINES = 6
 
@@ -62,6 +63,13 @@ object Store {
     prefs(context).edit().apply {
       if (registration == null) remove(REGISTRATION) else putString(REGISTRATION, registration.toJson().toString())
     }.apply()
+  }
+
+  /** The API of the home server that knows the registration. */
+  fun apiUrl(context: Context): String? = prefs(context).getString(API_URL, null)
+
+  fun saveApiUrl(context: Context, url: String?) {
+    prefs(context).edit().apply { if (url == null) remove(API_URL) else putString(API_URL, url) }.apply()
   }
 
   /** Text for `key`, from the labels the web client sent, else [fallback]. */
@@ -100,6 +108,11 @@ object Store {
     } catch (e: Exception) {
       emptyList()
     }
+  }
+
+  fun clearAllLines(context: Context) {
+    val prefs = prefs(context)
+    prefs.edit().apply { prefs.all.keys.filter { it.startsWith(HISTORY) }.forEach { remove(it) } }.apply()
   }
 
   fun clearLines(context: Context, id: Int) {

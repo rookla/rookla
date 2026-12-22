@@ -202,7 +202,8 @@ impl Fcm {
 }
 
 /// Whether an FCM error means the token is dead: `UNREGISTERED`, or an
-/// invalid argument about the registration token.
+/// invalid argument about the registration token. Not any 404: a wrong
+/// project or URL answers that too, and home servers delete the device.
 fn is_unregistered(status: u16, body: &Value) -> bool {
     let error = &body["error"];
     let codes = error["details"]
@@ -215,7 +216,6 @@ fn is_unregistered(status: u16, body: &Value) -> bool {
         unregistered |= code == "UNREGISTERED";
     }
     unregistered
-        || status == 404
         || (status == 400
             && error["message"]
                 .as_str()
@@ -234,6 +234,10 @@ mod tests {
         let invalid = json!({"error": {"code": 400, "status": "INVALID_ARGUMENT",
             "message": "The registration token is not a valid FCM registration token"}});
         assert!(is_unregistered(400, &invalid));
+        let wrong_project = json!({"error": {"code": 404, "status": "NOT_FOUND",
+            "message": "Requested entity was not found."}});
+        assert!(!is_unregistered(404, &wrong_project));
+        assert!(!is_unregistered(404, &Value::Null));
         let quota = json!({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}});
         assert!(!is_unregistered(429, &quota));
         assert!(!is_unregistered(

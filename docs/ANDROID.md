@@ -37,6 +37,9 @@ The plugin's Kotlin half receives pushes without starting the web view:
    registrations). The web client sends endpoint and public keys to the home
    server (`POST /users/@me/push-devices`) on every start, so the device
    follows the current login session, and again when the endpoint changes.
+   If it changes while the app is closed, the plugin tells the home server
+   itself (`HomeServer.kt`). Signing out drops the registration, the keys
+   and all shown notifications on the device, also without a connection.
 3. A push (FCM data message `{"p": …}` or a UnifiedPush message) is
    decrypted (RFC 8291) and shown as a notification: one per channel with
    the last lines (messaging style), calls on a separate channel with the

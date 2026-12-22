@@ -301,6 +301,61 @@ async fn devices_are_registered_per_session(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn devices_move_their_endpoint_without_a_session(db: PgPool) {
+    let service = PushService::start().await;
+    let srv = spawn_with(db, with_push(&service)).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let (device, old) = register_device(&srv, &bob, "fcm", "old-token").await;
+    let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+    let public = private.compute_public_key().unwrap();
+    let auth = rand_bytes();
+    let request = |secret: &[u8], endpoint: &str| {
+        json!({
+            "endpoint": "old-token",
+            "auth": URL_SAFE_NO_PAD.encode(secret),
+            "new": {
+                "kind": "fcm",
+                "endpoint": endpoint,
+                "p256dh": URL_SAFE_NO_PAD.encode(public.as_ref()),
+                "auth": URL_SAFE_NO_PAD.encode(auth),
+            },
+        })
+    };
+    let put = |body| srv.call(Method::PUT, "/push-devices/endpoint", None, Some(body));
+
+    // Knowing the endpoint (as the push gateway does) isn't enough.
+    let (s, _) = put(request(&[0; 16], "new-token")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, body) = put(request(&old.auth, "")).await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_endpoint"))
+    );
+    let (s, _) = put(request(&old.auth, "new-token")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = put(request(&old.auth, "newer-token")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let list: Vec<PushDevice> = srv
+        .ok(
+            Method::GET,
+            "/users/@me/push-devices",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list.iter().map(|d| d.id).collect::<Vec<_>>(), [device.id]);
+    let dm = open_dm(&srv, &alice, &bob).await;
+    send(&srv, &alice, dm.id, "still there?").await;
+    let (req, payload) = gateway_request(&service.nth(1).await);
+    assert_eq!(req.token, "new-token");
+    let n = DeviceKeys { private, auth }.decrypt(&payload);
+    assert_eq!(n.body.as_deref(), Some("still there?"));
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn dm_messages_go_through_the_gateway(db: PgPool) {
     let service = PushService::start().await;
     let srv = spawn_with(db, with_push(&service)).await;

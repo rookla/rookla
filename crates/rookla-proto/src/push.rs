@@ -40,6 +40,19 @@ pub struct RegisterPushDeviceRequest {
     pub auth: String,
 }
 
+/// `PUT /push-devices/endpoint`: a device whose endpoint changed while the
+/// app was closed moves its registration. Needs no session; the old
+/// endpoint together with its secret proves that it is the device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MovePushDeviceRequest {
+    /// The endpoint as registered.
+    pub endpoint: String,
+    /// The secret registered with it.
+    pub auth: String,
+    /// The new registration, of the same kind.
+    pub new: RegisterPushDeviceRequest,
+}
+
 /// A registered device as returned to its owner (the endpoint and keys are
 /// never sent back).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

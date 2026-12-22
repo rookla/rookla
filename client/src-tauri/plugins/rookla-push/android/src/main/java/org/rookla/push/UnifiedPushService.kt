@@ -1,6 +1,7 @@
 package org.rookla.push
 
 import android.util.Log
+import kotlin.concurrent.thread
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.UnifiedPush
@@ -13,8 +14,13 @@ class UnifiedPushService : PushService() {
     val keys = endpoint.pubKeySet ?: return PushPlugin.registrationFailed("no_keys")
     val registration =
       Registration("unifiedpush", endpoint.url, keys.pubKey, keys.auth, UnifiedPush.getAckDistributor(this))
+    val previous = Store.registration(this)
     Store.saveRegistration(this, registration)
     PushPlugin.registrationChanged(registration)
+    if (previous != null && previous.kind == registration.kind && previous != registration) {
+      val context = applicationContext
+      thread { HomeServer.move(context, previous, registration) }
+    }
   }
 
   override fun onMessage(message: PushMessage, instance: String) {
