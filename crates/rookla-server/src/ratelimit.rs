@@ -117,6 +117,8 @@ impl Default for RateLimits {
 pub trait RateLimiter: Send + Sync {
     /// Takes one token for `key`. On failure returns how long to wait.
     fn check(&self, key: &str, rule: Rule) -> Result<(), Duration>;
+    /// Like `check`, but takes nothing: for limits on failures only.
+    fn peek(&self, key: &str, rule: Rule) -> Result<(), Duration>;
 }
 
 struct Bucket {
@@ -205,6 +207,21 @@ impl RateLimiter for MemoryLimiter {
         bucket.full_at = now + Duration::from_secs_f64((burst - bucket.tokens) / rate);
         result
     }
+
+    fn peek(&self, key: &str, rule: Rule) -> Result<(), Duration> {
+        let now = Instant::now();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bucket) = state.map.get(key) else {
+            return Ok(());
+        };
+        let rate = f64::from(rule.burst) / rule.per.as_secs_f64();
+        let tokens = bucket.tokens + now.duration_since(bucket.updated).as_secs_f64() * rate;
+        if tokens >= 1.0 {
+            Ok(())
+        } else {
+            Err(Duration::from_secs_f64((1.0 - tokens) / rate))
+        }
+    }
 }
 
 /// A limiter that allows everything (rate limiting disabled).
@@ -212,6 +229,10 @@ pub struct NoLimiter;
 
 impl RateLimiter for NoLimiter {
     fn check(&self, _key: &str, _rule: Rule) -> Result<(), Duration> {
+        Ok(())
+    }
+
+    fn peek(&self, _key: &str, _rule: Rule) -> Result<(), Duration> {
         Ok(())
     }
 }
@@ -233,8 +254,10 @@ mod tests {
         let limiter = MemoryLimiter::default();
         let rule = Rule::new(3, 60);
         for _ in 0..3 {
+            assert!(limiter.peek("a", rule).is_ok());
             assert!(limiter.check("a", rule).is_ok());
         }
+        assert!(limiter.peek("a", rule).is_err());
         let wait = limiter.check("a", rule).unwrap_err();
         assert!(wait > Duration::from_secs(15) && wait <= Duration::from_secs(20));
         assert!(limiter.check("b", rule).is_ok(), "keys are independent");

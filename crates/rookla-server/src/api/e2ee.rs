@@ -26,7 +26,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::Signer;
 use futures_util::{stream, StreamExt};
-use rookla_e2ee::inspect;
+use rookla_e2ee::{inspect, verify};
 use rookla_proto::api::Channel;
 use rookla_proto::e2ee::{
     group_id, limits, BackupEntry, BackupInfo, BackupQuery, ClaimedKeyPackage, CommitRequest,
@@ -47,6 +47,7 @@ use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
 use crate::federation::{http, s2s};
+use crate::ratelimit::Rule;
 use crate::state::{db_id, sf, AppState, UserRow};
 
 /// `messages.mls_kind` values.
@@ -1098,6 +1099,33 @@ fn stale_epoch() -> ApiError {
     )
 }
 
+/// Refused commits a device may send before it is blocked from sending any.
+const FORGED_COMMITS: Rule = Rule::new(5, 5 * 60 * 60);
+
+struct CommitCheck {
+    before: Option<String>,
+    commit: String,
+    after: String,
+}
+
+impl CommitCheck {
+    /// Returns the device that committed, if that can be told.
+    fn run(&self) -> Result<Option<DeviceRef>, rookla_e2ee::Error> {
+        let Some(before) = &self.before else {
+            return verify::group_info(&self.after).map(|()| None);
+        };
+        match verify::commit(before, &self.commit, &self.after) {
+            Ok(sender) => Ok(Some(sender)),
+            // A group info stored before they were checked may be broken.
+            // Then nothing can be compared, and a sound one repairs it.
+            Err(_) if verify::group_info(before).is_err() => {
+                verify::group_info(&self.after).map(|()| None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// `POST /channels/{id}/mls/commit`.
 async fn commit(
     State(state): State<Arc<AppState>>,
@@ -1108,6 +1136,13 @@ async fn commit(
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
     let dm = encrypted_channel(&state, channel_id, me).await?;
     check_sender_device(&state, me, req.device_id).await?;
+    let forgeries = format!("forged-commits:{}", req.device_id);
+    if state.config.limits.enabled {
+        state
+            .limiter
+            .peek(&forgeries, FORGED_COMMITS)
+            .map_err(ApiError::rate_limited)?;
+    }
     check_size(&req.commit, limits::MLS_HANDSHAKE_BYTES_MAX, "commit")?;
     check_size(
         &req.group_info,
@@ -1165,6 +1200,50 @@ async fn commit(
             return Err(bad("invalid_welcome", "recipients without a welcome"));
         }
         None => {}
+    }
+
+    // Checked before the group row is locked: the group info of an epoch
+    // never changes, and the epoch is checked again below.
+    let before: Option<(i64, String)> =
+        sqlx::query_as("SELECT epoch, group_info FROM mls_groups WHERE channel_id = $1")
+            .bind(dm.row.id)
+            .fetch_optional(&state.db)
+            .await?;
+    if before.as_ref().map_or(0, |(epoch, _)| *epoch) != framing.epoch as i64 {
+        return Err(stale_epoch());
+    }
+    if framing.private && state.config.require_signed_commits {
+        return Err(bad(
+            "unsigned_commit",
+            "encrypted commits are not accepted: update the app",
+        ));
+    }
+    let check = CommitCheck {
+        // The state before the first commit isn't known, and encrypted
+        // commits can't be read.
+        before: before.map(|(_, info)| info).filter(|_| !framing.private),
+        commit: req.commit.clone(),
+        after: req.group_info.clone(),
+    };
+    let checked = tokio::task::spawn_blocking(move || check.run())
+        .await
+        .map_err(anyhow::Error::from)?;
+    let refused = match checked {
+        Ok(Some(sender)) if dm.local_id(&sender.user) != Some(me) => {
+            Some("another user's commit".to_owned())
+        }
+        Ok(Some(sender)) if sender.device_id != req.device_id => {
+            Some("another device's commit".to_owned())
+        }
+        Ok(_) => None,
+        Err(err) => Some(err.to_string()),
+    };
+    if let Some(reason) = refused {
+        // Apps don't produce these: a device that keeps trying is stopped
+        // from changing groups for a while.
+        tracing::warn!(user = %me, device = %req.device_id, channel = %channel_id, reason, "refused an MLS commit");
+        state.rate_limit(&forgeries, FORGED_COMMITS)?;
+        return Err(bad("invalid_commit", "the commit doesn't fit the group"));
     }
 
     let mut tx = state.db.begin().await?;

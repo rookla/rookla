@@ -204,9 +204,15 @@ fn sender_ratchet() -> SenderRatchetConfiguration {
     SenderRatchetConfiguration::new(20, 1000)
 }
 
+/// Commits are signed but not encrypted, so the hosting server can check them
+/// before anyone gets them (see [`crate::verify`]); it knows the group's
+/// members anyway. Application messages are always encrypted. Encrypted
+/// commits of older clients are still read.
+const WIRE_FORMAT: WireFormatPolicy = MIXED_PLAINTEXT_WIRE_FORMAT_POLICY;
+
 fn join_config() -> MlsGroupJoinConfig {
     MlsGroupJoinConfig::builder()
-        .wire_format_policy(MIXED_CIPHERTEXT_WIRE_FORMAT_POLICY)
+        .wire_format_policy(WIRE_FORMAT)
         .padding_size(PADDING)
         .max_past_epochs(rookla_proto::e2ee::limits::PAST_EPOCHS as usize)
         .sender_ratchet_configuration(sender_ratchet())
@@ -216,7 +222,7 @@ fn join_config() -> MlsGroupJoinConfig {
 
 /// Leaf node capabilities: the ciphersuite (the post-quantum ones aren't in
 /// OpenMLS' defaults) and the key package extensions in use.
-fn capabilities() -> Capabilities {
+pub(crate) fn capabilities() -> Capabilities {
     Capabilities::new(
         None,
         Some(&[CIPHERSUITE]),
@@ -230,7 +236,7 @@ fn create_config() -> MlsGroupCreateConfig {
     MlsGroupCreateConfig::builder()
         .ciphersuite(CIPHERSUITE)
         .capabilities(capabilities())
-        .wire_format_policy(MIXED_CIPHERTEXT_WIRE_FORMAT_POLICY)
+        .wire_format_policy(WIRE_FORMAT)
         .padding_size(PADDING)
         .max_past_epochs(rookla_proto::e2ee::limits::PAST_EPOCHS as usize)
         .sender_ratchet_configuration(sender_ratchet())
@@ -251,7 +257,7 @@ pub(crate) fn unb64(text: &str) -> Result<Vec<u8>, Error> {
 /// MLS exporter label of [`Device::call_secret`].
 const CALL_SECRET_LABEL: &str = "rookla call key v1";
 
-fn mls<E: std::fmt::Display>(err: E) -> Error {
+pub(crate) fn mls<E: std::fmt::Display>(err: E) -> Error {
     Error::Mls(err.to_string())
 }
 
@@ -265,7 +271,7 @@ fn parse(data: &str) -> Result<MlsMessageIn, Error> {
 }
 
 /// Device reference stored in a credential, without verifying it again.
-fn credential_device(credential: &Credential) -> Option<DeviceRef> {
+pub(crate) fn credential_device(credential: &Credential) -> Option<DeviceRef> {
     let basic = BasicCredential::try_from(credential.clone()).ok()?;
     let cert = cert::from_identity(basic.identity()).ok()?;
     let payload: rookla_proto::e2ee::DeviceCertificatePayload =
@@ -350,7 +356,7 @@ impl Device {
         Ok(verified.device)
     }
 
-    fn credential(&self) -> Result<CredentialWithKey, Error> {
+    pub(crate) fn credential(&self) -> Result<CredentialWithKey, Error> {
         let (certificate, _) = self.certificate.as_ref().ok_or(Error::NoCertificate)?;
         Ok(CredentialWithKey {
             credential: BasicCredential::new(cert::to_identity(certificate)).into(),
@@ -442,6 +448,12 @@ impl Device {
         if group.ciphersuite() != CIPHERSUITE {
             group.delete(self.provider.storage()).map_err(mls)?;
             return Err(Error::NoGroup);
+        }
+        // Groups keep the configuration they were created with.
+        if group.configuration().wire_format_policy() != WIRE_FORMAT {
+            group
+                .set_configuration(self.provider.storage(), &join_config())
+                .map_err(mls)?;
         }
         Ok(group)
     }
@@ -758,6 +770,9 @@ impl Device {
         let epoch = info.epoch().as_u64();
         let (group, bundle) = MlsGroup::external_commit_builder()
             .with_config(join_config())
+            // The expiry of a key package says nothing about its device's
+            // membership later on.
+            .skip_lifetime_validation()
             .build_group(&self.provider, info, self.credential()?)
             .map_err(mls)?
             .leaf_node_parameters(
@@ -834,7 +849,10 @@ impl Device {
         let MlsMessageBodyIn::Welcome(welcome) = parse(welcome)?.extract() else {
             return Err(Error::InvalidMessage("not a welcome".into()));
         };
-        let staged = StagedWelcome::new_from_welcome(&self.provider, &join_config(), welcome, None)
+        let staged = StagedWelcome::build_from_welcome(&self.provider, &join_config(), welcome)
+            .map_err(mls)?
+            .skip_lifetime_validation()
+            .build()
             .map_err(mls)?;
         if staged.group_context().group_id().as_slice() != group_id {
             return Err(Error::WrongGroup);

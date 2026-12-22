@@ -2011,3 +2011,96 @@ async fn key_backup_quota(db: PgPool) {
     assert_eq!(size().await, 0);
     assert_eq!(put(version, vec![("1", 9000)]).await, ok);
 }
+
+/// Commits that don't fit the group are refused, and a device that keeps
+/// sending them is stopped.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn forged_commits_are_refused(db: PgPool) {
+    let srv = spawn_with(db, |c| c.limits.enabled = true).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let keys = server_keys(&[&srv]).await;
+    let mut alice1 = device(&srv, &alice, "laptop").await;
+    let mut bob1 = device(&srv, &bob, "phone").await;
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let group = dm_group_id(&srv.server_name, dm.id);
+    let flip = |data: &str, from_end: usize| {
+        let mut bytes = URL_SAFE_NO_PAD.decode(data).unwrap();
+        let at = bytes.len() - from_end;
+        bytes[at] ^= 1;
+        URL_SAFE_NO_PAD.encode(bytes)
+    };
+    let code = |(status, body): (StatusCode, Value)| {
+        (status, body["code"].as_str().unwrap_or_default().to_owned())
+    };
+    let invalid = (StatusCode::BAD_REQUEST, "invalid_commit".to_owned());
+
+    let create = alice1.mls.create_group(&group, &[], &trust).unwrap();
+    let mut broken = create.clone();
+    broken.group_info = flip(&create.group_info, 10);
+    let answer = submit(&srv, &alice.token, dm.id, &alice1, &broken).await;
+    assert_eq!(code(answer), invalid);
+    let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+
+    let join = bob1
+        .mls
+        .join_external(&group, &create.group_info, &trust)
+        .unwrap();
+    // Someone else's commit, even a sound one.
+    let answer = submit(&srv, &alice.token, dm.id, &alice1, &join).await;
+    assert_eq!(code(answer), invalid);
+    // The signature is followed by the confirmation tag (33 bytes).
+    let mut broken = join.clone();
+    broken.commit = flip(&join.commit, 33 + 10);
+    let answer = submit(&srv, &bob.token, dm.id, &bob1, &broken).await;
+    assert_eq!(code(answer), invalid);
+    // A group of Bob's own with the same id, at the right epoch.
+    let mut other = device(&srv, &bob, "tablet").await;
+    other.mls.create_group(&group, &[], &trust).unwrap();
+    other.mls.merge_pending(&group).unwrap();
+    let packages = bob1.mls.key_packages(1, false, 0).unwrap();
+    let claimed = rookla_proto::e2ee::ClaimedKeyPackage {
+        user: bob1.me.user.clone(),
+        device_id: bob1.me.device_id,
+        certificate: bob1.device.certificate.clone(),
+        key_package: packages[0].clone(),
+    };
+    let own = other.mls.add_members(&group, &[claimed], &trust).unwrap();
+    for _ in 0..5 {
+        let answer = submit(&srv, &bob.token, dm.id, &other, &own).await;
+        assert_eq!(code(answer), invalid);
+    }
+    let (s, _) = submit(&srv, &bob.token, dm.id, &other, &own).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+
+    // Nothing of it was stored, and Bob's other device isn't blocked.
+    let state: GroupState = srv
+        .ok(
+            Method::GET,
+            &format!("/channels/{}/mls", dm.id),
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(state.epoch, Some(1));
+    assert_eq!(
+        state.group_info.as_deref(),
+        Some(create.group_info.as_str())
+    );
+    let (s, body) = submit(&srv, &bob.token, dm.id, &bob1, &join).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    bob1.mls.merge_pending(&group).unwrap();
+    alice1.mls.process(&group, &join.commit, &trust).unwrap();
+}

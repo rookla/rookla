@@ -434,6 +434,8 @@ const ITEMS = [
   { area: "Review fixes", status: "done", priority: "low", title: "Website download links (10D)",
     note: "Done 2026-12-12: website/index.html and website/de/index.html have a download section (desktop, Android, server app) and link the guides and GitHub; scripts/version.mjs keeps the versioned links in step with the release." },
 
+  { area: "E2EE (M5)", status: "progress", priority: "high", title: "Require signed MLS commits",
+    note: "Servers check commits of current apps. After the next app release has spread, turn ROOKLA_REQUIRE_SIGNED_COMMITS on by default (config.rs) and drop the lenient path for encrypted commits." },
   // ---------------------------------------------------------------- Done (kept for reference)
   { area: "Done", status: "done", priority: "normal", title: "M1: single-server chat",
     note: "Accounts, guilds, channels, roles, channel overwrites, DMs, gateway, web + desktop client, EN/DE." },

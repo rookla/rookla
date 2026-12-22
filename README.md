@@ -146,6 +146,7 @@ Server configuration uses environment variables:
 | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` | Storage each user's attachments may use on this server (`off` = unlimited); operators can override it per user |
 | `ROOKLA_STORAGE_QUOTA_GB` | none | Storage all attachments together may use |
 | `ROOKLA_BACKUP_QUOTA_MB` | `256` | Size of each user's end-to-end encryption key backup in the database (`off` = unlimited) |
+| `ROOKLA_REQUIRE_SIGNED_COMMITS` | `off` | `on` refuses changes to encrypted groups the server can't check. Apps up to 0.1.7 then can't add or remove devices in encrypted channels |
 | `ROOKLA_REPORT_RETENTION` | `365d` | Closed reports are deleted this long after the decision (`off` keeps them) |
 | `ROOKLA_REMOTE_USER_RETENTION` | `30d` | Users of other servers who are in no guild and no DM here anymore are forgotten this long after: sessions end, the row is deleted (or kept without profile data where messages, bans, reports or audit entries refer to it). `off` keeps them |
 | `ROOKLA_PUSH_GATEWAY` | `off` | Push gateway URL for FCM pushes to the Android app, e.g. `https://push.rookla.org` (see [docs/PUSH.md](docs/PUSH.md)) |

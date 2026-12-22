@@ -666,6 +666,9 @@ fn largest_group_fits_the_size_limits() {
         .add_members(&group, &[claim(&mut last)], &trust)
         .unwrap();
     check(&added);
+    let started = std::time::Instant::now();
+    rookla_e2ee::verify::commit(&created.group_info, &added.commit, &added.group_info).unwrap();
+    println!("checking the commit took {:?}", started.elapsed());
     creator.device.merge_pending(&group).unwrap();
     assert_eq!(creator.device.members(&group).unwrap().len(), n);
 }

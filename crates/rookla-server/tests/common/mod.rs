@@ -82,6 +82,7 @@ pub async fn spawn_full(
             dir: std::env::temp_dir().join(format!("rookla-test-uploads-{}", addr.port())),
         },
         uploads: rookla_server::config::UploadConfig::default(),
+        require_signed_commits: true,
         report_retention: Some(rookla_server::config::DEFAULT_REPORT_RETENTION),
         remote_user_retention: Some(rookla_server::config::DEFAULT_REMOTE_USER_RETENTION),
         push: rookla_server::push::PushConfig::default(),

@@ -852,12 +852,24 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   the epoch is 0), stores the group info for the next epoch and answers
   409 `stale_epoch` otherwise. The loser discards its pending commit,
   processes the log and retries.
+- **Commits are checked**: commits are signed but not encrypted
+  (`PublicMessage`; the server knows the members from the group info
+  anyway). The server applies a commit to the public state in the stored
+  group info and accepts it only if the signature is valid, it was made by
+  the submitting device and the new group info describes exactly the
+  resulting group (400 `invalid_commit`). A device with 5 refused commits
+  is blocked from committing for up to an hour (429). For the first commit
+  only the group info can be checked. The secret parts of a commit can only
+  be checked by members; a member that can't apply an accepted commit joins
+  again by external commit.
+- Clients up to 0.1.7 send members' commits encrypted (`PrivateMessage`).
+  Clients still read those; servers with `ROOKLA_REQUIRE_SIGNED_COMMITS=on`
+  refuse them (400 `unsigned_commit`), others check only their group info.
 - **Unanswered commits**: a client stores its state, including the pending
   commit, before submitting. If the answer never arrives (the app stops,
   the request fails, a 5xx), the server may have accepted the commit, so
   the client keeps it pending and catches up with the log: its own commit
-  at its epoch (shown by MLS as an own private message, since commits are
-  encrypted) means the server accepted it, and the pending commit is
+  at its epoch means the server accepted it, and the pending commit is
   merged. If the commit is still pending after the catch-up and
   `GET /channels/{id}/mls` reports the same epoch, it was never accepted
   and is discarded. Only a 4xx answer discards it right away.
