@@ -64,7 +64,6 @@ pub async fn my_dms(
     Ok(Json(list_dms(&state, me).await?))
 }
 
-/// Opens (or returns the existing) DM channel with another user.
 /// Per-key async locks, dropped from the map once nobody holds them.
 static PAIR_LOCKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -105,6 +104,7 @@ async fn pair_lock(key: &str) -> PairLock {
     }
 }
 
+/// Opens (or returns the existing) DM channel with another user.
 pub async fn create_dm(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -146,7 +146,7 @@ pub async fn create_dm(
         crate::federation::prepare_remote_dm(&state, me, &req.recipient).await?
     } else {
         let other: i64 =
-            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL")
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL")
                 .bind(req.recipient.localpart())
                 .fetch_optional(&state.db)
                 .await?

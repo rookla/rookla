@@ -274,3 +274,39 @@ async fn deletion_rechecks_owned_guilds(db: PgPool) {
     .unwrap_err();
     assert_eq!(err.code, "not_found");
 }
+
+/// Invites are exported, and an erased account leaves none behind.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn invites_and_reports_go_with_the_account(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let bob = srv.register("bob").await;
+    let id: i64 = bob.id.parse().unwrap();
+    for sql in [
+        "INSERT INTO registration_invites (code, created_by, max_uses, by_member)
+         VALUES ('mine', $1, 1, true)",
+        "INSERT INTO registration_invites (code, created_by) VALUES ('servers', $1)",
+        "INSERT INTO decoration_reports (hash, reporter_id, reason) VALUES ('ab', $1, 'x')",
+    ] {
+        sqlx::query(sql).bind(id).execute(&db).await.unwrap();
+    }
+    let (s, export) = srv
+        .call(Method::GET, "/users/@me/export", Some(&bob.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(export["registration_invites"].as_array().unwrap().len(), 2);
+    assert_eq!(export["guild_invites"], json!([]));
+    rookla_server::api::data::erase(&srv.state, bob.id.parse().unwrap(), false, false)
+        .await
+        .unwrap();
+    let left: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT code, created_by FROM registration_invites")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(left, [("servers".to_owned(), None)]);
+    let reports: i64 = sqlx::query_scalar("SELECT count(*) FROM decoration_reports")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(reports, 0);
+}

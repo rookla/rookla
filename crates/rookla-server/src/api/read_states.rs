@@ -317,12 +317,22 @@ pub async fn ack(
     Json(req): Json<AckRequest>,
 ) -> ApiResult<StatusCode> {
     channel_access(&state, channel_id, me).await?;
-    mark_read(&state.db, me, channel_id, req.message_id).await?;
+    // Not beyond the newest message, or coming ones would count as read.
+    let newest: Option<i64> =
+        sqlx::query_scalar("SELECT max(id) FROM messages WHERE channel_id = $1")
+            .bind(db_id(channel_id))
+            .fetch_one(&state.db)
+            .await?;
+    let Some(newest) = newest.map(sf) else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let message_id = req.message_id.min(newest);
+    mark_read(&state.db, me, channel_id, message_id).await?;
     state.bus.publish(
         Topic::User(me),
         ServerEvent::MessageAck {
             channel_id,
-            message_id: req.message_id,
+            message_id,
         },
     );
     Ok(StatusCode::NO_CONTENT)

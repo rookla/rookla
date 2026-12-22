@@ -20,7 +20,7 @@ use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgConnection, PgExecutor};
 
-use super::channels::{overwrite_bits, OverwriteContext};
+use super::channels::{overwrite_bits, OverwriteContext, POSITION_MAX};
 use super::perms::{GuildOverwrites, GuildSnapshot, MemberContext};
 use super::{guild_access, load_channel, ChannelRow, GuildAccess, CHANNEL_COLUMNS};
 use crate::auth::AuthUser;
@@ -367,7 +367,8 @@ pub async fn delete(
     }
     let moved: Vec<ChannelRow> = sqlx::query_as(AssertSqlSafe(format!(
         "UPDATE channels SET category_id = NULL,
-                position = position + (SELECT COALESCE(max(position) + 1, 0) FROM channels
+                position = LEAST(position, {POSITION_MAX})
+                         + (SELECT LEAST(COALESCE(max(position), -1), {POSITION_MAX}) + 1 FROM channels
                                        WHERE guild_id = $1 AND category_id IS NULL)
          WHERE guild_id = $1 AND category_id = $2 RETURNING {CHANNEL_COLUMNS}"
     )))

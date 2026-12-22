@@ -454,7 +454,7 @@ async fn load_channel_access(
             let guild_id = sf(guild_id);
             let mut access = guild_access(&mut *conn, guild_id, user_id)
                 .await
-                .map_err(|_| ApiError::not_found("channel"))?;
+                .map_err(|e| e.hide("channel"))?;
             let ctx = MemberContext::load(&mut *conn, guild_id, user_id, access).await?;
             let overwrites = effective_overwrites(conn, channel.id, channel.category_id).await?;
             access.permissions = ctx.channel_permissions(&overwrites);
@@ -642,7 +642,7 @@ pub async fn load_guild_detail(
     let snapshot = perms::GuildSnapshot::load(&state.db, guild_id).await?;
     let channels = snapshot.channels_for(&ctx);
     let visible = channels.iter().map(|c| c.id).collect();
-    let voice_states = crate::voice::guild_voice_states(state, guild_id, &visible).await?;
+    let voice_states = crate::voice::guild_voice_states(state, guild_id, Some(&visible)).await?;
     let my_roles: Vec<i64> = sqlx::query_scalar(
         "SELECT role_id FROM member_roles WHERE guild_id = $1 AND user_id = $2 ORDER BY role_id",
     )

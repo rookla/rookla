@@ -751,8 +751,8 @@ async fn rate_limits_return_429(db: PgPool) {
         c.limits.messages = Rule::new(2, 60);
     })
     .await;
-    let alice = srv.register("alice").await; // 1st auth request
-    for _ in 0..2 {
+    let alice = srv.register("alice").await; // counted apart from logins
+    for _ in 0..3 {
         let (s, _) = login(&srv, "alice", "wrong-password").await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
@@ -2123,4 +2123,111 @@ async fn writes_are_rate_limited(db: PgPool) {
         .call(Method::GET, "/users/@me", Some(&alice.token), None)
         .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+/// A role that has more than the editor can still be renamed, but not given
+/// anything the editor lacks.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn role_edits_count_only_added_permissions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    // Created later = higher up.
+    let bouncer = role(&srv, &alice, &g.id, "bouncer", Permissions::BAN_MEMBERS).await;
+    let lead = role(&srv, &alice, &g.id, "lead", Permissions::MANAGE_ROLES).await;
+    // New roles start at the bottom: move bob's above.
+    let (s, b) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{}/roles", g.id),
+            Some(&alice.token),
+            Some(json!({"role_ids": [bouncer.id, lead.id]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assign(&srv, &alice, &g.id, &bob, &lead).await;
+    let path = format!("/guilds/{}/roles/{}", g.id, bouncer.id);
+    let edit = |permissions: Permissions| {
+        let body = json!({"name": "door", "permissions": permissions.to_string()});
+        srv.call(Method::PATCH, &path, Some(&bob.token), Some(body))
+    };
+    let (s, b) = edit(Permissions::BAN_MEMBERS).await;
+    assert_eq!((s, b["name"].as_str()), (StatusCode::OK, Some("door")));
+    let (s, _) = edit(Permissions::BAN_MEMBERS | Permissions::KICK_MEMBERS).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// Deleting the notice doesn't allow another one by rejoining.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn join_notices_cannot_be_repeated(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let notices = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages WHERE kind = 1").fetch_one(&db)
+    };
+    assert_eq!(notices().await.unwrap(), 1);
+    sqlx::query("DELETE FROM messages WHERE kind = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    let rejoin = || async {
+        let (s, b) = srv
+            .call(
+                Method::DELETE,
+                &format!("/guilds/{}/members/@me", g.id),
+                Some(&bob.token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+        let (s, b) = srv
+            .call(
+                Method::POST,
+                &format!("/invites/{}", g.invite),
+                Some(&bob.token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    };
+    rejoin().await;
+    assert_eq!(notices().await.unwrap(), 0);
+    sqlx::query("UPDATE join_notices SET created_at = now() - interval '2 days'")
+        .execute(&db)
+        .await
+        .unwrap();
+    rejoin().await;
+    assert_eq!(notices().await.unwrap(), 1);
+}
+
+/// Deleted accounts can be neither suspended nor written to.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deleted_accounts_are_out_of_reach(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let bob = srv.register_open("bob").await;
+    rookla_server::api::data::erase(&srv.state, bob.id.parse().unwrap(), false, false)
+        .await
+        .unwrap();
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/admin/users/{}/suspension", bob.id),
+            Some(&admin.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/users/@me/channels",
+            Some(&admin.token),
+            Some(json!({"recipient": bob.handle})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

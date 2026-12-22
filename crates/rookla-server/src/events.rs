@@ -43,7 +43,13 @@ pub struct Envelope {
     /// Guild permission data, loaded by the first connection that needs it
     /// and shared by all others receiving this event.
     pub guild_snapshot: GuildSnapshotCell,
+    /// Who is in the guild's voice channels, shared the same way.
+    pub voice_states: VoiceStatesCell,
 }
+
+/// Lazily loaded voice states of a guild (`None` on error).
+#[derive(Debug, Default)]
+pub struct VoiceStatesCell(pub tokio::sync::OnceCell<Option<Vec<rookla_proto::voice::VoiceState>>>);
 
 /// Lazily loaded [`crate::api::perms::GuildSnapshot`] (`None` on error).
 #[derive(Default)]
@@ -175,6 +181,7 @@ impl EventBus {
             event,
             json,
             guild_snapshot: GuildSnapshotCell::default(),
+            voice_states: VoiceStatesCell::default(),
         });
         let mut registry = lock(&self.registry);
         let ids: Vec<u64> = registry

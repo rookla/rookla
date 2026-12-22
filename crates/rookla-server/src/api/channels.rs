@@ -131,7 +131,7 @@ pub async fn create(
     let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit, category_id, bitrate)
          VALUES ($1, $2, $3, $4, $5,
-                 (SELECT COALESCE(max(position) + 1, 0) FROM channels
+                 (SELECT LEAST(COALESCE(max(position), -1), {POSITION_MAX}) + 1 FROM channels
                   WHERE guild_id = $3 AND category_id IS NOT DISTINCT FROM $7),
                  $6, $7, $8)
          RETURNING {CHANNEL_COLUMNS}"
@@ -164,6 +164,13 @@ pub async fn create(
     .await;
     channel.my_permissions = my_channel_permissions(&state, channel.id, me).await;
     Ok((StatusCode::CREATED, Json(channel)))
+}
+
+/// Far more than any guild has channels, far from overflowing.
+pub const POSITION_MAX: i32 = 1_000_000;
+
+fn clamp_position(position: i32) -> i32 {
+    position.clamp(0, POSITION_MAX)
 }
 
 /// `PATCH /guilds/{id}/channels`: moves channels (position and category).
@@ -257,7 +264,7 @@ pub async fn place(
         )))
         .bind(db_id(placement.id))
         .bind(db_id(guild_id))
-        .bind(placement.position)
+        .bind(clamp_position(placement.position))
         .bind(placement.category_id.map(db_id))
         .fetch_optional(&mut *tx)
         .await?;
@@ -337,7 +344,7 @@ pub async fn update(
     .bind(name)
     .bind(set_topic)
     .bind(topic)
-    .bind(req.position)
+    .bind(req.position.map(clamp_position))
     .bind(set_limit)
     .bind(user_limit)
     .bind(set_bitrate)

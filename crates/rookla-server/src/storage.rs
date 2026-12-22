@@ -133,13 +133,22 @@ impl Storage {
                 }
                 // Write to a temporary file first, so readers never see a
                 // half-written object.
-                let tmp = path.with_extension("part");
-                let mut file = tokio::fs::File::create(&tmp).await.map_err(other)?;
-                file.write_all(&data).await.map_err(other)?;
-                file.sync_all().await.map_err(other)?;
-                drop(file);
-                tokio::fs::rename(&tmp, &path).await.map_err(other)?;
-                Ok(())
+                // One of its own, so two writers of the same key don't mix.
+                static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
+                let written = async {
+                    let mut file = tokio::fs::File::create(&tmp).await?;
+                    file.write_all(&data).await?;
+                    file.sync_all().await?;
+                    drop(file);
+                    tokio::fs::rename(&tmp, &path).await
+                }
+                .await;
+                if written.is_err() {
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                }
+                written.map_err(other)
             }
             Backend::S3(cfg, client) => {
                 let res = s3_request(
@@ -426,6 +435,29 @@ async fn s3_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two writers of one key don't write into the same temporary file.
+    #[tokio::test]
+    async fn parallel_writes_of_one_key() {
+        let dir = std::env::temp_dir().join(format!("rookla-storage-{}", std::process::id()));
+        let storage = Storage::new(&StorageConfig::Local { dir: dir.clone() }).unwrap();
+        let one = Bytes::from(vec![1u8; 300_000]);
+        let two = Bytes::from(vec![2u8; 200_000]);
+        let key = "avatars/1/0123456789abcdef";
+        for _ in 0..10 {
+            let (a, b) = tokio::join!(
+                storage.put(key, one.clone(), "x"),
+                storage.put(key, two.clone(), "x")
+            );
+            // Windows may refuse to replace a file that is being replaced.
+            assert!(a.is_ok() || b.is_ok());
+            let stored = storage.get_bytes(key, 1_000_000).await.unwrap();
+            assert!(stored == one || stored == two);
+        }
+        let left = std::fs::read_dir(dir.join("avatars/1")).unwrap().count();
+        assert_eq!(left, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// "GET Object" example from the AWS Signature Version 4 documentation.
     #[test]

@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use axum::Json;
@@ -40,19 +40,49 @@ pub async fn delete_blob(state: &AppState, guild_id: Snowflake, hash: &str) {
     }
 }
 
-/// Sets the icon hash, tells members and drops the previous image.
+/// Deletes an icon's file unless it is (again) the current one.
+async fn drop_replaced(state: &AppState, guild_id: Snowflake, hash: &str) {
+    let dropped = async {
+        let mut tx = state.db.begin().await?;
+        let current: Option<Option<String>> =
+            sqlx::query_scalar("SELECT icon_hash FROM guilds WHERE id = $1 FOR UPDATE")
+                .bind(db_id(guild_id))
+                .fetch_optional(&mut *tx)
+                .await?;
+        if current.flatten().as_deref() != Some(hash) {
+            delete_blob(state, guild_id, hash).await;
+        }
+        tx.commit().await
+    };
+    if let Err(e) = dropped.await {
+        tracing::warn!(error = %e, %guild_id, "deleting an old guild icon failed");
+    }
+}
+
+/// Stores the image, sets the icon hash, tells members and drops the previous image.
 async fn set_hash(
     state: &AppState,
     guild_id: Snowflake,
     me: Snowflake,
-    hash: Option<&str>,
+    new: Option<(&str, Bytes)>,
 ) -> ApiResult<Guild> {
+    let hash = new.as_ref().map(|(hash, _)| *hash);
     let mut tx = state.db.begin().await?;
     let old: Option<String> =
         sqlx::query_scalar("SELECT icon_hash FROM guilds WHERE id = $1 FOR UPDATE")
             .bind(db_id(guild_id))
             .fetch_one(&mut *tx)
             .await?;
+    if let Some((hash, data)) = new {
+        state
+            .storage
+            .put(&key(guild_id, hash), data, "application/octet-stream")
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "storing guild icon failed");
+                ApiError::internal()
+            })?;
+    }
     let row: GuildRow = sqlx::query_as(AssertSqlSafe(format!(
         "UPDATE guilds SET icon_hash = $2 WHERE id = $1 RETURNING {GUILD_COLUMNS}"
     )))
@@ -61,8 +91,8 @@ async fn set_hash(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    if let Some(old) = old.filter(|o| Some(o.as_str()) != hash) {
-        delete_blob(state, guild_id, &old).await;
+    if let Some(old) = old {
+        drop_replaced(state, guild_id, &old).await;
     }
     let guild = Guild::from(row);
     state.bus.publish(
@@ -98,15 +128,9 @@ pub async fn upload(
         state.config.uploads.avatar_max_bytes as usize,
     )
     .await?;
-    state
-        .storage
-        .put(&key(guild_id, &hash), data, "application/octet-stream")
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "storing guild icon failed");
-            ApiError::internal()
-        })?;
-    Ok(Json(set_hash(&state, guild_id, me, Some(&hash)).await?))
+    Ok(Json(
+        set_hash(&state, guild_id, me, Some((&hash, data))).await?,
+    ))
 }
 
 /// `DELETE /guilds/{id}/icon`

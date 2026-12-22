@@ -322,6 +322,7 @@ fn limits_from_env() -> Result<RateLimits> {
         }
     };
     limits.auth = rule("AUTH", limits.auth)?;
+    limits.refresh = rule("REFRESH", limits.refresh)?;
     limits.login = rule("LOGIN", limits.login)?;
     limits.writes = rule("WRITES", limits.writes)?;
     limits.messages = rule("MESSAGES", limits.messages)?;

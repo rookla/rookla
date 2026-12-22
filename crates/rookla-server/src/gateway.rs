@@ -118,6 +118,8 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
     };
     let user_id = claims.user_id;
     let session_id = claims.session_id;
+    // Before the check: a revocation right after it must reach the loop.
+    let mut control = state.guard.subscribe();
     if !state.guard.is_allowed(user_id, session_id) {
         close(&mut socket, codes::SESSION_REVOKED, "session revoked").await;
         return Ok(());
@@ -137,7 +139,6 @@ async fn run(state: Arc<AppState>, mut socket: WebSocket) -> anyhow::Result<()> 
     };
 
     // 2. Subscribe first, then snapshot.
-    let mut control = state.guard.subscribe();
     let mut events = state.bus.subscribe(user_id);
     // Online before the snapshot, so READY includes the user's own status.
     let presence = crate::presence::PresenceHandle::connect(
@@ -374,21 +375,54 @@ impl Session {
     /// them (voice).
     async fn show_channels(
         state: &AppState,
+        envelope: &Envelope,
         guild_id: Snowflake,
         channels: Vec<Channel>,
-    ) -> Vec<ServerEvent> {
+    ) -> Result<Vec<ServerEvent>, ()> {
         if channels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let ids: HashSet<Snowflake> = channels.iter().map(|c| c.id).collect();
         let mut events: Vec<_> = channels
             .into_iter()
             .map(ServerEvent::ChannelCreate)
             .collect();
-        if let Ok(states) = crate::voice::guild_voice_states(state, guild_id, &ids).await {
-            events.extend(states.into_iter().map(ServerEvent::VoiceStateUpdate));
+        let states = envelope
+            .voice_states
+            .0
+            .get_or_init(|| async {
+                crate::voice::guild_voice_states(state, guild_id, None)
+                    .await
+                    .ok()
+            })
+            .await;
+        let visible = states.as_ref().ok_or(())?.iter();
+        events.extend(
+            visible
+                .filter(|vs| ids.contains(&vs.channel_id))
+                .cloned()
+                .map(ServerEvent::VoiceStateUpdate),
+        );
+        Ok(events)
+    }
+
+    /// `CATEGORIES_UPDATE` if a category disappeared for the user, because
+    /// the only channel they saw in it did.
+    fn hide_categories(
+        &mut self,
+        guild_id: Snowflake,
+        categories: Vec<ChannelCategory>,
+    ) -> Option<ServerEvent> {
+        let known = self.categories.entry(guild_id).or_default();
+        let now: HashSet<Snowflake> = categories.iter().map(|c| c.id).collect();
+        if known.is_subset(&now) {
+            return None;
         }
-        events
+        *known = now;
+        Some(ServerEvent::CategoriesUpdate {
+            guild_id,
+            categories,
+        })
     }
 
     /// Categories changed, maybe with the overwrites their channels inherit:
@@ -430,7 +464,10 @@ impl Session {
                 Some(_) => {}
             }
         }
-        events.extend(Self::show_channels(state, guild_id, shown).await);
+        match Self::show_channels(state, envelope, guild_id, shown).await {
+            Ok(shown) => events.extend(shown),
+            Err(()) => return Route::Resync,
+        }
         Route::ReplaceMany(events)
     }
 
@@ -554,22 +591,39 @@ impl Session {
                         if was_visible {
                             events.push(ServerEvent::ChannelUpdate(mine));
                         } else {
-                            events.extend(Self::show_channels(state, guild_id, vec![mine]).await);
+                            match Self::show_channels(state, envelope, guild_id, vec![mine]).await {
+                                Ok(shown) => events.extend(shown),
+                                Err(()) => return Route::Resync,
+                            }
                         }
                         Route::ReplaceMany(events)
                     }
-                    None if was_visible => Route::Replace(Box::new(ServerEvent::ChannelDelete {
-                        id: c.id,
-                        guild_id: Some(guild_id),
-                    })),
+                    None if was_visible => {
+                        let mut events = vec![ServerEvent::ChannelDelete {
+                            id: c.id,
+                            guild_id: Some(guild_id),
+                        }];
+                        events.extend(self.hide_categories(guild_id, view.categories));
+                        Route::ReplaceMany(events)
+                    }
                     None => Route::Skip,
                 }
             }
-            ServerEvent::ChannelDelete { id, .. } if guild_topic => {
-                if self.channels.remove(id).is_some() {
-                    Route::Forward
-                } else {
-                    Route::Skip
+            ServerEvent::ChannelDelete { id, guild_id } if guild_topic => {
+                if self.channels.remove(id).is_none() {
+                    return Route::Skip;
+                }
+                let Some(guild_id) = *guild_id else {
+                    return Route::Forward;
+                };
+                let Ok(view) = self.current_view(state, envelope, guild_id).await else {
+                    return Route::Resync;
+                };
+                match self.hide_categories(guild_id, view.categories) {
+                    Some(categories) => {
+                        Route::ReplaceMany(vec![envelope.event.clone(), categories])
+                    }
+                    None => Route::Forward,
                 }
             }
 

@@ -417,7 +417,9 @@ pub async fn guilds(
             (SELECT count(*) FROM channels c WHERE c.guild_id = g.id) AS channel_count,
             (SELECT count(*) FROM messages msg JOIN channels c ON c.id = msg.channel_id
              WHERE c.guild_id = g.id) AS message_count,
-            (SELECT max(msg.created_at) FROM messages msg JOIN channels c ON c.id = msg.channel_id
+            (SELECT max(last.created_at) FROM channels c
+             CROSS JOIN LATERAL (SELECT msg.created_at FROM messages msg
+                                 WHERE msg.channel_id = c.id ORDER BY msg.id DESC LIMIT 1) last
              WHERE c.guild_id = g.id) AS last_message_at,
             (SELECT coalesce(sum(a.size), 0)::BIGINT FROM attachments a
              JOIN channels c ON c.id = a.channel_id
@@ -480,6 +482,12 @@ pub async fn suspend(
         return Err(ApiError::bad_request(
             "invalid_target",
             "server operators cannot be suspended",
+        ));
+    }
+    if target.deleted {
+        return Err(ApiError::bad_request(
+            "invalid_target",
+            "this account was deleted",
         ));
     }
     let reason = match body.and_then(|Json(b)| b.reason) {
@@ -594,7 +602,7 @@ const PASSWORD_RESET_TTL: time::Duration = time::Duration::hours(24);
 
 /// Stores a new reset token for `user`, replacing an earlier one.
 async fn store_password_reset(
-    db: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     user: Snowflake,
     created_by: Option<Snowflake>,
 ) -> ApiResult<PasswordResetToken> {
@@ -656,23 +664,22 @@ pub async fn recover_account(
     username: &str,
     disable_two_factor: bool,
 ) -> ApiResult<Recovery> {
+    let mut tx = db.begin().await?;
     let row: Option<(i64, bool)> = sqlx::query_as(
         "SELECT id, totp_secret IS NOT NULL FROM users
-         WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL",
+         WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(username)
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((id, two_factor)) = row else {
         return Err(ApiError::not_found("user"));
     };
     let user = sf(id);
-    let reset = store_password_reset(db, user, None).await?;
+    let reset = store_password_reset(&mut *tx, user, None).await?;
     let two_factor_disabled = disable_two_factor && two_factor;
     if two_factor_disabled {
-        let mut tx = db.begin().await?;
         super::two_factor::clear(&mut tx, user).await?;
-        tx.commit().await?;
     }
     let mut actions = vec![operator::PASSWORD_RESET_LINK];
     if two_factor_disabled {
@@ -688,9 +695,10 @@ pub async fn recover_account(
         .bind(action)
         .bind(id)
         .bind(details)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
     Ok(Recovery {
         reset,
         two_factor_disabled,

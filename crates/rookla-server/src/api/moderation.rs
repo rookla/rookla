@@ -79,6 +79,9 @@ async fn remove_member(
     user_id: Snowflake,
 ) -> ApiResult<RemovedOverwrites> {
     let mut tx = state.db.begin().await?;
+    if super::guilds::lock_owner(&mut tx, guild_id).await? == Some(user_id) {
+        return Err(ApiError::forbidden());
+    }
     sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
         .bind(db_id(guild_id))
         .bind(db_id(user_id))
@@ -224,6 +227,9 @@ pub async fn ban(
     let was_member = check_target(&state, guild_id, me, &access, user_id).await?;
 
     let mut tx = state.db.begin().await?;
+    if super::guilds::lock_owner(&mut tx, guild_id).await? == Some(user_id) {
+        return Err(ApiError::forbidden());
+    }
     sqlx::query(
         "INSERT INTO guild_bans (guild_id, user_id, actor_id, reason) VALUES ($1, $2, $3, $4)
          ON CONFLICT (guild_id, user_id)

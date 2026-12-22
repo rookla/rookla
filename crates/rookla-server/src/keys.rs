@@ -148,6 +148,7 @@ pub fn rotate(data_dir: &Path, revoke: bool, now: i64) -> Result<(String, String
     write_secret(&tmp, &URL_SAFE_NO_PAD.encode(new.to_bytes()))?;
     write_retired(data_dir, &retired)?;
     std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
+    sync_dir(data_dir);
     Ok((old_id, new_id))
 }
 
@@ -193,7 +194,32 @@ fn read_retired(data_dir: &Path) -> Result<Vec<RetiredKey>> {
 fn write_retired(data_dir: &Path, retired: &[RetiredKey]) -> Result<()> {
     let path = data_dir.join(RETIRED_FILE);
     let text = serde_json::to_string_pretty(retired).expect("retired keys serialize");
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    let tmp = data_dir.join(format!("{RETIRED_FILE}.new"));
+    write_synced(std::fs::File::create(&tmp), &text)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
+    sync_dir(data_dir);
+    Ok(())
+}
+
+/// Writes the file and waits until it is on the disk: losing the signing
+/// key to a power cut would make the server a stranger to all others.
+fn write_synced(file: std::io::Result<std::fs::File>, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = file?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()
+}
+
+/// Makes new names in a directory durable (Unix; elsewhere not needed or
+/// not possible).
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Derives a short, stable key id from the public key.
@@ -206,18 +232,20 @@ fn key_id(key: &VerifyingKey) -> String {
 fn write_secret(path: &Path, contents: &str) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)
-            .with_context(|| format!("creating {}", path.display()))?;
-        file.write_all(contents.as_bytes())?;
+            .open(path);
+        write_synced(file, contents).with_context(|| format!("creating {}", path.display()))?;
     }
     #[cfg(not(unix))]
-    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
+    write_synced(std::fs::File::create(path), contents)
+        .with_context(|| format!("writing {}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        sync_dir(dir);
+    }
     Ok(())
 }
 

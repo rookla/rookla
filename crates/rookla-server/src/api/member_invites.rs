@@ -93,7 +93,7 @@ pub async fn list(
 ) -> ApiResult<Json<MyRegistrationInvites>> {
     let settings = allowed(&state, me).await?;
     let invited: Vec<UserRow> = sqlx::query_as(
-        "SELECT id, username, home_server, display_name, avatar_hash
+        "SELECT id, username, home_server, display_name, avatar_hash, frame_hash, nameplate_hash
          FROM users WHERE invited_by = $1 ORDER BY id DESC LIMIT 200",
     )
     .bind(db_id(me))

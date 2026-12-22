@@ -374,6 +374,40 @@ pub async fn upload_limits(
     }))
 }
 
+/// Uploads a user may have running at once (the apps send one after the
+/// other).
+const PARALLEL_UPLOADS: u32 = 4;
+
+static RUNNING_UPLOADS: std::sync::LazyLock<std::sync::Mutex<HashMap<Snowflake, u32>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// One running upload of a user, until dropped.
+struct UploadSlot(Snowflake);
+
+impl UploadSlot {
+    fn take(user: Snowflake) -> ApiResult<Self> {
+        let mut running = RUNNING_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let count = running.entry(user).or_insert(0);
+        if *count >= PARALLEL_UPLOADS {
+            return Err(ApiError::rate_limited(std::time::Duration::from_secs(5)));
+        }
+        *count += 1;
+        Ok(Self(user))
+    }
+}
+
+impl Drop for UploadSlot {
+    fn drop(&mut self) {
+        let mut running = RUNNING_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = running.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                running.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// `POST /channels/{id}/attachments?filename=&expires_in=&encrypted=`
 pub async fn upload(
     State(state): State<Arc<AppState>>,
@@ -412,6 +446,8 @@ pub async fn upload(
     if declared.is_some_and(|len| len > max) {
         return Err(too_large(max));
     }
+    // Files are held in memory while they arrive.
+    let _slot = UploadSlot::take(me)?;
     // Early rejection only; the binding check runs with the insert below.
     {
         let mut conn = state.db.acquire().await?;
@@ -558,11 +594,11 @@ async fn readable(state: &AppState, me: Snowflake, id: Snowflake) -> ApiResult<A
         (Some(_), _) => {
             let (_, access) = channel_access(state, sf(row.channel_id), me)
                 .await
-                .map_err(|_| ApiError::not_found("attachment"))?;
+                .map_err(|e| e.hide("attachment"))?;
             if let ChannelAccess::Guild { .. } = access {
                 access
                     .require(Permissions::READ_HISTORY)
-                    .map_err(|_| ApiError::not_found("attachment"))?;
+                    .map_err(|e| e.hide("attachment"))?;
             }
         }
         _ => return Err(ApiError::not_found("attachment")),
@@ -998,6 +1034,18 @@ pub fn spawn_background(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_slots_are_released() {
+        let user = Snowflake(u64::MAX >> 1);
+        let taken: Vec<_> = (0..PARALLEL_UPLOADS)
+            .map(|_| UploadSlot::take(user).unwrap())
+            .collect();
+        assert!(UploadSlot::take(user).is_err());
+        drop(taken);
+        assert!(UploadSlot::take(user).is_ok());
+        assert!(!RUNNING_UPLOADS.lock().unwrap().contains_key(&user));
+    }
 
     #[test]
     fn cleans_filenames() {

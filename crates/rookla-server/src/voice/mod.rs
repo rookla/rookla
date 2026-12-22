@@ -29,6 +29,8 @@ use rookla_proto::{Permissions, Snowflake};
 
 pub use self::livekit::VoiceConfig;
 use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
+use tokio::task::JoinSet;
+
 use crate::api::{
     channel_access, guild_access, load_user, member_or_none, ChannelAccess, ChannelRow, KIND_DM,
     KIND_VOICE,
@@ -161,7 +163,7 @@ impl AppState {
 pub async fn guild_voice_states(
     state: &AppState,
     guild_id: Snowflake,
-    visible: &HashSet<Snowflake>,
+    visible: Option<&HashSet<Snowflake>>,
 ) -> ApiResult<Vec<VoiceState>> {
     let rows: Vec<VoiceRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{VOICE_SELECT} WHERE v.guild_id = $1 ORDER BY v.joined_at"
@@ -171,7 +173,7 @@ pub async fn guild_voice_states(
     .await?;
     Ok(rows
         .into_iter()
-        .filter(|r| visible.contains(&sf(r.channel_id)))
+        .filter(|r| visible.is_none_or(|v| v.contains(&sf(r.channel_id))))
         .map(|r| state.voice_state_from_row(r))
         .collect())
 }
@@ -203,12 +205,16 @@ async fn publish(
     match guild_id {
         Some(g) => state.bus.publish(Topic::Guild(g), event),
         None => {
-            let users: Vec<i64> =
-                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
-                    .bind(db_id(channel_id))
-                    .fetch_all(&state.db)
-                    .await
-                    .unwrap_or_default();
+            let users: Vec<i64> = sqlx::query_scalar(
+                "SELECT user_id FROM dm_participants WHERE channel_id = $1",
+            )
+            .bind(db_id(channel_id))
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!(error = %err, %channel_id, "a call event was not delivered");
+                Vec::new()
+            });
             for u in users {
                 state.bus.publish(Topic::User(sf(u)), event.clone());
             }
@@ -700,15 +706,20 @@ async fn on_join(
         kick_joined(state, channel_id, p).await;
         return Ok(None);
     };
+    let mut tx = state.db.begin().await?;
     let starts_call = guild_id.is_none() && {
+        // One at a time: of two people joining at once, one starts the call.
+        sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(db_id(channel_id))
+            .execute(&mut *tx)
+            .await?;
         let present: i64 =
             sqlx::query_scalar("SELECT count(*) FROM voice_states WHERE channel_id = $1")
                 .bind(db_id(channel_id))
-                .fetch_one(&state.db)
+                .fetch_one(&mut *tx)
                 .await?;
         present == 0
     };
-    let mut tx = state.db.begin().await?;
     if guild_id.is_some() && over_limit(state, &mut tx, channel_id, user_id).await? {
         // Two members got a token for the last free place: the later join
         // leaves again.
@@ -956,7 +967,10 @@ pub async fn end_dm_call(state: &AppState, channel_id: Snowflake) {
     .bind(db_id(channel_id))
     .fetch_all(&state.db)
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|err| {
+        tracing::error!(error = %err, %channel_id, "a call could not be ended");
+        Vec::new()
+    });
     for user in users {
         remove(state, None, channel_id, sf(user)).await;
     }
@@ -965,7 +979,7 @@ pub async fn end_dm_call(state: &AppState, channel_id: Snowflake) {
 // ------------------------------------------------------------- enforcement
 
 /// Which connected users to re-check.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Guild,
     Channel(Snowflake),
@@ -1048,19 +1062,92 @@ pub fn spawn_background(state: Arc<AppState>) {
     });
 }
 
+/// Re-checks waiting per guild; more than this many become a check of the
+/// whole guild.
+const MAX_WAITING_CHECKS: usize = 20;
+
+/// Re-checks guilds side by side (each needs calls to LiveKit), but one
+/// guild only once at a time, so an older result can't replace a newer one.
+#[derive(Default)]
+struct Checks {
+    running: JoinSet<Snowflake>,
+    waiting: HashMap<Snowflake, Vec<Scope>>,
+}
+
+impl Checks {
+    fn add(&mut self, state: &Arc<AppState>, guild: Snowflake, scope: Scope) {
+        match self.waiting.get_mut(&guild) {
+            Some(waiting) => {
+                if waiting.len() >= MAX_WAITING_CHECKS {
+                    waiting.clear();
+                    waiting.push(Scope::Guild);
+                } else if !waiting.contains(&scope) && !waiting.contains(&Scope::Guild) {
+                    waiting.push(scope);
+                }
+            }
+            None => {
+                self.waiting.insert(guild, Vec::new());
+                self.start(state, guild, vec![scope]);
+            }
+        }
+    }
+
+    fn start(&mut self, state: &Arc<AppState>, guild: Snowflake, scopes: Vec<Scope>) {
+        let state = state.clone();
+        self.running.spawn(async move {
+            for scope in scopes {
+                enforce(&state, guild, scope).await;
+            }
+            guild
+        });
+    }
+
+    fn done(&mut self, state: &Arc<AppState>, guild: Snowflake) {
+        match self.waiting.get_mut(&guild).map(std::mem::take) {
+            Some(scopes) if !scopes.is_empty() => self.start(state, guild, scopes),
+            _ => {
+                self.waiting.remove(&guild);
+            }
+        }
+    }
+}
+
 async fn listen(state: Arc<AppState>) {
     let mut events = state.bus.subscribe_all();
+    let mut checks = Checks::default();
     loop {
-        match events.recv().await {
-            Ok(envelope) => react(&state, &envelope).await,
+        let received = tokio::select! {
+            Some(done) = checks.running.join_next() => {
+                match done {
+                    Ok(guild) => checks.done(&state, guild),
+                    Err(err) => {
+                        // A panic: which guild is unknown, so start over.
+                        tracing::error!(error = %err, "a voice check failed");
+                        checks = Checks::default();
+                    }
+                }
+                continue;
+            }
+            received = events.recv() => received,
+        };
+        match received {
+            Ok(envelope) => {
+                if let Some((guild, scope)) = check_for(&envelope) {
+                    checks.add(&state, guild, scope);
+                }
+            }
             Err(RecvError::Lagged) => {
-                let guilds: Vec<i64> =
-                    sqlx::query_scalar("SELECT DISTINCT guild_id FROM voice_states")
-                        .fetch_all(&state.db)
-                        .await
-                        .unwrap_or_default();
+                let guilds: Vec<i64> = sqlx::query_scalar(
+                    "SELECT DISTINCT guild_id FROM voice_states WHERE guild_id IS NOT NULL",
+                )
+                .fetch_all(&state.db)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::error!(error = %err, "voice permissions were not re-checked");
+                    Vec::new()
+                });
                 for g in guilds {
-                    enforce(&state, sf(g), Scope::Guild).await;
+                    checks.add(&state, sf(g), Scope::Guild);
                 }
             }
             Err(RecvError::Closed) => break,
@@ -1068,9 +1155,10 @@ async fn listen(state: Arc<AppState>) {
     }
 }
 
-async fn react(state: &AppState, envelope: &Envelope) {
+/// Which users an event makes necessary to re-check.
+fn check_for(envelope: &Envelope) -> Option<(Snowflake, Scope)> {
     let Topic::Guild(guild_id) = envelope.topic else {
-        return;
+        return None;
     };
     let scope = match &envelope.event {
         ServerEvent::RoleUpdate(_) | ServerEvent::RoleDelete { .. } => Scope::Guild,
@@ -1081,9 +1169,9 @@ async fn react(state: &AppState, envelope: &Envelope) {
         ServerEvent::MemberRemove { user_id, .. } => Scope::User(*user_id),
         ServerEvent::ChannelUpdate(c) => Scope::Channel(c.id),
         ServerEvent::ChannelDelete { id, .. } => Scope::Channel(*id),
-        _ => return,
+        _ => return None,
     };
-    enforce(state, guild_id, scope).await;
+    Some((guild_id, scope))
 }
 
 /// Brings `voice_states` in line with the participants LiveKit reports.

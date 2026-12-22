@@ -99,11 +99,15 @@ pub async fn publish(state: &AppState, user: Snowflake, status: PresenceStatus) 
         user_id: user,
         status,
     });
+    let lost = |err: sqlx::Error| {
+        tracing::warn!(error = %err, %user, "could not announce a status to everyone");
+        Vec::new()
+    };
     let guilds: Vec<i64> = sqlx::query_scalar("SELECT guild_id FROM members WHERE user_id = $1")
         .bind(db_id(user))
         .fetch_all(&state.db)
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(lost);
     let partners: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT p2.user_id FROM dm_participants p1
          JOIN dm_participants p2 ON p2.channel_id = p1.channel_id AND p2.user_id <> p1.user_id
@@ -112,7 +116,7 @@ pub async fn publish(state: &AppState, user: Snowflake, status: PresenceStatus) 
     .bind(db_id(user))
     .fetch_all(&state.db)
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(lost);
     for g in guilds {
         state.bus.publish(Topic::Guild(sf(g)), event.clone());
     }

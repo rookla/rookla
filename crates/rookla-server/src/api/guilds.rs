@@ -222,6 +222,20 @@ async fn transfer(
     Ok(Json(guild))
 }
 
+/// The guild's owner, who stays the owner until the transaction ends. Take
+/// it before removing a member, so nobody is removed while becoming owner.
+pub async fn lock_owner(
+    conn: &mut sqlx::PgConnection,
+    guild_id: Snowflake,
+) -> ApiResult<Option<Snowflake>> {
+    let owner: Option<i64> =
+        sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1 FOR SHARE")
+            .bind(db_id(guild_id))
+            .fetch_optional(conn)
+            .await?;
+    Ok(owner.map(sf))
+}
+
 /// Makes `new_owner` (a member) the owner of the guild and tells everyone.
 pub async fn set_owner(
     state: &Arc<AppState>,
@@ -229,6 +243,13 @@ pub async fn set_owner(
     me: Snowflake,
     new_owner: Snowflake,
 ) -> ApiResult<Guild> {
+    let mut tx = state.db.begin().await?;
+    // Waits for members being removed right now (see `lock_owner`), so the
+    // next statement sees whether the new owner still is one.
+    sqlx::query("SELECT 1 FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(db_id(guild_id))
+        .execute(&mut *tx)
+        .await?;
     // The new owner must still be an active member when the row changes:
     // the lock waits for an account deletion in progress and then sees it.
     let row: Option<GuildRow> = sqlx::query_as(AssertSqlSafe(format!(
@@ -240,9 +261,10 @@ pub async fn set_owner(
     )))
     .bind(db_id(guild_id))
     .bind(db_id(new_owner))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let row = row.ok_or_else(|| ApiError::not_found("member"))?;
+    tx.commit().await?;
     let guild = Guild::from(row);
     state.bus.publish(
         Topic::Guild(guild_id),
@@ -395,11 +417,20 @@ pub async fn leave(
             "the owner cannot leave the guild; delete it instead",
         ));
     }
+    let mut tx = state.db.begin().await?;
+    if lock_owner(&mut tx, guild_id).await? == Some(me) {
+        // Handed over to them this very moment.
+        return Err(ApiError::conflict(
+            "owner_cannot_leave",
+            "the owner cannot leave the guild; delete it instead",
+        ));
+    }
     sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
         .bind(db_id(guild_id))
         .bind(db_id(me))
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::MemberRemove {

@@ -59,8 +59,12 @@ impl fmt::Display for Rule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RateLimits {
     pub enabled: bool,
-    /// Per client IP for register, login and refresh.
+    /// Per client IP for registering and password resets, and separately
+    /// for logins.
     pub auth: Rule,
+    /// Per client IP for refreshing sessions: many people can share one
+    /// address, and their open apps all refresh.
+    pub refresh: Rule,
     /// Per username for login attempts, so guessing one account's password
     /// from many addresses is bounded too.
     pub login: Rule,
@@ -100,6 +104,7 @@ impl Default for RateLimits {
         Self {
             enabled: true,
             auth: Rule::new(10, 60),
+            refresh: Rule::new(120, 60),
             login: Rule::new(10, 600),
             writes: Rule::new(300, 60),
             messages: Rule::new(10, 10),

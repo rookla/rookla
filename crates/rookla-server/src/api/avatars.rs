@@ -18,7 +18,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rookla_proto::api::User;
-use rookla_proto::UserId;
+use rookla_proto::{Snowflake, UserId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -98,10 +98,13 @@ pub async fn upload(
         state.config.uploads.avatar_max_bytes as usize,
     )
     .await?;
-    let old: Option<String> = sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1")
-        .bind(db_id(me))
-        .fetch_one(&state.db)
-        .await?;
+    let mut tx = state.db.begin().await?;
+    // One change at a time, the file included (see `drop_replaced`).
+    let old: Option<String> =
+        sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1 FOR UPDATE")
+            .bind(db_id(me))
+            .fetch_one(&mut *tx)
+            .await?;
     state
         .storage
         .put(&key(db_id(me), &hash), data, "application/octet-stream")
@@ -110,7 +113,6 @@ pub async fn upload(
             tracing::error!(error = %e, "storing avatar failed");
             ApiError::internal()
         })?;
-    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET avatar_hash = $2 WHERE id = $1")
         .bind(db_id(me))
         .bind(&hash)
@@ -118,11 +120,33 @@ pub async fn upload(
         .await?;
     let queued = crate::federation::queue_profile(&mut tx, &state, me).await?;
     tx.commit().await?;
-    if let Some(old) = old.filter(|o| *o != hash) {
-        let _ = state.storage.delete(&key(db_id(me), &old)).await;
+    if let Some(old) = old {
+        drop_replaced(&state, me, &old).await;
     }
     super::users::profile_changed(&state, me, queued).await?;
     Ok(Json(load_user(&state, me).await?))
+}
+
+/// Deletes an avatar's file unless it is (again) the current one. Failures
+/// only leave an unused file behind.
+async fn drop_replaced(state: &AppState, user: Snowflake, hash: &str) {
+    let dropped = async {
+        let mut tx = state.db.begin().await?;
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1 FOR UPDATE")
+                .bind(db_id(user))
+                .fetch_one(&mut *tx)
+                .await?;
+        if current.as_deref() != Some(hash) {
+            if let Err(e) = state.storage.delete(&key(db_id(user), hash)).await {
+                tracing::warn!(error = %e, %user, "deleting an old avatar failed");
+            }
+        }
+        tx.commit().await
+    };
+    if let Err(e) = dropped.await {
+        tracing::warn!(error = %e, %user, "deleting an old avatar failed");
+    }
 }
 
 /// `DELETE /users/@me/avatar`
@@ -132,17 +156,19 @@ pub async fn remove(
 ) -> ApiResult<Json<User>> {
     require_local(&state, me).await?;
     let mut tx = state.db.begin().await?;
-    let old: Option<String> = sqlx::query_scalar(
-        "UPDATE users u SET avatar_hash = NULL FROM users o
-         WHERE u.id = $1 AND o.id = u.id RETURNING o.avatar_hash",
-    )
-    .bind(db_id(me))
-    .fetch_one(&mut *tx)
-    .await?;
+    let old: Option<String> =
+        sqlx::query_scalar("SELECT avatar_hash FROM users WHERE id = $1 FOR UPDATE")
+            .bind(db_id(me))
+            .fetch_one(&mut *tx)
+            .await?;
+    sqlx::query("UPDATE users SET avatar_hash = NULL WHERE id = $1")
+        .bind(db_id(me))
+        .execute(&mut *tx)
+        .await?;
     let queued = crate::federation::queue_profile(&mut tx, &state, me).await?;
     tx.commit().await?;
     if let Some(old) = old {
-        let _ = state.storage.delete(&key(db_id(me), &old)).await;
+        drop_replaced(&state, me, &old).await;
     }
     super::users::profile_changed(&state, me, queued).await?;
     Ok(Json(load_user(&state, me).await?))

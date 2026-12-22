@@ -37,6 +37,7 @@ use crate::federation::http::{is_public, OutboundError};
 use crate::state::AppState;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const RESOLVE_TIMEOUT: Duration = CONNECT_TIMEOUT;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// Pages are read up to this size; the metadata is in the head.
 pub const HTML_MAX_BYTES: usize = 512 * 1024;
@@ -129,10 +130,15 @@ async fn fetch(
             .ok_or(OutboundError::InvalidUrl)?;
         let addrs: Vec<SocketAddr> = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .map_err(|_| OutboundError::Resolve)?
-                .collect(),
+            // The client's timeouts don't cover this.
+            Err(_) => tokio::time::timeout(
+                RESOLVE_TIMEOUT,
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| OutboundError::Resolve)?
+            .map_err(|_| OutboundError::Resolve)?
+            .collect(),
         };
         if addrs.is_empty() {
             return Err(OutboundError::Resolve);

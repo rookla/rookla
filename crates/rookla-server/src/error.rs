@@ -57,6 +57,17 @@ impl ApiError {
         )
     }
 
+    /// For checks whose refusal means "not there" to the caller: turns a
+    /// missing or forbidden resource into 404, but keeps server errors, so
+    /// a database problem doesn't look like something was deleted.
+    pub fn hide(self, what: &str) -> Self {
+        if self.status == StatusCode::NOT_FOUND || self.status == StatusCode::FORBIDDEN {
+            Self::not_found(what)
+        } else {
+            self
+        }
+    }
+
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, code, message)
     }

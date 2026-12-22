@@ -540,8 +540,11 @@ async fn finish_send(
     Ok(message)
 }
 
-/// Forgets nonces nobody will repeat any more.
+/// Forgets nonces nobody will repeat any more, and old join notices.
 pub async fn forget_nonces(state: &AppState) -> ApiResult<u64> {
+    sqlx::query("DELETE FROM join_notices WHERE created_at < now() - interval '1 day'")
+        .execute(&state.db)
+        .await?;
     Ok(
         sqlx::query("DELETE FROM message_nonces WHERE created_at < now() - interval '1 day'")
             .execute(&state.db)
@@ -562,15 +565,26 @@ pub async fn insert_member_join(
     guild_id: i64,
     user: Snowflake,
 ) -> ApiResult<Option<(Snowflake, Snowflake)>> {
+    let due = sqlx::query(
+        "INSERT INTO join_notices (guild_id, user_id)
+         SELECT g.id, $2 FROM guilds g WHERE g.id = $1 AND g.system_channel_id IS NOT NULL
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET created_at = now()
+         WHERE join_notices.created_at < now() - interval '1 day'",
+    )
+    .bind(guild_id)
+    .bind(db_id(user))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if due == 0 {
+        return Ok(None);
+    }
     let id = state.ids.next();
     let channel: Option<i64> = sqlx::query_scalar(
         "INSERT INTO messages (id, channel_id, author_id, content, kind)
          SELECT $1, c.id, $3, COALESCE(g.welcome_message, ''), $4 FROM guilds g
          JOIN channels c ON c.id = g.system_channel_id AND c.kind = $5 AND NOT c.encrypted
          WHERE g.id = $2
-           AND NOT EXISTS (SELECT 1 FROM messages p
-                           WHERE p.channel_id = c.id AND p.author_id = $3 AND p.kind = $4
-                             AND p.created_at > now() - interval '1 day')
          RETURNING channel_id",
     )
     .bind(db_id(id))

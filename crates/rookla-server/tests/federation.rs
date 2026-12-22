@@ -618,6 +618,24 @@ async fn s2s_signatures_are_verified(db: PgPool) {
         spoof.as_bytes(),
     );
     assert_eq!(send(hdrs, spoof).await, StatusCode::FORBIDDEN);
+
+    // The same pair again with another channel: replaces the first.
+    let again = body.replace("\"123\"", "\"124\"");
+    let hdrs = signed_headers(
+        &a.signing_key,
+        &key_id,
+        &a.server_name,
+        &b.server_name,
+        now,
+        "r7",
+        again.as_bytes(),
+    );
+    assert_eq!(send(hdrs, again).await, StatusCode::OK);
+    let channels: Vec<i64> = sqlx::query_scalar("SELECT channel_id FROM remote_dms")
+        .fetch_all(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(channels, [124]);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

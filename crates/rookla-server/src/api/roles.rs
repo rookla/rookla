@@ -160,7 +160,9 @@ pub async fn update(
     };
     let permissions = req.permissions.map(Permissions::truncate);
     if let Some(p) = permissions {
-        check_grantable(&access, p)?;
+        // Only what the edit adds: a role may already have more than the
+        // caller, who can still rename it.
+        check_grantable(&access, Permissions(p.0 & !(role.permissions as u64)))?;
     }
     let color = req.color.map(check_color).transpose()?;
     let position = match req.position {
@@ -180,7 +182,7 @@ pub async fn update(
                           position = COALESCE($5, position),
                           mentionable = COALESCE($6, mentionable),
                           color = COALESCE($7, color)
-         WHERE id = $1 AND guild_id = $2 RETURNING {ROLE_COLUMNS}"
+         WHERE id = $1 AND guild_id = $2 AND permissions = $8 RETURNING {ROLE_COLUMNS}"
     )))
     .bind(db_id(role_id))
     .bind(db_id(guild_id))
@@ -189,8 +191,15 @@ pub async fn update(
     .bind(position)
     .bind(req.mentionable)
     .bind(color)
-    .fetch_one(&state.db)
-    .await?;
+    .bind(role.permissions)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| {
+        ApiError::conflict(
+            "role_changed",
+            "someone else just changed this role; try again",
+        )
+    })?;
 
     let role = Role::from(row);
     state.bus.publish(

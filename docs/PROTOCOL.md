@@ -716,7 +716,9 @@ address).
 
 | Bucket | Key | Default |
 |--------|-----|---------|
-| register, login, refresh, password reset | client IP | 10/60 |
+| register, password reset | client IP | 10/60 |
+| login | client IP | 10/60 |
+| refresh | client IP | 120/60 |
 | login | username (also unknown ones) | 10/600 |
 | password change | user | 10/60 |
 | every request that changes something | user | 300/60 |

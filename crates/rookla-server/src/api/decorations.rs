@@ -168,6 +168,24 @@ async fn delete_if_unused(state: &AppState, hash: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// Locks every image the user made or wears, before erasing the account
+/// locks its row.
+pub async fn lock_images_of(conn: &mut PgConnection, user: i64) -> ApiResult<()> {
+    let hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT hash FROM decorations WHERE creator_id = $1
+         UNION SELECT h FROM users u, unnest(ARRAY[u.frame_hash, u.nameplate_hash, u.banner_hash]) h
+               WHERE u.id = $1 AND h IS NOT NULL
+         ORDER BY 1",
+    )
+    .bind(user)
+    .fetch_all(&mut *conn)
+    .await?;
+    for hash in hashes {
+        lock_hash(conn, &hash).await?;
+    }
+    Ok(())
+}
+
 /// Part of erasing an account: its decorations go (who wears them keeps
 /// them). Returns the hashes to pass to [`delete_unused`] after the commit;
 /// the caller clears what the user wears.
@@ -177,6 +195,10 @@ pub async fn forget_user(conn: &mut PgConnection, user: i64) -> ApiResult<Vec<St
             .bind(user)
             .fetch_all(&mut *conn)
             .await?;
+    sqlx::query("DELETE FROM decoration_reports WHERE reporter_id = $1")
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
     let worn: (Option<String>, Option<String>, Option<String>) =
         sqlx::query_as("SELECT frame_hash, nameplate_hash, banner_hash FROM users WHERE id = $1")
             .bind(user)
@@ -433,6 +455,8 @@ async fn upload(
     }
     let id = state.ids.next();
     let mut tx = state.db.begin().await?;
+    // Always before rows of users, like everywhere else.
+    lock_hash(&mut tx, &hash).await?;
     // Serializes the user's own uploads, so the limit holds.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(db_id(me))
@@ -452,7 +476,6 @@ async fn upload(
             ),
         ));
     }
-    lock_hash(&mut tx, &hash).await?;
     store_image(&state, &mut tx, &hash, data).await?;
     sqlx::query(
         "INSERT INTO decorations (id, creator_id, kind, name, hash) VALUES ($1, $2, $3, $4, $5)",

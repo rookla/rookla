@@ -93,10 +93,14 @@ pub async fn run_once(state: &AppState) -> ApiResult<Outcome> {
         ..Outcome::default()
     };
     for id in due {
-        match forget(state, id).await? {
-            Some(true) => outcome.deleted += 1,
-            Some(false) => outcome.pruned += 1,
-            None => {}
+        match forget(state, id).await {
+            Ok(Some(true)) => outcome.deleted += 1,
+            Ok(Some(false)) => outcome.pruned += 1,
+            Ok(None) => {}
+            // One stubborn row must not keep the others.
+            Err(e) => {
+                tracing::warn!(user_id = id, error = %e.message, "forgetting a remote user failed");
+            }
         }
     }
     Ok(outcome)

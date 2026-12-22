@@ -527,3 +527,28 @@ async fn notification_settings_sync(db: PgPool) {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
+
+/// An ack can't reach beyond the newest message.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn future_messages_stay_unread(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+            StatusCode::OK,
+        )
+        .await;
+    let dm = dm.id.to_string();
+    let first = send(&srv, &alice, &dm, "one").await;
+    let far = i64::MAX.to_string();
+    assert_eq!(ack(&srv, &bob, &dm, &far).await, StatusCode::NO_CONTENT);
+    let state = read_state(&srv, &bob, &dm).await;
+    assert_eq!(state["last_read_id"], first.id.to_string());
+    send(&srv, &alice, &dm, "two").await;
+    assert_eq!(read_state(&srv, &bob, &dm).await["mention_count"], 1);
+}

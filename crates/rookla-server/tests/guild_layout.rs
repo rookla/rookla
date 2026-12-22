@@ -547,3 +547,127 @@ async fn next_event(ws: &mut Socket) -> Value {
         }
     }
 }
+
+/// A category disappears together with the only channel someone saw in it.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn categories_vanish_with_their_last_visible_channel(db: PgPool) {
+    let (srv, alice, bob, _, guild) = setup(db).await;
+    let gid = guild.guild.id.to_string();
+    let hidden = create_category(&srv, &alice.token, &gid, "staff").await;
+    let deny = |kind: &str, id: &str| format!("/{kind}/{id}/overwrites/{gid}");
+    let overwrite = |allow: Permissions, deny: Permissions| json!({"kind": "role", "allow": allow.to_string(), "deny": deny.to_string()});
+    let none = Permissions(0);
+    let (s, b) = srv
+        .call(
+            Method::PUT,
+            &format!(
+                "/guilds/{gid}{}",
+                deny("categories", &hidden.id.to_string())
+            ),
+            Some(&alice.token),
+            Some(overwrite(none, Permissions::VIEW_CHANNELS)),
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    let mut channels = Vec::new();
+    for name in ["one", "two"] {
+        let body = json!({"name": name, "category_id": hidden.id});
+        let c = create_channel(&srv, &alice.token, &gid, body).await;
+        channels.push(c.id.to_string());
+    }
+    let show = |id: String, visible: bool| {
+        let (allow, no) = match visible {
+            true => (Permissions::VIEW_CHANNELS, none),
+            false => (none, Permissions::VIEW_CHANNELS),
+        };
+        let (path, body) = (deny("channels", &id), overwrite(allow, no));
+        let (srv, token) = (&srv, alice.token.clone());
+        async move {
+            let (s, b) = srv.call(Method::PUT, &path, Some(&token), Some(body)).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+        }
+    };
+    show(channels[0].clone(), true).await;
+    let mut ws = connect(&srv, &bob.token).await;
+    let categories = |event: &Value| event["d"]["categories"].as_array().unwrap().len();
+
+    // Hidden by an overwrite.
+    show(channels[0].clone(), false).await;
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["t"], "CHANNEL_DELETE", "{event}");
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["t"], "CATEGORIES_UPDATE", "{event}");
+    assert_eq!(categories(&event), 0);
+
+    // Shown again, then deleted.
+    show(channels[1].clone(), true).await;
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["t"], "CATEGORIES_UPDATE", "{event}");
+    assert_eq!(categories(&event), 1);
+    assert_eq!(next_event(&mut ws).await["t"], "CHANNEL_CREATE");
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/channels/{}", channels[1]),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(next_event(&mut ws).await["t"], "CHANNEL_DELETE");
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["t"], "CATEGORIES_UPDATE", "{event}");
+    assert_eq!(categories(&event), 0);
+}
+
+/// An extreme position doesn't break creating further channels.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn positions_do_not_overflow(db: PgPool) {
+    let (srv, alice, _, _, guild) = setup(db.clone()).await;
+    let gid = guild.guild.id.to_string();
+    let c = create_channel(&srv, &alice.token, &gid, json!({"name": "far"})).await;
+    let (s, b) = srv
+        .call(
+            Method::PATCH,
+            &format!("/channels/{}", c.id),
+            Some(&alice.token),
+            Some(json!({"position": i32::MAX})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    create_channel(&srv, &alice.token, &gid, json!({"name": "next"})).await;
+    // Stored before positions were limited.
+    sqlx::query("UPDATE channels SET position = 2147483647")
+        .execute(&db)
+        .await
+        .unwrap();
+    create_channel(&srv, &alice.token, &gid, json!({"name": "last"})).await;
+}
+
+/// Two icons at once: the one that ends up set can be loaded.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn simultaneous_icons_keep_the_current_file(db: PgPool) {
+    let (srv, alice, _, _, guild) = setup(db).await;
+    let gid = guild.guild.id.to_string();
+    const OTHER: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0";
+    for _ in 0..5 {
+        let (a, b, c) = tokio::join!(
+            put_icon(&srv, &alice.token, &gid, PNG),
+            put_icon(&srv, &alice.token, &gid, OTHER),
+            put_icon(&srv, &alice.token, &gid, PNG),
+        );
+        assert!([a, b, c].iter().all(|r| r.status() == StatusCode::OK));
+        let g: Value = srv
+            .ok(
+                Method::GET,
+                &format!("/guilds/{gid}"),
+                &alice.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        let hash = g["icon"].as_str().unwrap();
+        let res = get_icon(&srv, &alice.token, &gid, hash).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+}

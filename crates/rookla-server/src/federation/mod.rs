@@ -538,6 +538,9 @@ async fn open_session(
     Ok(Json(tokens))
 }
 
+/// DMs of one user that one other server may host.
+const REMOTE_DMS_PER_SERVER: i64 = 1000;
+
 /// `POST /s2s/dm` (signed): another server hosts a new DM with one of our
 /// users. Records the link and tells the user's clients.
 async fn receive_dm_notification(
@@ -567,7 +570,7 @@ async fn receive_dm_notification(
     }
     let recipient: UserRow = sqlx::query_as(
         "SELECT id, username, home_server, display_name FROM users
-         WHERE username = $1 AND home_server IS NULL",
+         WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL",
     )
     .bind(note.to.localpart())
     .fetch_optional(&state.db)
@@ -594,6 +597,35 @@ async fn receive_dm_notification(
         "display_name",
     )
     .unwrap_or_else(|_| note.from.localpart().to_owned());
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('remote-dms:' || $1::text, 0))")
+        .bind(recipient.id)
+        .execute(&mut *tx)
+        .await?;
+    // A server hosts one DM per pair of users: a new one replaces the old.
+    sqlx::query(
+        "DELETE FROM remote_dms
+         WHERE user_id = $1 AND server = $2 AND with_handle = $3 AND channel_id <> $4",
+    )
+    .bind(recipient.id)
+    .bind(&origin)
+    .bind(note.from.to_string())
+    .bind(db_id(note.channel_id))
+    .execute(&mut *tx)
+    .await?;
+    let known: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM remote_dms WHERE user_id = $1 AND server = $2")
+            .bind(recipient.id)
+            .bind(&origin)
+            .fetch_one(&mut *tx)
+            .await?;
+    if known >= REMOTE_DMS_PER_SERVER {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "dm_not_allowed",
+            "this user has too many DMs hosted on your server",
+        ));
+    }
     sqlx::query(
         "INSERT INTO remote_dms (user_id, server, channel_id, with_handle, with_display_name)
          VALUES ($1, $2, $3, $4, $5)
@@ -605,8 +637,9 @@ async fn receive_dm_notification(
     .bind(db_id(note.channel_id))
     .bind(note.from.to_string())
     .bind(&with_display_name)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     remember_peer(&state, sf(recipient.id), &origin).await?;
 
     state.bus.publish(

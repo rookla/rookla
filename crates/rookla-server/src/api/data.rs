@@ -153,6 +153,26 @@ pub async fn export(
          WHERE reporter_id = $1 ORDER BY created_at",
     )
     .await?;
+    let guild_invites = rows(
+        &state,
+        id,
+        "SELECT code, guild_id::text, created_at, expires_at, max_uses, uses
+         FROM invites WHERE creator_id = $1 ORDER BY created_at",
+    )
+    .await?;
+    let registration_invites = rows(
+        &state,
+        id,
+        "SELECT code, created_at, expires_at, max_uses, uses
+         FROM registration_invites WHERE created_by = $1 ORDER BY created_at",
+    )
+    .await?;
+    let invited_accounts = rows(
+        &state,
+        id,
+        "SELECT username FROM users WHERE invited_by = $1 AND deleted_at IS NULL ORDER BY id",
+    )
+    .await?;
     let sessions = rows(
         &state,
         id,
@@ -171,6 +191,9 @@ pub async fn export(
         "attachments": attachments,
         "encryption_devices": devices,
         "blocked_users": blocks,
+        "guild_invites": guild_invites,
+        "registration_invites": registration_invites,
+        "invited_accounts": invited_accounts,
         "notification_settings": notification_settings,
         "read_states": read_states,
         "reports_filed": reports,
@@ -272,6 +295,7 @@ pub async fn erase(
     crate::voice::disconnect_everywhere(state, me).await;
     let mut tx = state.db.begin().await?;
     super::account::lock_sessions(&mut tx, me).await?;
+    super::decorations::lock_images_of(&mut tx, id).await?;
     // Blocks guild creation and ownership transfers to this user (their
     // foreign key check locks the row), then checks again: one that
     // committed since the caller's check would be left without an owner.
@@ -326,6 +350,15 @@ pub async fn erase(
     }
     // Files go away with the account; the cleanup task removes the blobs.
     sqlx::query("UPDATE attachments SET expires_at = now() WHERE uploader_id = $1 AND NOT deleted")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    // Unused invites of a member; operators' invites belong to the server.
+    sqlx::query("DELETE FROM registration_invites WHERE created_by = $1 AND by_member")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE registration_invites SET created_by = NULL WHERE created_by = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;

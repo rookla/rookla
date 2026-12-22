@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{NotificationLevel, NotificationSetting, UpdateNotificationSettingRequest};
 use rookla_proto::gateway::ServerEvent;
@@ -14,7 +15,7 @@ use rookla_proto::Snowflake;
 
 use super::{channel_access, guild_access};
 use crate::auth::AuthUser;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::events::Topic;
 use crate::state::{db_id, sf, AppState};
 
@@ -45,10 +46,14 @@ pub async fn update(
     Json(req): Json<UpdateNotificationSettingRequest>,
 ) -> ApiResult<Json<NotificationSetting>> {
     // A guild the user is in, or else a channel they can see.
-    if guild_access(&state.db, target, me).await.is_err() {
-        channel_access(&state, target, me)
-            .await
-            .map_err(|_| ApiError::not_found("target"))?;
+    match guild_access(&state.db, target, me).await {
+        Ok(_) => {}
+        Err(e) if e.status == StatusCode::NOT_FOUND => {
+            channel_access(&state, target, me)
+                .await
+                .map_err(|e| e.hide("target"))?;
+        }
+        Err(e) => return Err(e),
     }
     if req.level.is_none() && !req.muted {
         sqlx::query("DELETE FROM notification_settings WHERE user_id = $1 AND target_id = $2")

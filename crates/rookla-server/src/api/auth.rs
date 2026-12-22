@@ -235,7 +235,7 @@ pub async fn login(
     ClientIp(ip): ClientIp,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
-    state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
+    state.rate_limit(&format!("login-ip:{ip}"), state.config.limits.auth)?;
     // Also per account name, whether it exists or not (so the limit
     // doesn't reveal that), against guessing from many addresses.
     let username = req.username.trim();
@@ -400,7 +400,7 @@ pub async fn refresh(
     ClientIp(ip): ClientIp,
     Json(req): Json<RefreshRequest>,
 ) -> ApiResult<Json<TokenResponse>> {
-    state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
+    state.rate_limit(&format!("refresh:{ip}"), state.config.limits.refresh)?;
     let hash = hash_refresh_token(&req.refresh_token);
     let mut tx = state.db.begin().await?;
     // The user's session lock comes before the token's row lock, in the
