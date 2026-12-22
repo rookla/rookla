@@ -182,6 +182,15 @@ impl E2eeDevice {
             .map_err(js)
     }
 
+    /// Devices to remove before anything is encrypted for the group, as
+    /// `DeviceRef[]` JSON (see `Device::outsiders`).
+    pub fn outsiders(&self, group_id: &str, trust_json: &str) -> Result<String, JsError> {
+        self.0
+            .outsiders(&group(group_id)?, &trust(trust_json)?)
+            .map(|m| to_json(&m))
+            .map_err(js)
+    }
+
     /// `claimed`: `ClaimedKeyPackage[]` JSON; `trust`: `{participants,
     /// server_keys}` JSON. Returns the commit JSON.
     #[wasm_bindgen(js_name = createGroup)]
@@ -290,24 +299,19 @@ impl E2eeDevice {
 
     /// Returns the processed message as JSON tagged by `kind`
     /// (`application`, `commit`, `stale`, `own`). Fails with
-    /// `unknown_server_key` before using up the message if a member's
-    /// certificate names a key missing from `trust`; retry with fresh keys
-    /// and `freshKeys` set.
+    /// `unknown_server_key` before using up the message if a certificate
+    /// names a key missing from `trust`; fetch the keys and retry. A failed
+    /// commit leaves the state unchanged.
     pub fn process(
         &mut self,
         group_id: &str,
         data: &str,
         trust_json: &str,
-        fresh_keys: Option<bool>,
     ) -> Result<String, JsError> {
-        let gid = group(group_id)?;
-        let trust = trust(trust_json)?;
-        let processed = if fresh_keys == Some(true) {
-            self.0.process_with_fresh_keys(&gid, data, &trust)
-        } else {
-            self.0.process(&gid, data, &trust)
-        }
-        .map_err(js)?;
+        let processed = self
+            .0
+            .process(&group(group_id)?, data, &trust(trust_json)?)
+            .map_err(js)?;
         let out = match processed {
             Processed::Application {
                 sender,

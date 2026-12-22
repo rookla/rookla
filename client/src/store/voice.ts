@@ -215,11 +215,19 @@ async function startCallKeys(
 ): Promise<void> {
   const [{ callKey, useE2ee }, { fromB64Url }] = await Promise.all([import("./e2ee"), import("../e2ee/files")]);
   let current = -1;
-  const apply = async () => {
-    const key = await callKey(channel);
-    if (!isCurrent() || key.epoch === current) return;
-    current = key.epoch;
-    await provider.setEpochKey(fromB64Url(key.secret), key.epoch);
+  // One at a time: the key set last is the one used for sending, so an
+  // older epoch must not finish after a newer one.
+  let applying: Promise<void> = Promise.resolve();
+  const apply = () => {
+    const next = applying.then(async () => {
+      if (!isCurrent()) return;
+      const key = await callKey(channel);
+      if (!isCurrent() || key.epoch === current) return;
+      await provider.setEpochKey(fromB64Url(key.secret), key.epoch);
+      current = key.epoch;
+    });
+    applying = next.catch(() => {});
+    return next;
   };
   await apply();
   if (!isCurrent()) return;

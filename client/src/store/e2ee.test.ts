@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type ApiClient } from "../api/client";
-import type { BackupEntry, Device, Message } from "../api/types";
+import type { BackupEntry, Device, Message, ServerEvent, User } from "../api/types";
+import { useChat, type ChannelEntry } from "./chat";
 
 // ------------------------------------------------------------------ mocks
 
 /** Survives `stopE2ee` + `startE2ee`, like IndexedDB across reloads. */
 const disk = new Map<string, unknown>();
+/** Entries (by name, without the account) whose writes fail. */
+const broken = vi.hoisted(() => ({ writes: null as RegExp | null, servers: new Set<string>() }));
+const failWrite = (name: string) => {
+  if (broken.writes?.test(name)) throw new DOMException("disk full", "QuotaExceededError");
+};
 
 vi.mock("../e2ee/storage", () => {
   class SecureStore {
@@ -18,12 +24,14 @@ vi.mock("../e2ee/storage", () => {
       return (disk.get(this.scope + name) as Uint8Array | undefined) ?? null;
     }
     async putBytes(name: string, bytes: Uint8Array) {
+      failWrite(name);
       disk.set(this.scope + name, bytes);
     }
     async get(name: string) {
       return disk.get(this.scope + name) ?? null;
     }
     async put(name: string, value: unknown) {
+      failWrite(name);
       disk.set(this.scope + name, value);
     }
     async delete(name: string) {
@@ -42,7 +50,10 @@ vi.mock("../e2ee/storage", () => {
 });
 
 vi.mock("../api/discovery", () => ({
-  fetchWellKnown: async (url: string) => ({ server_name: new URL(url).host, signing_keys: [] }),
+  fetchWellKnown: async (url: string) => {
+    if (broken.servers.has(new URL(url).host)) throw new TypeError("network error");
+    return { server_name: new URL(url).host, signing_keys: [] };
+  },
 }));
 
 vi.mock("../api/e2ee", () => ({
@@ -55,13 +66,45 @@ vi.mock("../api/e2ee", () => ({
   uploadBackup: vi.fn(async () => {}),
   backupEntries: vi.fn(async () => []),
   listWelcomes: vi.fn(async () => []),
+  groupState: vi.fn(),
+  submitCommit: vi.fn(),
+  messagesAfter: vi.fn(),
+  sendEncrypted: vi.fn(),
+  deletedMessages: vi.fn(async () => []),
+  channelDevices: vi.fn(async () => []),
+  channelDeviceQuery: vi.fn(),
+  claimKeyPackages: vi.fn(async () => []),
 }));
 
 const rest = await import("../api/e2ee");
 const e2ee = await import("./e2ee");
 
-/** A stand-in for the WebAssembly device: just a key and a certificate. */
+interface Ref {
+  user: string;
+  device_id: string;
+}
+/** What the fake device "encrypts": MLS messages in the clear. */
+interface Wire {
+  op: "commit" | "app";
+  from: Ref;
+  epoch: number;
+  add?: Ref[];
+  remove?: Ref[];
+  body?: string;
+  /** Checking the message needs this server's keys. */
+  needs?: string;
+}
+interface FakeGroup {
+  epoch: number;
+  members: Ref[];
+  pending: Wire | null;
+  used: string[];
+}
+const sameRef = (a: Ref, b: Ref) => a.user === b.user && a.device_id === b.device_id;
+
+/** A stand-in for the WebAssembly device: a key, a certificate, one group. */
 class FakeDevice {
+  group: FakeGroup | null = null;
   constructor(
     public key: string,
     public cert: { payload: string; signature: string } | null = null,
@@ -70,11 +113,13 @@ class FakeDevice {
     return new FakeDevice(`key${++generated}`);
   }
   static importState(bytes: Uint8Array) {
-    const s = JSON.parse(new TextDecoder().decode(bytes)) as { key: string; cert: FakeDevice["cert"] };
-    return new FakeDevice(s.key, s.cert);
+    const s = JSON.parse(new TextDecoder().decode(bytes)) as Pick<FakeDevice, "key" | "cert" | "group">;
+    const device = new FakeDevice(s.key, s.cert);
+    device.group = s.group;
+    return device;
   }
   exportState() {
-    return new TextEncoder().encode(JSON.stringify({ key: this.key, cert: this.cert }));
+    return new TextEncoder().encode(JSON.stringify({ key: this.key, cert: this.cert, group: this.group }));
   }
   signatureKey() {
     return this.key;
@@ -108,7 +153,86 @@ class FakeDevice {
     return `sealed:${id}:${value}`;
   }
   free() {}
+
+  private get mine() {
+    return JSON.parse(this.me()!) as Ref;
+  }
+  private commit(wire: Partial<Wire>) {
+    this.group!.pending = { op: "commit", from: this.mine, epoch: this.group!.epoch, ...wire };
+    return JSON.stringify({ commit: JSON.stringify(this.group!.pending) });
+  }
+  hasGroup() {
+    return this.group !== null;
+  }
+  epoch() {
+    return this.group!.epoch;
+  }
+  members() {
+    return JSON.stringify(this.group!.members);
+  }
+  outsiders(_gid: string, trust: string) {
+    const { participants } = JSON.parse(trust) as { participants: string[] };
+    return JSON.stringify(this.group!.members.filter((m) => !participants.includes(m.user)));
+  }
+  joinExternal(_gid: string, info: string) {
+    joins++;
+    const { epoch, members } = JSON.parse(info) as { epoch: number; members: Ref[] };
+    this.group = { epoch, members: members.filter((m) => !sameRef(m, this.mine)), pending: null, used: [] };
+    return this.commit({ add: [this.mine] });
+  }
+  removeMembers(_gid: string, devices: string) {
+    return this.commit({ remove: JSON.parse(devices) as Ref[] });
+  }
+  addMembers(_gid: string, claimed: string) {
+    return this.commit({ add: JSON.parse(claimed) as Ref[] });
+  }
+  credentialOutdated() {
+    return false;
+  }
+  hasPendingCommit() {
+    return this.group!.pending !== null;
+  }
+  discardPending() {
+    this.group!.pending = null;
+  }
+  mergePending() {
+    this.apply(this.group!.pending!);
+  }
+  deleteGroup() {
+    this.group = null;
+  }
+  private apply(w: Wire) {
+    const g = this.group!;
+    g.members = [...g.members.filter((m) => !w.remove?.some((r) => sameRef(r, m))), ...(w.add ?? [])];
+    g.epoch++;
+    g.pending = null;
+  }
+  encrypt(_gid: string, body: string) {
+    if (this.group!.pending) throw new Error("pending_commit: a commit is pending");
+    return JSON.stringify({ data: JSON.stringify({ op: "app", from: this.mine, epoch: this.group!.epoch, body }) });
+  }
+  process(_gid: string, data: string, trust: string) {
+    const g = this.group!;
+    const w = JSON.parse(data) as Wire;
+    if (w.op === "commit" && w.epoch < g.epoch) return JSON.stringify({ kind: "stale" });
+    const { server_keys } = JSON.parse(trust) as { server_keys: Record<string, unknown> };
+    if (w.needs && !server_keys[w.needs]) {
+      throw new Error(`unknown_server_key: unknown signing key of server ${w.needs}`);
+    }
+    const own = sameRef(w.from, this.mine);
+    if (w.op === "commit") {
+      if (w.epoch !== g.epoch || (own && !g.pending)) throw new Error("mls: can't follow");
+      this.apply(w);
+      return JSON.stringify({ kind: "commit", added: w.add ?? [] });
+    }
+    if (own) return JSON.stringify({ kind: "own" });
+    if (g.used.includes(data)) throw new Error("mls: secret reuse");
+    g.used.push(data);
+    return JSON.stringify({ kind: "application", sender: w.from, plaintext: w.body });
+  }
 }
+/** External joins so far. */
+let joins = 0;
 let generated = 0;
 
 const wasm = {
@@ -119,6 +243,7 @@ const wasm = {
     return data.slice(data.indexOf(":", 7) + 1);
   },
   frankingTag: () => undefined,
+  groupId: (server: string, id: string) => `${server}/${id}`,
 };
 
 const ACCOUNT = "alice:home.test";
@@ -164,6 +289,9 @@ beforeEach(() => {
   disk.clear();
   server = [];
   generated = 0;
+  joins = 0;
+  broken.writes = null;
+  broken.servers.clear();
   vi.clearAllMocks();
   e2ee.setWasmLoader(async () => wasm as never);
   vi.mocked(rest.listDevices).mockImplementation(async () => [...server]);
@@ -390,5 +518,205 @@ describe("key backup", () => {
       await vi.waitFor(() => expect(e2ee.useE2ee.getState().decrypted["chat.test|1"]).toBeTruthy());
       expect(restoreCalls()).toHaveLength(2);
     });
+  });
+});
+
+describe("following a channel", () => {
+  const BOB: Ref = { user: "bob:bob.test", device_id: "31" };
+  const CAROL: Ref = { user: "carol:carol.test", device_id: "41" };
+  const channel = {
+    key: "chat.test|5",
+    server: "chat.test",
+    id: "5",
+    kind: "dm" as const,
+    encrypted: true,
+    recipients: [{ handle: ACCOUNT }, { handle: BOB.user }] as User[],
+  };
+  /** The hosting server: its log, and the group after the last commit. */
+  let log: Message[];
+  let group: { epoch: number; members: Ref[] };
+
+  const append = (w: Wire) => {
+    const message = {
+      id: `${100 + log.length}`,
+      channel_id: "5",
+      author: { id: "1", handle: w.from.user },
+      encrypted: { kind: w.op === "commit" ? "commit" : "application", data: JSON.stringify(w) },
+    } as unknown as Message;
+    log.push(message);
+    if (w.op === "commit") {
+      group.members = [
+        ...group.members.filter((m) => !w.remove?.some((r) => sameRef(r, m))),
+        ...(w.add ?? []).filter((a) => !group.members.some((m) => sameRef(m, a))),
+      ];
+      group.epoch++;
+    }
+    return message;
+  };
+  const says = (from: Ref, body: string, more: Partial<Wire> = {}) =>
+    append({ op: "app", from, epoch: group.epoch, body: JSON.stringify({ v: 1, type: "text", body }), ...more });
+  const commits = (from: Ref, more: Partial<Wire>) => append({ op: "commit", from, epoch: group.epoch, ...more });
+  const textOf = (m: Message) => e2ee.useE2ee.getState().decrypted[`chat.test|${m.id}`]?.payload?.body;
+  const statusOf = () => e2ee.useE2ee.getState().channels[channel.key]?.status;
+  const accept = async (_api: ApiClient, _id: string, body: { commit: string }) => {
+    const w = JSON.parse(body.commit) as Wire;
+    if (w.epoch !== group.epoch) throw new ApiError(409, "stale_epoch", "stale");
+    return { message_id: append(w).id, epoch: group.epoch };
+  };
+  const storedDevice = () =>
+    JSON.parse(new TextDecoder().decode(disk.get(`${ACCOUNT}:device`) as Uint8Array)) as { group: FakeGroup };
+
+  beforeEach(async () => {
+    log = [];
+    group = { epoch: 1, members: [BOB] };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    useChat.setState({ dms: { [channel.key]: channel as unknown as ChannelEntry } });
+    e2ee.setClientLookup(() => ({ "chat.test": {} as ApiClient }));
+    vi.mocked(rest.groupState).mockImplementation(
+      async () => ({ group_id: "", epoch: group.epoch, group_info: JSON.stringify(group) }) as never,
+    );
+    vi.mocked(rest.submitCommit).mockImplementation(accept as never);
+    vi.mocked(rest.messagesAfter).mockImplementation(async (_api, _id, after) =>
+      log.filter((m) => BigInt(m.id) > BigInt(after)).slice(0, 100),
+    );
+    vi.mocked(rest.channelDeviceQuery).mockResolvedValue({ devices: [], answered: [] });
+    vi.mocked(rest.sendEncrypted).mockImplementation(async (_api, _id, data) => append(JSON.parse(data) as Wire));
+  });
+
+  afterEach(() => {
+    e2ee.setClientLookup(() => ({}));
+    useChat.setState({ dms: {} });
+    vi.mocked(console.warn).mockRestore();
+    vi.mocked(console.error).mockRestore();
+  });
+
+  const open = async () => {
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    expect(statusOf()).toBe("ready");
+    expect(joins).toBe(1);
+  };
+  const receive = (m: Message) => e2ee.handleE2eeEvent("chat.test", { t: "MESSAGE_CREATE", d: m } as ServerEvent);
+  const text = { v: 1, type: "text", body: "hello" } as const;
+
+  it("opens while a participant's home server is down", async () => {
+    broken.servers.add("bob.test");
+    await open();
+    const m = says(BOB, "hi");
+    receive(m);
+    await vi.waitFor(() => expect(textOf(m)).toBe("hi"));
+  });
+
+  it("uses the last known keys of a server that is down", async () => {
+    await open();
+    await e2ee.stopE2ee(false);
+    broken.servers.add("bob.test");
+    const m = says(BOB, "hi", { needs: "bob.test" });
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    expect(textOf(m)).toBe("hi");
+  });
+
+  it("waits for the keys to check a commit instead of leaving the group", async () => {
+    await open();
+    broken.servers.add("carol.test");
+    const commit = commits(BOB, { needs: "carol.test" });
+    const m = says(BOB, "after the commit");
+    receive(commit);
+    receive(m);
+    await vi.waitFor(() => expect(e2ee.isLive(channel.key)).toBe(false));
+    expect(textOf(m)).toBeUndefined();
+
+    // It catches up by itself once the server is back.
+    broken.servers.clear();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(textOf(m)).toBe("after the commit"));
+    vi.mocked(Date.now).mockRestore();
+    expect(joins).toBe(1);
+  });
+
+  it("joins again when a commit can't be followed", async () => {
+    await open();
+    receive(commits(BOB, { epoch: 99 }));
+    await vi.waitFor(() => expect(joins).toBe(2));
+    await vi.waitFor(() => expect(statusOf()).toBe("ready"));
+  });
+
+  it("doesn't wait for the server of someone who left", async () => {
+    await open();
+    broken.servers.add("carol.test");
+    const lost = says(CAROL, "bye", { needs: "carol.test" });
+    const m = says(BOB, "hi");
+    receive(lost);
+    receive(m);
+    await vi.waitFor(() => expect(textOf(m)).toBe("hi"));
+    expect(e2ee.useE2ee.getState().decrypted[`chat.test|${lost.id}`]?.error).toBe("unknown_server_key");
+  });
+
+  it("removes someone who isn't a participant before sending", async () => {
+    await open();
+    receive(commits(BOB, { add: [CAROL] }));
+    await e2ee.sendEncrypted(channel, text);
+    expect(group.members).not.toContainEqual(CAROL);
+    const [removal, message] = log.slice(-2).map((m) => JSON.parse(m.encrypted!.data) as Wire);
+    expect(removal!.remove).toEqual([CAROL]);
+    expect(message!.op).toBe("app");
+    expect(message!.epoch).toBe(group.epoch);
+  });
+
+  it("applies a commit the server took although its answer got lost", async () => {
+    await open();
+    receive(commits(BOB, { add: [CAROL] }));
+    vi.mocked(rest.submitCommit).mockImplementationOnce((async (...args: Parameters<typeof accept>) => {
+      await accept(...args);
+      throw new TypeError("network error");
+    }) as never);
+    await expect(e2ee.sendEncrypted(channel, text)).rejects.toThrow("network error");
+    await e2ee.sendEncrypted(channel, text);
+    expect(storedDevice().group.epoch).toBe(group.epoch);
+    expect((JSON.parse(log.at(-1)!.encrypted!.data) as Wire).epoch).toBe(group.epoch);
+    expect(joins).toBe(1);
+  });
+
+  it("repeats a commit that never reached the server", async () => {
+    await open();
+    receive(commits(BOB, { add: [CAROL] }));
+    vi.mocked(rest.submitCommit).mockRejectedValueOnce(new TypeError("network error"));
+    await expect(e2ee.sendEncrypted(channel, text)).rejects.toThrow("network error");
+    expect(group.members).toContainEqual(CAROL);
+    await e2ee.sendEncrypted(channel, text);
+    expect(group.members).not.toContainEqual(CAROL);
+    expect(joins).toBe(1);
+  });
+
+  it("sends nothing when the device state can't be stored", async () => {
+    await open();
+    broken.writes = /^device$/;
+    await expect(e2ee.sendEncrypted(channel, text)).rejects.toThrow("disk full");
+    expect(rest.sendEncrypted).not.toHaveBeenCalled();
+    broken.writes = null;
+    await e2ee.sendEncrypted(channel, text);
+    expect(rest.sendEncrypted).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the old device state until decrypted messages are stored", async () => {
+    await open();
+    const cursor = disk.get(`${ACCOUNT}:cursor:${channel.key}`);
+    broken.writes = /^msg:/;
+    const m = says(BOB, "hi");
+    receive(m);
+    await vi.waitFor(() => expect(e2ee.isLive(channel.key)).toBe(false));
+    // After a crash now, the message could still be decrypted.
+    expect(storedDevice().group.used).toEqual([]);
+    expect(disk.get(`${ACCOUNT}:cursor:${channel.key}`)).toBe(cursor);
+
+    broken.writes = null;
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(disk.get(`${ACCOUNT}:cursor:${channel.key}`)).toBe(m.id));
+    expect(disk.get(`${ACCOUNT}:msg:${channel.key}|${m.id}`)).toMatchObject({ payload: { body: "hi" } });
+    expect(storedDevice().group.used).toHaveLength(1);
   });
 });

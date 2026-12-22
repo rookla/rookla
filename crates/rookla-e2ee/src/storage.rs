@@ -1,21 +1,24 @@
 //! Serialization of a device's complete state.
 //!
 //! Format (all integers little-endian u32 lengths/counts):
-//! `"OCE2" | version=2 | signature public key | certificate JSON (may be
+//! `"OCE2" | version | signature public key | certificate JSON (may be
 //! empty) | entry count | (key, value)* | issued count | (hash ref,
-//! issued_at u64, last_resort u8)*` where entries are the raw OpenMLS
-//! key-value store. Version 1 has no issued key package list.
+//! issued_at u64, last_resort u8)* | unverified count | (group id,
+//! signature key)*` where entries are the raw OpenMLS key-value store.
+//! Version 1 has no issued key package list, version 2 no unverified
+//! leaves; version 3 is only written if there are any, so older builds can
+//! read the state otherwise.
 
 use std::collections::HashMap;
 
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::types::SignatureScheme;
 
-use crate::device::{Device, IssuedKeyPackage, Provider};
+use crate::device::{Device, IssuedKeyPackage, Provider, UnverifiedLeaf};
 use crate::{cert, Error};
 
 const MAGIC: &[u8; 4] = b"OCE2";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 pub(crate) fn export(device: &Device) -> Vec<u8> {
     let values = device
@@ -26,7 +29,11 @@ pub(crate) fn export(device: &Device) -> Vec<u8> {
         .expect("storage lock poisoned");
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
-    out.push(VERSION);
+    out.push(if device.unverified.is_empty() {
+        2
+    } else {
+        VERSION
+    });
     put(&mut out, device.signer.public());
     let cert = device
         .certificate
@@ -48,6 +55,13 @@ pub(crate) fn export(device: &Device) -> Vec<u8> {
         out.extend_from_slice(&k.issued_at.to_le_bytes());
         out.push(u8::from(k.last_resort));
     }
+    if !device.unverified.is_empty() {
+        out.extend_from_slice(&(device.unverified.len() as u32).to_le_bytes());
+        for leaf in &device.unverified {
+            put(&mut out, &leaf.group_id);
+            put(&mut out, &leaf.signature_key);
+        }
+    }
     out
 }
 
@@ -57,7 +71,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
         return Err(Error::InvalidState);
     }
     let version = reader.take(1)?[0];
-    if version != 1 && version != VERSION {
+    if !(1..=VERSION).contains(&version) {
         return Err(Error::InvalidState);
     }
     let public = reader.chunk()?.to_vec();
@@ -85,6 +99,15 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
             });
         }
     }
+    let mut unverified = Vec::new();
+    if version >= 3 {
+        for _ in 0..reader.u32()? {
+            unverified.push(UnverifiedLeaf {
+                group_id: reader.chunk()?.to_vec(),
+                signature_key: reader.chunk()?.to_vec(),
+            });
+        }
+    }
     if !reader.0.is_empty() {
         return Err(Error::InvalidState);
     }
@@ -101,6 +124,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Device, Error> {
         signer,
         certificate: None,
         issued,
+        unverified,
     };
     if !cert.is_empty() {
         let certificate = cert::from_identity(&cert)?;

@@ -11,6 +11,12 @@
 //! be a device certificate signed by the user's home server, its MLS
 //! signature key must match the certificate, and its user must be one of
 //! the channel's participants (see [`Trust`]).
+//!
+//! The log of a channel is replayed later than it was written, so it may
+//! add users who have left since. Such *outsiders* don't break the group:
+//! they are let in without checking their certificate, remembered, and
+//! listed by [`Device::outsiders`]. The caller must remove them before it
+//! encrypts anything for the group.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -71,8 +77,9 @@ impl Trust {
         }
     }
 
-    /// Checks a member credential and its signature key.
-    fn check(&self, credential: &Credential, signature_key: &[u8]) -> Result<DeviceRef, Error> {
+    /// Checks a member's certificate and signature key, whether or not the
+    /// user is (still) a participant.
+    fn identify(&self, credential: &Credential, signature_key: &[u8]) -> Result<DeviceRef, Error> {
         let basic = BasicCredential::try_from(credential.clone())
             .map_err(|_| Error::InvalidCertificate("credential type"))?;
         let cert = cert::from_identity(basic.identity())?;
@@ -80,11 +87,50 @@ impl Trust {
         if verified.signature_key != signature_key {
             return Err(Error::InvalidCertificate("signature key mismatch"));
         }
-        if !self.participants.contains(&verified.device.user) {
-            return Err(Error::NotParticipant(verified.device.user.to_string()));
-        }
         Ok(verified.device)
     }
+
+    /// Like `identify`, and the user must be a participant.
+    fn check(&self, credential: &Credential, signature_key: &[u8]) -> Result<DeviceRef, Error> {
+        let device = self.identify(credential, signature_key)?;
+        if !self.participants.contains(&device.user) {
+            return Err(Error::NotParticipant(device.user.to_string()));
+        }
+        Ok(device)
+    }
+
+    /// Checks a leaf that is in the group, or that a commit accepted by the
+    /// server puts there. The certificate of an outsider isn't checked (the
+    /// home server of someone who left may be gone for good).
+    fn admit(&self, credential: &Credential, signature_key: &[u8]) -> Result<Admitted, Error> {
+        let claimed =
+            credential_device(credential).ok_or(Error::InvalidCertificate("credential"))?;
+        if self.participants.contains(&claimed.user) {
+            return Ok(Admitted {
+                device: self.check(credential, signature_key)?,
+                unverified: None,
+            });
+        }
+        Ok(Admitted {
+            device: claimed,
+            unverified: Some(signature_key.to_vec()),
+        })
+    }
+}
+
+/// A leaf that may be in the group (see [`Trust::admit`]).
+struct Admitted {
+    device: DeviceRef,
+    /// Signature key of an outsider, whose certificate wasn't checked.
+    unverified: Option<Vec<u8>>,
+}
+
+/// A leaf admitted without checking its certificate. It stays suspicious
+/// even if its user becomes a participant, until the certificate checks out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnverifiedLeaf {
+    pub(crate) group_id: Vec<u8>,
+    pub(crate) signature_key: Vec<u8>,
 }
 
 /// A commit to submit to the hosting server.
@@ -247,6 +293,7 @@ pub struct Device {
     pub(crate) signer: SignatureKeyPair,
     pub(crate) certificate: Option<(DeviceCertificate, DeviceRef)>,
     pub(crate) issued: Vec<IssuedKeyPackage>,
+    pub(crate) unverified: Vec<UnverifiedLeaf>,
 }
 
 impl Device {
@@ -260,6 +307,7 @@ impl Device {
             signer,
             certificate: None,
             issued: Vec::new(),
+            unverified: Vec::new(),
         })
     }
 
@@ -426,6 +474,60 @@ impl Device {
             .load(group_id)?
             .members()
             .filter_map(|m| credential_device(&m.credential))
+            .collect())
+    }
+
+    /// Runs `op`; if it fails, the MLS state is as if it never ran. Without
+    /// this, a failure after decrypting would use up the message's key, and
+    /// a failed join the group or key package it replaces.
+    fn atomic<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let lock = "storage lock poisoned";
+        let values = self.provider.storage.values.read().expect(lock).clone();
+        let unverified = self.unverified.clone();
+        let result = op(self);
+        if result.is_err() {
+            *self.provider.storage.values.write().expect(lock) = values;
+            self.unverified = unverified;
+        }
+        result
+    }
+
+    /// Remembers leaves admitted unchecked and forgets those that are gone.
+    fn note_unverified(&mut self, group: &MlsGroup, keys: Vec<Vec<u8>>) {
+        let group_id = group.group_id().as_slice();
+        for signature_key in keys {
+            let leaf = UnverifiedLeaf {
+                group_id: group_id.to_vec(),
+                signature_key,
+            };
+            if !self.unverified.contains(&leaf) {
+                self.unverified.push(leaf);
+            }
+        }
+        if self.unverified.iter().any(|l| l.group_id == group_id) {
+            let present: Vec<Vec<u8>> = group.members().map(|m| m.signature_key).collect();
+            self.unverified
+                .retain(|l| l.group_id != group_id || present.contains(&l.signature_key));
+        }
+    }
+
+    /// Devices that must be removed before anything is encrypted for the
+    /// group: those of users who aren't participants, and those that were
+    /// let in unchecked and whose certificate still doesn't check out.
+    pub fn outsiders(&self, group_id: &[u8], trust: &Trust) -> Result<Vec<DeviceRef>, Error> {
+        let group = self.load(group_id)?;
+        Ok(group
+            .members()
+            .filter_map(|m| {
+                let device = credential_device(&m.credential)?;
+                let suspicious = self
+                    .unverified
+                    .iter()
+                    .any(|l| l.group_id == group_id && l.signature_key == m.signature_key);
+                let fine = trust.participants.contains(&device.user)
+                    && (!suspicious || trust.check(&m.credential, &m.signature_key).is_ok());
+                (!fine).then_some(device)
+            })
             .collect())
     }
 
@@ -621,7 +723,17 @@ impl Device {
     /// Joins a group on its own via an external commit, using the group
     /// info stored by the hosting server. Also repairs a broken group
     /// state: an older leaf with this device's credential is removed.
+    /// If it fails, the state is unchanged.
     pub fn join_external(
+        &mut self,
+        group_id: &[u8],
+        group_info: &str,
+        trust: &Trust,
+    ) -> Result<CommitOutput, Error> {
+        self.atomic(|d| d.join_external_inner(group_id, group_info, trust))
+    }
+
+    fn join_external_inner(
         &mut self,
         group_id: &[u8],
         group_info: &str,
@@ -644,7 +756,7 @@ impl Device {
             stale.delete(self.provider.storage()).map_err(mls)?;
         }
         let epoch = info.epoch().as_u64();
-        let (mut group, bundle) = MlsGroup::external_commit_builder()
+        let (group, bundle) = MlsGroup::external_commit_builder()
             .with_config(join_config())
             .build_group(&self.provider, info, self.credential()?)
             .map_err(mls)?
@@ -665,13 +777,11 @@ impl Device {
             .finalize(&self.provider)
             .map_err(mls)?;
         // Validate the group we are about to join (before telling anyone).
-        let check: Result<(), Error> = group
-            .members()
-            .try_for_each(|m| trust.check(&m.credential, &m.signature_key).map(|_| ()));
-        if let Err(err) = check {
-            group.delete(self.provider.storage()).map_err(mls)?;
-            return Err(err);
+        let mut unverified = Vec::new();
+        for m in group.members() {
+            unverified.extend(trust.admit(&m.credential, &m.signature_key)?.unverified);
         }
+        self.note_unverified(&group, unverified);
         let (commit, welcome, group_info) = bundle.into_messages();
         Self::commit_output(epoch, &commit, welcome.as_ref(), group_info, Vec::new())
     }
@@ -704,8 +814,18 @@ impl Device {
         Ok(())
     }
 
-    /// Joins a group from a welcome addressed to this device.
+    /// Joins a group from a welcome addressed to this device. If it fails,
+    /// the state is unchanged (the key package isn't used up).
     pub fn join_welcome(
+        &mut self,
+        group_id: &[u8],
+        welcome: &str,
+        trust: &Trust,
+    ) -> Result<u64, Error> {
+        self.atomic(|d| d.join_welcome_inner(group_id, welcome, trust))
+    }
+
+    fn join_welcome_inner(
         &mut self,
         group_id: &[u8],
         welcome: &str,
@@ -719,13 +839,15 @@ impl Device {
         if staged.group_context().group_id().as_slice() != group_id {
             return Err(Error::WrongGroup);
         }
-        staged
-            .members()
-            .try_for_each(|m| trust.check(&m.credential, &m.signature_key).map(|_| ()))?;
+        let mut unverified = Vec::new();
+        for m in staged.members() {
+            unverified.extend(trust.admit(&m.credential, &m.signature_key)?.unverified);
+        }
         if let Ok(mut stale) = self.load(group_id) {
             stale.delete(self.provider.storage()).map_err(mls)?;
         }
         let group = staged.into_group(&self.provider).map_err(mls)?;
+        self.note_unverified(&group, unverified);
         Ok(group.epoch().as_u64())
     }
 
@@ -745,51 +867,47 @@ impl Device {
     }
 
     /// Processes an incoming application message or commit.
+    ///
+    /// Fails with [`Error::UnknownServerKey`] if a certificate that has to
+    /// be checked names a key missing from `trust`; the caller should fetch
+    /// that server's keys and try again. A failed commit leaves the state
+    /// unchanged, and so does a missing server key.
     pub fn process(
         &mut self,
         group_id: &[u8],
         data: &str,
         trust: &Trust,
     ) -> Result<Processed, Error> {
-        self.process_inner(group_id, data, trust, true)
-    }
-
-    /// Like [`Device::process`], for `trust` with just fetched server keys:
-    /// skips the pre-check for unknown key ids (a revoked key stays
-    /// unknown; only the sender's credential matters then).
-    pub fn process_with_fresh_keys(
-        &mut self,
-        group_id: &[u8],
-        data: &str,
-        trust: &Trust,
-    ) -> Result<Processed, Error> {
-        self.process_inner(group_id, data, trust, false)
+        let group = self.load(group_id)?;
+        let message = parse(data)?
+            .try_into_protocol_message()
+            .map_err(|e| Error::InvalidMessage(e.to_string()))?;
+        // Going back needs a copy of the state: skip it for messages that
+        // can't fail for a missing key.
+        let certain = message.content_type() == ContentType::Application
+            && group
+                .members()
+                .all(|m| trust.knows_key(&m.credential).is_ok());
+        if certain {
+            self.process_inner(group_id, message, trust)
+        } else {
+            self.atomic(|d| d.process_inner(group_id, message, trust))
+        }
     }
 
     fn process_inner(
         &mut self,
         group_id: &[u8],
-        data: &str,
+        message: ProtocolMessage,
         trust: &Trust,
-        precheck: bool,
     ) -> Result<Processed, Error> {
         let mut group = self.load(group_id)?;
-        let message = parse(data)?
-            .try_into_protocol_message()
-            .map_err(|e| Error::InvalidMessage(e.to_string()))?;
         if message.group_id().as_slice() != group_id {
             return Err(Error::WrongGroup);
         }
         let is_commit = message.content_type() == ContentType::Commit;
         if is_commit && message.epoch() < group.epoch() {
             return Ok(Processed::Stale);
-        }
-        // Decrypting consumes the message key, so a retry with fresh server
-        // keys would fail: check that every member's key is known first.
-        if precheck && message.content_type() == ContentType::Application {
-            group
-                .members()
-                .try_for_each(|m| trust.knows_key(&m.credential))?;
         }
         let processed = group
             .process_message(&self.provider, message)
@@ -802,32 +920,36 @@ impl Device {
             Sender::NewMemberCommit => None,
             _ => return Err(Error::InvalidMessage("unsupported sender".into())),
         };
-        let check_member = || -> Result<Option<DeviceRef>, Error> {
-            member
-                .as_ref()
-                .map(|m| trust.check(&m.credential, &m.signature_key))
-                .transpose()
-        };
         let epoch = processed.epoch().as_u64();
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(app) => Ok(Processed::Application {
-                sender: check_member()?
+                // The sender may have left the channel since.
+                sender: member
+                    .as_ref()
+                    .map(|m| trust.identify(&m.credential, &m.signature_key))
+                    .transpose()?
                     .ok_or_else(|| Error::InvalidMessage("unknown sender".into()))?,
                 plaintext: app.into_bytes(),
                 epoch,
             }),
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 let mut added = Vec::new();
+                let mut unverified = Vec::new();
                 for add in staged.add_proposals() {
                     let leaf = add.add_proposal().key_package().leaf_node();
-                    added.push(trust.check(leaf.credential(), leaf.signature_key().as_slice())?);
+                    let new = trust.admit(leaf.credential(), leaf.signature_key().as_slice())?;
+                    added.push(new.device);
+                    unverified.extend(new.unverified);
                 }
                 for update in staged.update_proposals() {
                     let leaf = update.update_proposal().leaf_node();
-                    trust.check(leaf.credential(), leaf.signature_key().as_slice())?;
+                    let new = trust.admit(leaf.credential(), leaf.signature_key().as_slice())?;
+                    unverified.extend(new.unverified);
                 }
                 let sender = if let Some(leaf) = staged.update_path_leaf_node() {
-                    let device = trust.check(leaf.credential(), leaf.signature_key().as_slice())?;
+                    let new = trust.admit(leaf.credential(), leaf.signature_key().as_slice())?;
+                    let device = new.device;
+                    unverified.extend(new.unverified);
                     match &member {
                         Some(m) => {
                             if credential_device(&m.credential).as_ref() != Some(&device) {
@@ -839,7 +961,11 @@ impl Device {
                     }
                     Some(device)
                 } else {
-                    check_member()?
+                    member
+                        .as_ref()
+                        .map(|m| trust.admit(&m.credential, &m.signature_key))
+                        .transpose()?
+                        .map(|m| m.device)
                 };
                 let removed: Vec<DeviceRef> = staged
                     .remove_proposals()
@@ -851,6 +977,7 @@ impl Device {
                     .merge_staged_commit(&self.provider, *staged)
                     .map_err(mls)?;
                 let epoch = group.epoch().as_u64();
+                self.note_unverified(&group, unverified);
                 if self_removed {
                     group.delete(self.provider.storage()).map_err(mls)?;
                 }
@@ -877,6 +1004,11 @@ impl Device {
                     removed: Vec::new(),
                     self_removed: false,
                 })
+            }
+            // Our own commit, but we dropped it: the group moved on without
+            // us and can't be followed any more.
+            ProcessedMessageContent::OwnPrivateMessage if is_commit => {
+                Err(Error::Mls("own commit is no longer pending".into()))
             }
             // Our own message, echoed back: the sender already has it.
             ProcessedMessageContent::OwnPrivateMessage => Ok(Processed::Own),

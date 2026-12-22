@@ -149,6 +149,20 @@ export function wasmCode(err: unknown): string {
   return m?.[1] ?? "mls";
 }
 
+/** Waiting for something that may work later: stop here and try again. */
+class Interrupted extends Error {}
+
+/** Whether the same work may succeed later (network, server or storage trouble). */
+function retryable(err: unknown): boolean {
+  if (err instanceof ApiError) return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500;
+  return (
+    err instanceof Interrupted ||
+    err instanceof TypeError ||
+    err instanceof SyntaxError ||
+    (typeof DOMException !== "undefined" && err instanceof DOMException)
+  );
+}
+
 const KEY_PACKAGE_TARGET = 30;
 const KEY_PACKAGE_REFILL = 10;
 /** The last-resort key package is replaced this often. */
@@ -209,14 +223,50 @@ function deviceName(): string {
 // ------------------------------------------------------------ persistence
 
 let writing: Promise<void> = Promise.resolve();
+/** Decrypted messages that aren't in the local store yet, by entry name. */
+const unsaved = new Map<string, Decrypted>();
 
-/** Persists the device state; awaited before anything leaves the device. */
+/** Runs `task` after all earlier writes; fails if the task does. */
+function write(task: () => Promise<void>): Promise<void> {
+  const done = writing.then(task);
+  writing = done.catch(() => {});
+  return done;
+}
+
+async function saveMessages(store: SecureStore, values: [string, Decrypted][]) {
+  await Promise.all(
+    values.map(async ([name, value]) => {
+      await store.put(name, value);
+      if (unsaved.get(name) === value) unsaved.delete(name);
+    }),
+  );
+}
+
+/**
+ * Persists the device state; awaited before anything leaves the device.
+ * Fails if it can't be stored: then nothing derived from it may be sent.
+ * Decrypted messages are stored first, because the new state can't decrypt
+ * them again.
+ */
 function persist(): Promise<void> {
   const c = ctx;
   if (!c) return Promise.resolve();
   const bytes = c.device.exportState();
-  writing = writing.then(() => c.store.putBytes("device", bytes)).catch(() => {});
-  return writing;
+  const values = [...unsaved];
+  return write(async () => {
+    await saveMessages(c.store, values);
+    await c.store.putBytes("device", bytes);
+  });
+}
+
+/** Stores decrypted messages now; what fails is retried with `persist`. */
+function saveDecrypted(): Promise<void> {
+  const c = ctx;
+  if (!c || !unsaved.size) return Promise.resolve();
+  const values = [...unsaved];
+  return write(() => saveMessages(c.store, values)).catch((err) =>
+    console.warn("[e2ee] storing messages failed", err),
+  );
 }
 
 const cursorName = (key: Key) => `cursor:${key}`;
@@ -232,19 +282,24 @@ async function setCursor(key: Key, id: Id): Promise<void> {
 
 const later = (a: Id, b: Id) => BigInt(a) > BigInt(b);
 
-function setDecrypted(channelKey: Key, server: string, id: Id, value: Decrypted) {
-  setDecryptedMany(channelKey, server, [[id, value]]);
+/**
+ * Notes a decrypted message; the next `persist` stores it. With `batch`,
+ * the caller shows the collected messages later (`showDecrypted`), as each
+ * state update copies the whole map.
+ */
+function setDecrypted(channelKey: Key, server: string, id: Id, value: Decrypted, batch?: [Id, Decrypted][]) {
+  unsaved.set(msgName(channelKey, id), value);
+  if (batch) batch.push([id, value]);
+  else showDecrypted(server, [[id, value]]);
 }
 
-/** Like `setDecrypted` for many messages, in one state update. */
-function setDecryptedMany(channelKey: Key, server: string, values: [Id, Decrypted][]) {
+function showDecrypted(server: string, values: [Id, Decrypted][]) {
   if (!values.length) return;
   useE2ee.setState((s) => {
     const decrypted = { ...s.decrypted };
     for (const [id, value] of values) decrypted[keyOf(server, id)] = value;
     return { decrypted };
   });
-  for (const [id, value] of values) void ctx?.store.put(msgName(channelKey, id), value);
 }
 
 function setChannel(key: Key, status: ChannelStatus, error?: string) {
@@ -269,7 +324,10 @@ async function purge(channel: ChannelEntryLike, ids: Id[]): Promise<void> {
     const p = pendingBackup[i]!;
     if (p.channel.key === channel.key && gone.has(p.id)) pendingBackup.splice(i, 1);
   }
-  for (const id of gone) await c.store.delete(msgName(channel.key, id));
+  for (const id of gone) unsaved.delete(msgName(channel.key, id));
+  await write(async () => {
+    for (const id of gone) await c.store.delete(msgName(channel.key, id));
+  });
   if (!useE2ee.getState().backup.info) return;
   const list = [...gone];
   for (let i = 0; i < list.length; i += 100) {
@@ -345,25 +403,59 @@ async function loadCache(channel: ChannelEntryLike) {
 
 // ----------------------------------------------------------- server keys
 
-const keyCache = new Map<string, { at: number; keys: Promise<unknown> }>();
+/** `keys` is null if they were never fetched and can't be now. */
+const keyCache = new Map<string, { at: number; failed: boolean; keys: Promise<unknown> }>();
+const serverKeysName = (server: string) => `server-keys:${server}`;
 /** Servers rotate their keys: refetch the discovery document now and then. */
 const KEYS_TTL_MS = 10 * 60_000;
 /** Keys used to check commits are at most this old. */
 const COMMIT_KEYS_MAX_AGE_MS = 30_000;
+/** A server that doesn't answer in time counts as unreachable... */
+const KEYS_TIMEOUT_MS = 10_000;
+/** ...and isn't asked again for this long. */
+const KEYS_RETRY_MS = 15_000;
 /** Scheme of the home server; other servers are reached the same way. */
 let scheme = "https:";
 
-/** `maxAgeMs`: how old the cached keys may be (0 = fetch now). */
-function serverKeys(server: string, maxAgeMs = KEYS_TTL_MS): Promise<unknown> {
-  const cached = keyCache.get(server);
-  if (cached && Date.now() - cached.at < maxAgeMs) return cached.keys;
-  const keys = fetchWellKnown(`${scheme}//${server}`).then((doc) => {
+/** Fetches a server's signing keys now. */
+async function fetchServerKeys(server: string): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Interrupted(`${server} did not answer`)), KEYS_TIMEOUT_MS);
+  });
+  try {
+    const doc = await Promise.race([fetchWellKnown(`${scheme}//${server}`), timeout]);
     if (doc.server_name.toLowerCase() !== server.toLowerCase()) throw new Error("server name mismatch");
     return doc.signing_keys;
-  });
-  keys.catch(() => keyCache.delete(server));
-  keyCache.set(server, { at: Date.now(), keys });
-  return keys;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A server's signing keys, at most `maxAgeMs` old (0 = fetch now). While
+ * the server is unreachable, the keys it had when last seen; null if there
+ * are none. So one server that is down doesn't block a channel.
+ */
+function serverKeys(server: string, maxAgeMs = KEYS_TTL_MS): Promise<unknown> {
+  const cached = keyCache.get(server);
+  if (cached && Date.now() - cached.at < (cached.failed ? KEYS_RETRY_MS : maxAgeMs)) return cached.keys;
+  const store = ctx?.store;
+  const entry = { at: Date.now(), failed: false, keys: Promise.resolve<unknown>(null) };
+  entry.keys = fetchServerKeys(server).then(
+    (keys) => {
+      void store?.put(serverKeysName(server), keys).catch(() => {});
+      return keys;
+    },
+    async (err) => {
+      console.warn(`[e2ee] no current keys of ${server}`, err);
+      entry.failed = true;
+      entry.at = Date.now();
+      return (await store?.get<unknown>(serverKeysName(server)).catch(() => null)) ?? null;
+    },
+  );
+  keyCache.set(server, entry);
+  return entry.keys;
 }
 
 /** Participants of guild channels (who can see them), briefly cached. */
@@ -386,13 +478,65 @@ async function participantsOf(channel: ChannelEntryLike): Promise<string[]> {
   return list;
 }
 
-/** Who may be in a channel's group, as JSON for the WebAssembly module. */
-async function trustFor(channel: ChannelEntryLike, keysMaxAgeMs = KEYS_TTL_MS): Promise<string> {
+interface Trust {
+  participants: Set<string>;
+  /** Servers whose keys are known. */
+  servers: Set<string>;
+  /** For the WebAssembly module. */
+  json: string;
+}
+
+/**
+ * Who may be in a channel's group, and their servers' keys. Servers whose
+ * keys can't be had are left out. `refetch`: servers whose keys are fetched
+ * now, participants' or not.
+ */
+async function trustFor(channel: ChannelEntryLike, keysMaxAgeMs = KEYS_TTL_MS, refetch: string[] = []): Promise<Trust> {
   const participants = await participantsOf(channel);
-  const servers = [...new Set(participants.map(serverOfHandle))];
-  const keys: Record<string, unknown> = {};
-  for (const server of servers) keys[server] = await serverKeys(server, keysMaxAgeMs);
-  return JSON.stringify({ participants, server_keys: keys });
+  const servers = [...new Set([...participants.map(serverOfHandle), ...refetch])];
+  const known: Record<string, unknown> = {};
+  await Promise.all(
+    servers.map(async (server) => {
+      const keys = await serverKeys(server, refetch.includes(server) ? 0 : keysMaxAgeMs);
+      if (keys) known[server] = keys;
+    }),
+  );
+  return {
+    participants: new Set(participants),
+    servers: new Set(Object.keys(known)),
+    json: JSON.stringify({ participants, server_keys: known }),
+  };
+}
+
+/** The server named by an `unknown_server_key` error. */
+function missingServer(err: unknown): string | null {
+  if (wasmCode(err) !== "unknown_server_key") return null;
+  return /server (\S+)$/.exec(err instanceof Error ? err.message : String(err))?.[1] ?? null;
+}
+
+/**
+ * Runs an MLS operation that checks certificates. If it misses a server's
+ * key (the server rotated it, or belongs to someone who left), that
+ * server's keys are fetched and it runs again; the module leaves its state
+ * unchanged in that case. Throws `Interrupted` if the server is unreachable.
+ */
+async function withKeys<T>(channel: ChannelEntryLike, trust: Trust, op: (trust: string) => T): Promise<T> {
+  const c = ctx;
+  const refetched: string[] = [];
+  for (;;) {
+    try {
+      return op(trust.json);
+    } catch (err) {
+      const server = missingServer(err);
+      if (!server) throw err;
+      if (refetched.includes(server)) {
+        throw keyCache.get(server)?.failed ? new Interrupted(`no keys of ${server}`) : err;
+      }
+      refetched.push(server);
+      trust = await trustFor(channel, KEYS_TTL_MS, refetched);
+      if (ctx !== c) throw new Interrupted("encryption stopped");
+    }
+  }
 }
 
 // ----------------------------------------------------------------- queues
@@ -409,6 +553,33 @@ function enqueue<T>(key: Key, fn: () => Promise<T>): Promise<T> {
 
 /** Channels whose state is current: live events are applied directly. */
 const live = new Set<Key>();
+
+/** Channels that stopped being live after an error and will be reopened. */
+const reopens = new Map<Key, { failures: number; timer: ReturnType<typeof setTimeout> | null }>();
+const REOPEN_MS = 5000;
+const REOPEN_MAX_MS = 5 * 60_000;
+
+/** Opens a channel again after a pause that doubles with each failure. */
+function reopenLater(channel: ChannelEntryLike) {
+  const c = ctx;
+  const entry = reopens.get(channel.key) ?? { failures: 0, timer: null };
+  if (!c || entry.timer) return;
+  reopens.set(channel.key, entry);
+  entry.timer = setTimeout(
+    () => {
+      entry.timer = null;
+      if (ctx === c) void openEncryptedChannel(findChannelByKey(channel.key) ?? channel);
+    },
+    Math.min(REOPEN_MAX_MS, REOPEN_MS * 2 ** entry.failures++),
+  );
+}
+
+/** The channel works again (or encryption stops): no retry needed. */
+function clearReopen(key: Key) {
+  const timer = reopens.get(key)?.timer;
+  if (timer) clearTimeout(timer);
+  reopens.delete(key);
+}
 
 /** Whether live events of a channel are decrypted as they arrive. */
 export function isLive(key: Key): boolean {
@@ -624,7 +795,7 @@ async function start(home: ApiClient, account: string) {
         }
         devices = [...devices.filter((d) => d.id !== registered!.id), registered];
       }
-      const keys = await serverKeys(home.serverName, 0);
+      const keys = await fetchServerKeys(home.serverName);
       device.setCertificate(
         JSON.stringify(registered.certificate),
         JSON.stringify({ [serverOfHandle(account)]: keys }),
@@ -721,7 +892,7 @@ async function adoptCertificate(c: Context, mine: Device): Promise<void> {
   const current = JSON.parse(c.device.certificate() ?? "null") as Device["certificate"] | null;
   const issued = mine.certificate;
   if (current && current.signature === issued.signature) return;
-  const keys = await serverKeys(c.home.serverName, 0);
+  const keys = await fetchServerKeys(c.home.serverName);
   if (ctx !== c) return;
   c.device.setCertificate(JSON.stringify(issued), JSON.stringify({ [serverOfHandle(c.account)]: keys }));
   await persist();
@@ -751,6 +922,8 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   ctx = null;
   queues.clear();
   live.clear();
+  unsaved.clear();
+  for (const key of [...reopens.keys()]) clearReopen(key);
   loadedCaches.clear();
   tombstonesChecked.clear();
   memberCache.clear();
@@ -803,22 +976,48 @@ function noteEpoch(channel: ChannelEntryLike, gid: string) {
   useE2ee.setState((s) => ({ epochs: { ...s.epochs, [channel.key]: epoch } }));
 }
 
-/** Submits a pending commit; merges it if accepted, drops it if not. */
-async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson): Promise<Id | null> {
+/** Whether the server definitely didn't take a request it answered like this. */
+const refused = (err: unknown) =>
+  err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+
+/**
+ * Submits a pending commit and merges it if accepted. Returns null if
+ * another commit won the epoch.
+ *
+ * Without a clear answer the server may have taken the commit. Dropping it
+ * then would leave this device in an epoch everyone else has left, so it
+ * stays pending until the log tells (`settlePending`). Only a `join` is
+ * dropped: the device simply joins again.
+ */
+async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson, join = false): Promise<Id | null> {
   const c = ctx!;
-  await persist();
+  let api: ApiClient;
   try {
-    const res = await rest.submitCommit(clientFor(channel.server), channel.id, out, c.me.device_id);
-    c.device.mergePending(gid);
+    api = clientFor(channel.server);
     await persist();
-    noteEpoch(channel, gid);
-    return res.message_id;
   } catch (err) {
+    // Never sent.
+    c.device.discardPending(gid);
+    throw err;
+  }
+  let id: Id;
+  try {
+    id = (await rest.submitCommit(api, channel.id, out, c.me.device_id)).message_id;
+  } catch (err) {
+    if (!join && !refused(err)) {
+      live.delete(channel.key);
+      reopenLater(channel);
+      throw err;
+    }
     c.device.discardPending(gid);
     await persist();
     if (isConflict(err)) return null;
     throw err;
   }
+  c.device.mergePending(gid);
+  await persist();
+  noteEpoch(channel, gid);
+  return id;
 }
 
 /** Makes sure this device is in the channel's MLS group. */
@@ -827,6 +1026,13 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
   const gid = groupIdOf(c.wasm, channel);
   if (c.device.hasGroup(gid) && (await getCursor(channel.key))) return;
   const api = clientFor(channel.server);
+  const joined = async (id: Id) => {
+    // What was checked in an earlier group says nothing about this one.
+    membersChecked.delete(channel.key);
+    reconciled.delete(channel.key);
+    await setCursor(channel.key, id);
+    await setJoined(channel.key, id);
+  };
   // Fresh keys: a welcome that fails to verify is deleted.
   const trust = await trustFor(channel, 0);
 
@@ -835,42 +1041,67 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
   for (const w of welcomes) {
     if (w.channel_id !== channel.id || w.device_id !== c.me.device_id) continue;
     try {
-      c.device.joinWelcome(gid, w.welcome, trust);
-      await persist();
-      noteEpoch(channel, gid);
-      await setCursor(channel.key, w.commit_message_id);
-      await setJoined(channel.key, w.commit_message_id);
-      await rest.deleteWelcome(api, w.id).catch(() => {});
-      return;
+      await withKeys(channel, trust, (t) => c.device.joinWelcome(gid, w.welcome, t));
     } catch (err) {
+      if (err instanceof ApiError || retryable(err)) throw err;
       console.warn("[e2ee] unusable welcome", wasmCode(err));
       await rest.deleteWelcome(api, w.id).catch(() => {});
+      continue;
     }
+    await persist();
+    noteEpoch(channel, gid);
+    await joined(w.commit_message_id);
+    await rest.deleteWelcome(api, w.id).catch(() => {});
+    return;
   }
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const state = await rest.groupState(api, channel.id);
     let out: CommitJson;
     if (state.epoch === null) {
-      const claimed = await rest.claimKeyPackages(api, channel.id, c.me);
-      out = JSON.parse(c.device.createGroup(gid, JSON.stringify(claimed), trust)) as CommitJson;
+      const claimed = checkable(await rest.claimKeyPackages(api, channel.id, c.me), trust);
+      out = JSON.parse(
+        await withKeys(channel, trust, (t) => c.device.createGroup(gid, JSON.stringify(claimed), t)),
+      ) as CommitJson;
     } else {
-      out = JSON.parse(c.device.joinExternal(gid, state.group_info!, trust)) as CommitJson;
+      out = JSON.parse(
+        await withKeys(channel, trust, (t) => c.device.joinExternal(gid, state.group_info!, t)),
+      ) as CommitJson;
     }
-    const id = await submit(channel, gid, out);
-    if (id) {
-      await setCursor(channel.key, id);
-      await setJoined(channel.key, id);
-      return;
-    }
+    const id = await submit(channel, gid, out, true);
+    if (id) return joined(id);
   }
   throw new Error("could not join the encrypted conversation");
 }
 
+/**
+ * Drops devices whose server's keys can't be had, so they don't keep the
+ * others out. A later reconcile adds them.
+ */
+function checkable<T extends DeviceRef>(devices: T[], trust: Trust): T[] {
+  return devices.filter((d) => trust.servers.has(serverOfHandle(d.user)));
+}
+
+/** The device can't follow the group any more and has to join again. */
 class BrokenGroup extends Error {}
 
-/** Processes one message of the channel's log. */
-async function processOne(channel: ChannelEntryLike, message: Message, trust: string) {
+/** Forgets where the device was in the group, and joins again soon. */
+async function broken(channel: ChannelEntryLike): Promise<BrokenGroup> {
+  live.delete(channel.key);
+  // In case the caller doesn't do it right away.
+  reopenLater(channel);
+  await persist();
+  await ctx?.store.delete(cursorName(channel.key));
+  return new BrokenGroup();
+}
+
+/**
+ * Processes one message of the channel's log. `batch`: collects decrypted
+ * messages instead of showing them (see `setDecrypted`). Throws if the
+ * message has to be processed later (nothing was used up then) or, as
+ * `BrokenGroup`, if the device has to join again.
+ */
+async function processOne(channel: ChannelEntryLike, message: Message, trust: Trust, batch?: [Id, Decrypted][]) {
   const c = ctx!;
   const enc = message.encrypted;
   if (!enc) return;
@@ -880,42 +1111,40 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
     kind: "application" | "commit" | "stale" | "own";
     sender?: DeviceRef;
     plaintext?: string;
+    added?: DeviceRef[];
     self_removed?: boolean;
   };
+  // A commit's certificates are checked against recently fetched keys.
+  if (enc.kind === "commit") trust = await trustFor(channel, COMMIT_KEYS_MAX_AGE_MS);
   try {
-    if (enc.kind === "commit") {
-      // A commit can't be processed twice (decrypting it uses up its key)
-      // and may carry a certificate under a newly rotated server key, so
-      // check it against recently fetched keys.
-      result = JSON.parse(c.device.process(gid, enc.data, await trustFor(channel, COMMIT_KEYS_MAX_AGE_MS), true));
-    } else {
-      try {
-        result = JSON.parse(c.device.process(gid, enc.data, trust));
-      } catch (err) {
-        // A server rotated its signing key since we fetched its keys.
-        if (wasmCode(err) !== "unknown_server_key") throw err;
-        result = JSON.parse(c.device.process(gid, enc.data, await trustFor(channel, 0), true));
-      }
-    }
+    result = JSON.parse(await withKeys(channel, trust, (t) => c.device.process(gid, enc.data, t)));
   } catch (err) {
+    const left = !trust.participants.has(message.author.handle);
+    // The server of someone who left may never come back: don't wait for it.
+    const giveUp = enc.kind === "application" && err instanceof Interrupted && left && ctx === c;
+    if (!giveUp && (err instanceof ApiError || retryable(err))) throw err;
     if (enc.kind === "commit") {
       // We can't follow the group any more: rejoin from the latest state.
       console.warn("[e2ee] commit failed, rejoining", wasmCode(err));
       c.device.deleteGroup(gid);
-      await persist();
-      await c.store.delete(cursorName(channel.key));
-      throw new BrokenGroup();
+      throw await broken(channel);
     }
-    setDecrypted(channel.key, channel.server, message.id, { error: wasmCode(err) });
+    const error = giveUp ? "unknown_server_key" : wasmCode(err);
+    setDecrypted(channel.key, channel.server, message.id, { error }, batch);
     return;
   }
-  if (result.kind === "commit") noteEpoch(channel, gid);
+  if (result.kind === "commit") {
+    // Someone who isn't a participant (any more, or as far as we know) got
+    // in: check the membership before sending anything.
+    if (result.added?.some((d) => !trust.participants.has(d.user))) invalidateMembers(channel.key);
+    noteEpoch(channel, gid);
+  }
   if (result.kind === "application") {
     const payload = decodePayload(result.plaintext ?? "");
     const value: Decrypted = payload
       ? { sender: result.sender, payload, ...franked(c.wasm, payload) }
       : { error: "invalid_payload" };
-    setDecrypted(channel.key, channel.server, message.id, value);
+    setDecrypted(channel.key, channel.server, message.id, value, batch);
     if (payload) {
       backupLater(channel, message.id, value);
       try {
@@ -927,10 +1156,9 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: st
     }
   } else if (result.kind === "own") {
     // Sent by this device, but the local copy is gone.
-    setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" });
+    setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" }, batch);
   } else if (result.kind === "commit" && result.self_removed) {
-    await c.store.delete(cursorName(channel.key));
-    throw new BrokenGroup();
+    throw await broken(channel);
   } else if (result.kind === "commit") {
     // Devices may have joined or left: update the verification view.
     refreshKeysSoon(channel);
@@ -944,9 +1172,14 @@ async function sync(channel: ChannelEntryLike): Promise<void> {
   let cursor = await getCursor(channel.key);
   while (cursor) {
     const page = await rest.messagesAfter(api, channel.id, cursor, PAGE);
-    for (const m of page) {
-      await processOne(channel, m, trust);
-      cursor = m.id;
+    const batch: [Id, Decrypted][] = [];
+    try {
+      for (const m of page) {
+        await processOne(channel, m, trust, batch);
+        cursor = m.id;
+      }
+    } finally {
+      showDecrypted(channel.server, batch);
     }
     await persist();
     await setCursor(channel.key, cursor);
@@ -972,21 +1205,24 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const c = ctx!;
   const started = Date.now();
   if (started - (reconciled.get(channel.key) ?? 0) < RECONCILE_MS) return;
+  await settlePending(channel);
   const gid = groupIdOf(c.wasm, channel);
   const api = clientFor(channel.server);
   const { devices, answered } = await rest.channelDeviceQuery(api, channel.id);
   noteDevices(channel.key, devices);
   const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
-  const participants = new Set(await participantsOf(channel));
+  const trust = await trustFor(channel);
+  const outsiders = JSON.parse(c.device.outsiders(gid, trust.json)) as DeviceRef[];
   // Users whose device list is complete, even if empty (their last device
   // signed out). Older servers don't say: then only users with devices.
   const users = new Set(answered ?? devices.map((d) => d.user));
-  // Drop devices of users who lost access to the channel, and deleted
+  // Drop devices of users who lost access to the channel, devices that got
+  // in without a valid certificate (see `Device::outsiders`), and deleted
   // devices (only of users whose device list we actually got).
   const stale = members.filter(
     (m) =>
       !same(m, c.me) &&
-      (!participants.has(m.user) || (users.has(m.user) && !devices.some((d) => same(d, m)))),
+      (outsiders.some((o) => same(o, m)) || (users.has(m.user) && !devices.some((d) => same(d, m)))),
   );
   if (stale.length) {
     const out = JSON.parse(c.device.removeMembers(gid, JSON.stringify(stale))) as CommitJson;
@@ -1000,8 +1236,13 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
     if (!(await submit(channel, gid, out))) return;
   }
   const room = isDm(channel) ? Infinity : CHANNEL_DEVICES_MAX - (members.length - stale.length);
-  const missing = devices
-    .filter((d) => participants.has(d.user) && !members.some((m) => same(m, d)) && !same(d, c.me))
+  const missing = checkable(devices, trust)
+    .filter(
+      (d) =>
+        trust.participants.has(d.user) &&
+        !members.some((m) => same(m, d) && !stale.includes(m)) &&
+        !same(d, c.me),
+    )
     .slice(0, Math.max(0, room));
   if (!missing.length) return void reconciled.set(channel.key, started);
   const claimed = (
@@ -1009,7 +1250,9 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   ).filter((k) => missing.some((d) => same(d, k)));
   if (claimed.length) {
     try {
-      const out = JSON.parse(c.device.addMembers(gid, JSON.stringify(claimed), await trustFor(channel))) as CommitJson;
+      const out = JSON.parse(
+        await withKeys(channel, trust, (t) => c.device.addMembers(gid, JSON.stringify(claimed), t)),
+      ) as CommitJson;
       if (!(await submit(channel, gid, out))) return;
     } catch (err) {
       if (wasmCode(err) !== "nothing") throw err;
@@ -1025,27 +1268,33 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
 async function ensureMembership(channel: ChannelEntryLike): Promise<void> {
   for (let attempt = 0; !membersChecked.has(channel.key); attempt++) {
     if (attempt === 2) throw new ApiError(0, "e2ee_membership", "membership could not be updated");
-    if (attempt === 1) await sync(channel);
+    if (attempt === 1) await prepare(channel);
     reconciled.delete(channel.key);
     await reconcile(channel);
   }
 }
 
 /**
- * Resolves a commit left pending when the app stopped before the server
- * answered. If the server took it, `sync` found it in the log and applied
- * it; if it is still pending and the server's epoch equals ours, it was
- * never accepted and is dropped (reconcile redoes what it was for).
+ * Resolves a commit whose answer never arrived (the app stopped, or the
+ * request failed). If the server took it, `sync` finds it in the log and
+ * applies it; if it is still pending and the server's epoch equals ours,
+ * it was never accepted and is dropped (reconcile redoes what it was for).
  */
 async function settlePending(channel: ChannelEntryLike): Promise<void> {
   const c = ctx!;
   const gid = groupIdOf(c.wasm, channel);
-  if (!c.device.hasPendingCommit(gid)) return;
-  const state = await rest.groupState(clientFor(channel.server), channel.id);
-  if (state.epoch !== c.device.epoch(gid)) return;
-  c.device.discardPending(gid);
-  await persist();
-  reconciled.delete(channel.key);
+  for (let attempt = 0; c.device.hasPendingCommit(gid); attempt++) {
+    if (attempt === 3) throw new Interrupted("commit still pending");
+    const state = await rest.groupState(clientFor(channel.server), channel.id);
+    if (state.epoch === c.device.epoch(gid)) {
+      c.device.discardPending(gid);
+      await persist();
+      reconciled.delete(channel.key);
+      return;
+    }
+    // The group moved on after the last catch-up.
+    await sync(channel);
+  }
 }
 
 /** Joins, catches up and repairs the group; repeats once if it broke. */
@@ -1078,9 +1327,14 @@ export function openEncryptedChannel(channel: ChannelEntryLike): Promise<void> {
       await loadCache(channel);
       await prepare(channel);
       setChannel(channel.key, "ready");
-      await reconcile(channel).catch((err) => console.warn("[e2ee] reconcile failed", err));
+      const ok = await reconcile(channel).then(
+        () => true,
+        (err) => console.warn("[e2ee] reconcile failed", err),
+      );
+      if (ok) clearReopen(channel.key);
     } catch (err) {
       console.error("[e2ee] channel setup failed", err);
+      if (retryable(err)) reopenLater(channel);
       setChannel(channel.key, "error", err instanceof ApiError ? err.code : wasmCode(err));
     }
   });
@@ -1139,7 +1393,9 @@ export function restoreHistory(channel: ChannelEntryLike, messages: Message[]): 
             // Entry from another key or tampered with: ignore.
           }
         }
-        setDecryptedMany(channel.key, channel.server, opened);
+        for (const [id, value] of opened) unsaved.set(msgName(channel.key, id), value);
+        showDecrypted(channel.server, opened);
+        void saveDecrypted();
         if (entries.length < BACKUP_PAGE) break;
         before = entries[entries.length - 1]!.message_id;
       }
@@ -1233,11 +1489,13 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
         );
         const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload: sealed, franking };
         setDecrypted(channel.key, channel.server, message.id, value);
+        await saveDecrypted();
         backupLater(channel, message.id, value);
         return message;
       } catch (err) {
         if (attempt === 0 && isConflict(err)) {
-          await sync(channel);
+          await prepare(channel);
+          await ensureMembership(channel);
           continue;
         }
         throw err;
@@ -1251,6 +1509,8 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
   if (event.t === "READY") {
     for (const key of [...live]) if (key.startsWith(`${server}|`)) live.delete(key);
     for (const key of [...tombstonesChecked]) if (key.startsWith(`${server}|`)) tombstonesChecked.delete(key);
+    // Back online, maybe: ask unreachable servers again.
+    for (const [name, entry] of [...keyCache]) if (entry.failed) keyCache.delete(name);
     if (!ctx) return;
     void processWelcomes(server);
     // Catch up with whatever happened while disconnected. The home server
@@ -1325,8 +1585,13 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
         const cursor = await getCursor(channel.key);
         if (!cursor || later(message.id, cursor)) await setCursor(channel.key, message.id);
       } catch (err) {
+        // Later messages are ignored until the channel caught up again.
         live.delete(channel.key);
         if (err instanceof BrokenGroup) void openEncryptedChannel(channel);
+        else {
+          console.warn("[e2ee] processing failed, catching up later", err);
+          reopenLater(channel);
+        }
       }
     });
   }

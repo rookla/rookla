@@ -541,16 +541,8 @@ fn server_key_rotation_and_recertification() {
         other => panic!("expected commit, got {other:?}"),
     }
     let out = alice1.device.encrypt(&group, b"new cert").unwrap();
-    // Bob's own leaf still names the revoked key, so the normal call stops
-    // early; after refetching the keys he processes without the pre-check.
-    assert!(matches!(
-        bob1.device.process(&group, &out.data, &revoked),
-        Err(rookla_e2ee::Error::UnknownServerKey(_))
-    ));
-    let (sender, text) = app(bob1
-        .device
-        .process_with_fresh_keys(&group, &out.data, &revoked)
-        .unwrap());
+    // Bob's own leaf still names the revoked key; only the sender's counts.
+    let (sender, text) = app(bob1.device.process(&group, &out.data, &revoked).unwrap());
     assert_eq!(
         (sender, text.as_slice()),
         (alice1.me.clone(), &b"new cert"[..])
@@ -558,10 +550,7 @@ fn server_key_rotation_and_recertification() {
     // Bob still has the revoked certificate: his messages are refused
     // until he updates too.
     let out = bob1.device.encrypt(&group, b"old cert").unwrap();
-    assert!(alice1
-        .device
-        .process_with_fresh_keys(&group, &out.data, &revoked)
-        .is_err());
+    assert!(alice1.device.process(&group, &out.data, &revoked).is_err());
 }
 
 /// The app may stop between storing a commit and hearing the server's
@@ -712,4 +701,248 @@ fn group_infos_of_other_ciphersuites_are_refused() {
     let classic = export(Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519);
     assert!(inspect::group_info(&classic).is_none());
     assert!(inspect::group_info(&export(rookla_e2ee::CIPHERSUITE)).is_some());
+}
+
+/// Bob is away while Carol (of another server) is added, writes and leaves.
+/// Back online, the log adds someone who is no participant any more. That
+/// must not cost him the group and the messages in between.
+#[test]
+fn members_who_joined_and_left_meanwhile_dont_break_the_group() {
+    let a = Server::new("a.example", 1);
+    let c = Server::new("c.example", 3);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let carol: UserId = "@carol:c.example".parse().unwrap();
+    let all = Trust {
+        participants: vec![alice.clone(), bob.clone(), carol.clone()],
+        server_keys: keys(&[&a, &c]),
+    };
+    // Without Carol, nobody asks for her server's keys either.
+    let two = Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: keys(&[&a]),
+    };
+    let group = dm_group_id("a.example", Snowflake(1));
+    let mut alice1 = client(&a, &alice, 1);
+    let mut bob1 = client(&a, &bob, 2);
+    let mut carol1 = client(&c, &carol, 3);
+    let kp = claim(&mut bob1);
+    let create = alice1.device.create_group(&group, &[kp], &two).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    bob1.device
+        .join_welcome(&group, create.welcome.as_ref().unwrap(), &two)
+        .unwrap();
+
+    let kp = claim(&mut carol1);
+    let add = alice1.device.add_members(&group, &[kp], &all).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    carol1
+        .device
+        .join_welcome(&group, add.welcome.as_ref().unwrap(), &all)
+        .unwrap();
+    let from_alice = alice1.device.encrypt(&group, b"welcome carol").unwrap();
+    let from_carol = carol1.device.encrypt(&group, b"hi all").unwrap();
+    let remove = alice1
+        .device
+        .remove_members(&group, std::slice::from_ref(&carol1.me))
+        .unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+
+    deliver(&mut [&mut bob1], &group, &add, &two);
+    // While she is in the group, Bob knows that he must not write to it.
+    // That survives a restart.
+    let outsiders = |d: &Device| d.outsiders(&group, &two).unwrap();
+    assert_eq!(outsiders(&bob1.device), vec![carol1.me.clone()]);
+    bob1.device = Device::import_state(&bob1.device.export_state()).unwrap();
+    assert_eq!(outsiders(&bob1.device), vec![carol1.me.clone()]);
+
+    let (_, text) = app(bob1.device.process(&group, &from_alice.data, &two).unwrap());
+    assert_eq!(text, b"welcome carol");
+    // Carol's own message needs her server's keys, and can wait for them.
+    match bob1.device.process(&group, &from_carol.data, &two) {
+        Err(rookla_e2ee::Error::UnknownServerKey(server)) => assert_eq!(server, "c.example"),
+        other => panic!("unexpected {other:?}"),
+    }
+    let mut with_keys = two.clone();
+    with_keys.server_keys = keys(&[&a, &c]);
+    let (sender, text) = app(bob1
+        .device
+        .process(&group, &from_carol.data, &with_keys)
+        .unwrap());
+    assert_eq!(
+        (sender, text.as_slice()),
+        (carol1.me.clone(), &b"hi all"[..])
+    );
+
+    // A new device can join while she is still in the tree.
+    let mut bob2 = client(&a, &bob, 4);
+    bob2.device
+        .join_external(&group, &add.group_info, &two)
+        .unwrap();
+    assert_eq!(outsiders(&bob2.device), vec![carol1.me.clone()]);
+
+    deliver(&mut [&mut bob1], &group, &remove, &two);
+    assert!(outsiders(&bob1.device).is_empty());
+    let out = alice1.device.encrypt(&group, b"bye carol").unwrap();
+    app(bob1.device.process(&group, &out.data, &two).unwrap());
+}
+
+/// A leaf let in unchecked because its user wasn't a participant must not
+/// become trusted just because the server later says that the user is one.
+#[test]
+fn unchecked_leaves_stay_outsiders_until_verified() {
+    let a = Server::new("a.example", 1);
+    let evil = Server {
+        name: "a.example".into(),
+        key: SigningKey::from_bytes(&[66; 32]),
+    };
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let dave: UserId = "@dave:a.example".parse().unwrap();
+    let without = Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: keys(&[&a]),
+    };
+    let with = Trust {
+        participants: vec![alice.clone(), bob.clone(), dave.clone()],
+        server_keys: keys(&[&a]),
+    };
+    // Mallory's build of Alice's client accepts the forged certificate.
+    let fooled = Trust {
+        participants: with.participants.clone(),
+        server_keys: keys(&[&evil]),
+    };
+    for (server, verifies) in [(&evil, false), (&a, true)] {
+        let group = dm_group_id("a.example", Snowflake(1));
+        let mut alice1 = client(&a, &alice, 1);
+        let mut bob1 = client(&a, &bob, 2);
+        let mut dave1 = client(server, &dave, 3);
+        let kp = claim(&mut bob1);
+        let create = alice1.device.create_group(&group, &[kp], &without).unwrap();
+        alice1.device.merge_pending(&group).unwrap();
+        bob1.device
+            .join_welcome(&group, create.welcome.as_ref().unwrap(), &without)
+            .unwrap();
+        let kp = claim(&mut dave1);
+        let trust = if verifies { &with } else { &fooled };
+        let add = alice1.device.add_members(&group, &[kp], trust).unwrap();
+        if !verifies {
+            // As a participant, he is checked and refused right away...
+            assert!(bob1.device.process(&group, &add.commit, &with).is_err());
+        }
+        // ...as an outsider he gets in, but is marked.
+        deliver(&mut [&mut bob1], &group, &add, &without);
+        assert_eq!(bob1.device.outsiders(&group, &without).unwrap().len(), 1);
+        let left = bob1.device.outsiders(&group, &with).unwrap();
+        assert_eq!(left.is_empty(), verifies);
+    }
+}
+
+/// Checking a commit can fail for a missing server key; the commit must
+/// still be usable once the keys are there.
+#[test]
+fn failed_commits_and_joins_leave_the_state_unchanged() {
+    let a = Server::new("a.example", 1);
+    let c = Server::new("c.example", 3);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let carol: UserId = "@carol:c.example".parse().unwrap();
+    let trust = |servers: &[&Server]| Trust {
+        participants: vec![alice.clone(), carol.clone()],
+        server_keys: keys(servers),
+    };
+    let (some, full) = (trust(&[&a]), trust(&[&a, &c]));
+    let group = dm_group_id("a.example", Snowflake(1));
+    let mut alice1 = client(&a, &alice, 1);
+    let mut alice2 = client(&a, &alice, 2);
+    let mut carol1 = client(&c, &carol, 3);
+    let mut carol2 = client(&c, &carol, 4);
+    let kp = claim(&mut alice2);
+    let create = alice1.device.create_group(&group, &[kp], &full).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    alice2
+        .device
+        .join_welcome(&group, create.welcome.as_ref().unwrap(), &some)
+        .unwrap();
+
+    let kp = claim(&mut carol1);
+    let add = alice1.device.add_members(&group, &[kp], &full).unwrap();
+    alice1.device.merge_pending(&group).unwrap();
+    let before = alice2.device.export_state();
+    let err = alice2
+        .device
+        .process(&group, &add.commit, &some)
+        .unwrap_err();
+    assert_eq!(err.code(), "unknown_server_key");
+    assert_eq!(alice2.device.export_state(), before);
+    deliver(&mut [&mut alice2], &group, &add, &full);
+
+    // A welcome isn't used up either.
+    let welcome = add.welcome.as_ref().unwrap();
+    assert!(carol1.device.join_welcome(&group, welcome, &some).is_err());
+    carol1.device.join_welcome(&group, welcome, &full).unwrap();
+
+    // A failed external join keeps the group the device had.
+    let before = carol1.device.export_state();
+    assert!(carol1
+        .device
+        .join_external(&group, &add.group_info, &some)
+        .is_err());
+    assert_eq!(carol1.device.export_state(), before);
+
+    // Joining externally works again afterwards.
+    let join = carol2
+        .device
+        .join_external(&group, &add.group_info, &full)
+        .unwrap();
+    carol2.device.merge_pending(&group).unwrap();
+    deliver(
+        &mut [&mut alice1, &mut alice2, &mut carol1],
+        &group,
+        &join,
+        &full,
+    );
+}
+
+/// The server took a commit whose answer got lost. Kept pending, it is
+/// applied when it comes back in the log. Dropped, the device can't follow
+/// the group: it must notice, not carry on in its old epoch.
+#[test]
+fn accepted_commits_must_not_be_dropped() {
+    let a = Server::new("a.example", 1);
+    let alice: UserId = "@alice:a.example".parse().unwrap();
+    let bob: UserId = "@bob:a.example".parse().unwrap();
+    let trust = Trust {
+        participants: vec![alice.clone(), bob.clone()],
+        server_keys: keys(&[&a]),
+    };
+    let group = dm_group_id("a.example", Snowflake(1));
+    for dropped in [false, true] {
+        let mut alice1 = client(&a, &alice, 1);
+        let mut bob1 = client(&a, &bob, 2);
+        let mut bob2 = client(&a, &bob, 3);
+        let kp = claim(&mut bob1);
+        let create = alice1.device.create_group(&group, &[kp], &trust).unwrap();
+        alice1.device.merge_pending(&group).unwrap();
+        bob1.device
+            .join_welcome(&group, create.welcome.as_ref().unwrap(), &trust)
+            .unwrap();
+        let kp = claim(&mut bob2);
+        let add = alice1.device.add_members(&group, &[kp], &trust).unwrap();
+        if dropped {
+            alice1.device.discard_pending(&group).unwrap();
+            assert!(alice1.device.process(&group, &add.commit, &trust).is_err());
+            continue;
+        }
+        deliver(&mut [&mut alice1, &mut bob1], &group, &add, &trust);
+        let out = bob1.device.encrypt(&group, b"hi").unwrap();
+        app(alice1.device.process(&group, &out.data, &trust).unwrap());
+
+        // Someone else's commit won: the pending one goes away with it.
+        let bob2_ref = std::slice::from_ref(&bob2.me);
+        alice1.device.remove_members(&group, bob2_ref).unwrap();
+        let win = bob1.device.remove_members(&group, bob2_ref).unwrap();
+        bob1.device.merge_pending(&group).unwrap();
+        deliver(&mut [&mut alice1], &group, &win, &trust);
+        assert!(!alice1.device.has_pending_commit(&group).unwrap());
+    }
 }

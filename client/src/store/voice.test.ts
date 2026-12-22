@@ -130,6 +130,31 @@ describe("voice", () => {
     expect(setEpochKey).not.toHaveBeenCalled();
   });
 
+  it("ends with the newest key when epochs follow each other quickly", async () => {
+    const setEpochKey = vi.fn<(key: Uint8Array, epoch: number) => Promise<void>>(() => Promise.resolve());
+    lk.callEncryption.mockReturnValue({ keyProvider: { setEpochKey }, worker: { terminate: vi.fn() } });
+    lk.createRoom.mockReturnValue(fakeRoom());
+    e2ee.callKey.mockResolvedValue({ epoch: 3, secret });
+    const api = { joinVoice: vi.fn(() => Promise.resolve(listener)) } as unknown as ApiClient;
+    await join(dm, "@me", api);
+
+    // Setting the key of epoch 4 takes longer than that of epoch 5.
+    let finish!: () => void;
+    const applied: number[] = [];
+    setEpochKey.mockImplementation(async (_key, epoch) => {
+      if (epoch === 4) await new Promise<void>((r) => (finish = r));
+      applied.push(epoch);
+    });
+    e2ee.callKey.mockResolvedValueOnce({ epoch: 4, secret }).mockResolvedValue({ epoch: 5, secret });
+    useE2ee.setState({ epochs: { "a|50": 4 } });
+    useE2ee.setState({ epochs: { "a|50": 5 } });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await new Promise((r) => setTimeout(r, 10));
+    finish();
+    await vi.waitFor(() => expect(applied).toEqual([4, 5]));
+    await useVoice.getState().leave();
+  });
+
   it("tells a blocked media connection apart from an unreachable voice server", async () => {
     const voice = { key: "a|60", server: "a", id: "60", kind: "voice", name: "talk" } as unknown as ChannelEntry;
     const api = { joinVoice: vi.fn(() => Promise.resolve(grant)) } as unknown as ApiClient;

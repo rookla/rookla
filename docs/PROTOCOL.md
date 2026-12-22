@@ -798,12 +798,15 @@ re-issues every local device certificate with the new key (on start;
 carry it). A device that sees a new certificate installs it and updates
 its leaf in every group with an MLS self-update commit carrying the new
 credential. Members check a commit's new leaf, not the old one, so this
-works even when the old key was revoked. If a member's certificate names a
-key id the receiver doesn't know, processing stops before the message is
-decrypted (`unknown_server_key`); the receiver refetches the discovery
-documents and retries. Commits can't be retried that way (decrypting one
-uses up its key), so clients check them against keys fetched at most 30
-seconds earlier. Key packages whose certificate key is no longer
+works even when the old key was revoked. If a certificate that has to be
+checked names a key id the receiver doesn't know, processing fails with
+`unknown_server_key` and leaves the MLS state unchanged; the receiver
+refetches that server's discovery document and retries. Commits are
+checked against keys fetched at most 30 seconds earlier. Clients store the
+keys they fetched: while a home server is unreachable, its last known keys
+count, and if there are none, the message is processed later (never by
+leaving the group).
+Key packages whose certificate key is no longer
 published are deleted on start.
 
 **Key package lifetime.** Servers hand out key packages for 60 days after
@@ -838,12 +841,14 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   409 `stale_epoch` otherwise. The loser discards its pending commit,
   processes the log and retries.
 - **Unanswered commits**: a client stores its state, including the pending
-  commit, before submitting. If it stops before the answer arrives, it
-  catches up with the log on the next start: its own commit at its epoch
-  (shown by MLS as an own private message, since commits are encrypted)
-  means the server accepted it, and the pending commit is merged. If the
-  commit is still pending after the catch-up and `GET /channels/{id}/mls`
-  reports the same epoch, it was never accepted and is discarded.
+  commit, before submitting. If the answer never arrives (the app stops,
+  the request fails, a 5xx), the server may have accepted the commit, so
+  the client keeps it pending and catches up with the log: its own commit
+  at its epoch (shown by MLS as an own private message, since commits are
+  encrypted) means the server accepted it, and the pending commit is
+  merged. If the commit is still pending after the catch-up and
+  `GET /channels/{id}/mls` reports the same epoch, it was never accepted
+  and is discarded. Only a 4xx answer discards it right away.
 - **Device limit**: the server counts the members in the commit's group
   info (Rookla always includes the ratchet tree) and refuses commits that
   would exceed 200 devices in a guild channel or 40 in a DM (400
@@ -877,8 +882,16 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   only removed for a user listed in `answered` (a user without devices
   there signed out everywhere, so their old devices go too); users of
   unreachable servers are left alone until their server answers. Every change is
-  validated by every member (certificate signature, signature key match,
-  user is a participant).
+  validated by every member (certificate signature, signature key match).
+- **Outsiders**: a device that was away replays commits that added users
+  who have left since. A leaf whose user isn't a participant is therefore
+  accepted without checking its certificate, but marked. Before a member
+  encrypts anything for the group (messages, call keys), it removes all
+  devices of non-participants and all marked ones whose certificate still
+  doesn't check out. Devices a client adds itself are always checked in
+  full.
+- Clients store decrypted messages before the MLS state that can no longer
+  decrypt them, and that state before anything derived from it is sent.
 - Plaintext payload: `{"v":1,"type":"text","body"}` or
   `{"v":1,"type":"edit","target","body"}`. Clients display the
   MLS-authenticated sender and flag messages whose sender differs from the

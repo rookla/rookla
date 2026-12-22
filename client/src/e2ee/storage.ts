@@ -52,9 +52,20 @@ class IdbBackend implements Backend {
     return this.db.transaction(STORE, mode).objectStore(STORE);
   }
 
+  /** Resolves once the change is stored: a request that succeeded can still
+   * be undone when its transaction fails (for example when the disk is full). */
+  private change(run: (store: IDBObjectStore) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction(STORE, "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new DOMException("transaction aborted", "AbortError"));
+      run(tx.objectStore(STORE));
+    });
+  }
+
   get = (key: string) => request(this.store("readonly").get(key));
-  put = async (key: string, value: unknown) => void (await request(this.store("readwrite").put(value, key)));
-  delete = async (key: string) => void (await request(this.store("readwrite").delete(key)));
+  put = async (key: string, value: unknown) => this.change((s) => void s.put(value, key));
+  delete = async (key: string) => this.change((s) => void s.delete(key));
 
   private range(prefix: string) {
     return IDBKeyRange.bound(prefix, `${prefix}￿`);
@@ -70,7 +81,7 @@ class IdbBackend implements Backend {
     return keys.map((k, i) => [String(k), values[i]]);
   };
 
-  deletePrefix = async (prefix: string) => void (await request(this.store("readwrite").delete(this.range(prefix))));
+  deletePrefix = async (prefix: string) => this.change((s) => void s.delete(this.range(prefix)));
 }
 
 async function openBackend(): Promise<Backend> {

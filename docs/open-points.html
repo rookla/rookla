@@ -78,7 +78,7 @@
 
 <script>
 // status: "open" | "progress" | "done"; priority: "high" | "normal" | "low"
-const UPDATED = "2026-12-12";
+const UPDATED = "2026-12-22";
 const ITEMS = [
   // ---------------------------------------------------------------- M2 federation (leftovers)
   { area: "Federation (M2)", status: "done", priority: "normal", title: "Federation in docker-compose",
@@ -299,6 +299,8 @@ const ITEMS = [
   { area: "Voice", status: "done", priority: "normal", title: "Server mute also stops screen sharing",
     note: "Done: a server mute takes away the microphone and screen sharing, the camera stays; a screen share's audio also needs SPEAK. Join answers carry can_share_screen; the client disables the button and ends a running share when the right goes away. LiveKit >= 1.14 ties sources to the media kind, so audio can't be sent as CAMERA." },
   // ---------------------------------------------------------------- M5 end-to-end encryption
+  { area: "E2EE (M5)", status: "done", priority: "high", title: "Lost messages after errors in encrypted channels",
+    note: "Done: network errors and unreachable home servers no longer make a device leave the group; members who joined and left meanwhile don't break it; commits without an answer stay pending until the log tells; messages and device state must be stored before anything is sent; channels catch up by themselves after an error." },
   { area: "E2EE (M5)", status: "done", priority: "normal", title: "End-to-end encrypted DMs (MLS)",
     note: "Done: OpenMLS via WebAssembly, home-server device certificates, epoch-ordered delivery service, external joins, multi-device, federation via S2S key claims, recovery-key backup, encrypted IndexedDB state, reports with reporter-supplied content." },
   { area: "E2EE (M5)", status: "done", priority: "high", title: "Encrypted guild channels (M5b)",
