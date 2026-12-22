@@ -17,6 +17,7 @@ git push && git push --tags
 The tag starts `.github/workflows/release.yml`:
 
 - **Version check**: the tag must match the version in every manifest.
+- **CI checks** (`ci.yml`): nothing is built or published unless they pass.
 - **Desktop**: installers for Windows (NSIS `.exe` and `.msi`), macOS (one
   universal `.dmg` for Apple silicon and Intel) and Linux (`.deb`, `.rpm`,
   `.AppImage`). They are attached to a **draft** GitHub release named
@@ -24,9 +25,10 @@ The tag starts `.github/workflows/release.yml`:
   pre-releases.
 - **Android**: `Rookla_0.2.0_android.apk` (arm64 and armv7), attached to
   the draft release if signing is configured (see below).
-- **Server image**: `ghcr.io/<owner>/rookla-server:0.2.0` (and `:latest`
-  for versions without a suffix) for linux/amd64 and linux/arm64, e.g. a
-  Raspberry Pi 4/5. The Dockerfile cross-compiles, so arm64 builds without
+- **Server and web image**: `ghcr.io/<owner>/rookla-server:0.2.0` and
+  `rookla-web:0.2.0` for linux/amd64 and linux/arm64, e.g. a Raspberry Pi
+  4/5. `:latest` moves there when the release is published
+  (`release-published.yml`), not for versions with a suffix. The Dockerfile cross-compiles, so arm64 builds without
   emulation.
 
 Check the draft, edit the notes, then **publish** it. Only published

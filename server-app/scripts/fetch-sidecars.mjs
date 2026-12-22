@@ -3,9 +3,11 @@
 // LiveKit (livekit/livekit releases), rookla-server and the web client.
 //
 //   node scripts/fetch-sidecars.mjs [--debug] [--skip-server] [--skip-web]
+//   node scripts/fetch-sidecars.mjs --pin   after changing a version below
 //
-// Downloads are cached in .cache/ and checked against the published
-// SHA-256 sums. Needs `tar` (built into Windows 10+, macOS, Linux) and,
+// Downloads are cached in .cache/ and checked against the SHA-256 sums in
+// checksums.json: a release replaced later is refused. `--pin` writes the
+// sums published now into that file (commit it). Needs `tar` (built into Windows 10+, macOS, Linux) and,
 // on Linux/macOS, `unzip`.
 
 import { createHash } from "node:crypto";
@@ -86,12 +88,44 @@ function extract(archive, dir) {
   }
 }
 
+const checksums = join(here, "checksums.json");
+const pgBase = (version) => `https://github.com/theseus-rs/postgresql-binaries/releases/download/${version}`;
+const pgName = (version, target) => `postgresql-${version}-${target}.tar.gz`;
+const livekitBase = `https://github.com/livekit/livekit/releases/download/v${LIVEKIT_VERSION}`;
+const livekitName = (p) => `livekit_${LIVEKIT_VERSION}_${p.livekit}.${p.archive}`;
+
+/** The pinned checksum of a download. */
+function pinned(name) {
+  const sum = JSON.parse(readFileSync(checksums, "utf8"))[name];
+  if (!/^[0-9a-f]{64}$/.test(sum ?? "")) throw new Error(`no checksum for ${name} in checksums.json (run with --pin)`);
+  return sum;
+}
+
+async function pin() {
+  const sums = {};
+  for (const version of [PREVIOUS_POSTGRES_VERSION, POSTGRES_VERSION]) {
+    for (const { pg } of Object.values(platforms)) {
+      const name = pgName(version, pg);
+      sums[name] = (await text(`${pgBase(version)}/${name}.sha256`)).trim().split(/\s+/)[0].toLowerCase();
+    }
+  }
+  const published = (await text(`${livekitBase}/checksums.txt`)).split("\n").map((l) => l.trim().split(/\s+/));
+  for (const p of Object.values(platforms).filter((p) => p.livekit)) {
+    const name = livekitName(p);
+    sums[name] = published.find(([, file]) => file === name)?.[0]?.toLowerCase();
+  }
+  for (const [name, sum] of Object.entries(sums)) {
+    if (!/^[0-9a-f]{64}$/.test(sum ?? "")) throw new Error(`no published checksum for ${name}`);
+  }
+  writeFileSync(checksums, JSON.stringify(sums, null, 2) + "\n");
+  console.log(`${Object.keys(sums).length} checksums → ${checksums}`);
+}
+
 async function postgres() {
-  const name = `postgresql-${POSTGRES_VERSION}-${platform.pg}.tar.gz`;
-  const base = `https://github.com/theseus-rs/postgresql-binaries/releases/download/${POSTGRES_VERSION}`;
+  const name = pgName(POSTGRES_VERSION, platform.pg);
+  const base = pgBase(POSTGRES_VERSION);
   const file = await download(`${base}/${name}`, join(cache, name));
-  const sum = (await text(`${base}/${name}.sha256`)).trim().split(/\s+/)[0];
-  verify(file, sum);
+  verify(file, pinned(name));
   const tmp = join(cache, "pg-extract");
   extract(file, tmp);
   // The archive has one top-level folder.
@@ -121,11 +155,12 @@ async function postgres() {
     }
   }
   // Where the host gets the previous major's binaries for pg_upgrade.
-  const previous = `postgresql-${PREVIOUS_POSTGRES_VERSION}-${platform.pg}.tar.gz`;
-  const previousBase = `https://github.com/theseus-rs/postgresql-binaries/releases/download/${PREVIOUS_POSTGRES_VERSION}`;
-  const previousSum = (await text(`${previousBase}/${previous}.sha256`)).trim().split(/\s+/)[0];
-  if (!/^[0-9a-f]{64}$/i.test(previousSum)) throw new Error(`bad checksum for ${previous}`);
-  const upgrade = { version: PREVIOUS_POSTGRES_VERSION, url: `${previousBase}/${previous}`, sha256: previousSum.toLowerCase() };
+  const previous = pgName(PREVIOUS_POSTGRES_VERSION, platform.pg);
+  const upgrade = {
+    version: PREVIOUS_POSTGRES_VERSION,
+    url: `${pgBase(PREVIOUS_POSTGRES_VERSION)}/${previous}`,
+    sha256: pinned(previous),
+  };
   writeFileSync(join(dest, "upgrade.json"), JSON.stringify(upgrade, null, 2) + "\n");
   console.log(`PostgreSQL ${POSTGRES_VERSION} → ${dest} (upgrades from ${PREVIOUS_POSTGRES_VERSION})`);
 }
@@ -137,13 +172,9 @@ async function livekit() {
     console.log("LiveKit: no build for this platform, voice will be unavailable");
     return;
   }
-  const name = `livekit_${LIVEKIT_VERSION}_${platform.livekit}.${platform.archive}`;
-  const base = `https://github.com/livekit/livekit/releases/download/v${LIVEKIT_VERSION}`;
-  const file = await download(`${base}/${name}`, join(cache, name));
-  const sums = await text(`${base}/checksums.txt`);
-  const line = sums.split("\n").find((l) => l.trim().endsWith(name));
-  if (!line) throw new Error(`no checksum for ${name}`);
-  verify(file, line.trim().split(/\s+/)[0]);
+  const name = livekitName(platform);
+  const file = await download(`${livekitBase}/${name}`, join(cache, name));
+  verify(file, pinned(name));
   extract(file, dest);
   const exe = `livekit-server${platform.exe}`;
   if (!existsSync(join(dest, exe))) throw new Error(`${exe} not found in ${name}`);
@@ -173,8 +204,12 @@ function web() {
   console.log(`web client → ${dest}`);
 }
 
-mkdirSync(out, { recursive: true });
-await postgres();
-await livekit();
-server();
-web();
+if (args.has("--pin")) {
+  await pin();
+} else {
+  mkdirSync(out, { recursive: true });
+  await postgres();
+  await livekit();
+  server();
+  web();
+}

@@ -22,7 +22,6 @@
 set -eu
 
 DIR="${ROOKLA_DIR:-/opt/rookla}"
-IMAGE_OWNER="${ROOKLA_IMAGE_OWNER:-rookla}"
 YES=false
 PULL=true
 for arg in "$@"; do
@@ -77,7 +76,14 @@ esac
 mkdir -p "$DIR"
 cd "$DIR"
 
-# Settings from an earlier run.
+# Settings from an earlier run. Those given to this run win over them (not
+# the secrets, which the running installation depends on).
+SETTINGS="ROOKLA_DOMAIN ROOKLA_SERVER_NAME ACME_EMAIL ROOKLA_ADMIN ROOKLA_REGISTRATION ROOKLA_VOICE
+  ROOKLA_VERSION ROOKLA_IMAGE_OWNER ROOKLA_PUSH_GATEWAY ROOKLA_PUSH_UNIFIEDPUSH ROOKLA_REQUIRE_SIGNED_COMMITS"
+for name in $SETTINGS; do
+  eval "GIVEN_$name=\${$name:-}"
+  unset "$name"
+done
 if [ -f .env ]; then
   say "Updating the installation in $DIR (settings kept from .env)."
   set -a
@@ -86,6 +92,17 @@ if [ -f .env ]; then
   set +a
 fi
 PREVIOUS_VERSION=${ROOKLA_VERSION:-}
+PREVIOUS_NAME=${ROOKLA_SERVER_NAME:-}
+for name in $SETTINGS; do
+  eval "given=\$GIVEN_$name"
+  # shellcheck disable=SC2154
+  if [ -n "$given" ]; then eval "$name=\$given"; fi
+done
+if [ -n "$PREVIOUS_NAME" ] && [ "$ROOKLA_SERVER_NAME" != "$PREVIOUS_NAME" ]; then
+  die "The server name can't be changed ($PREVIOUS_NAME, now given: $ROOKLA_SERVER_NAME): it is part of every user id."
+fi
+IMAGE_OWNER="${ROOKLA_IMAGE_OWNER:-rookla}"
+case "$IMAGE_OWNER" in *[!A-Za-z0-9-]*) die "Not an image owner: $IMAGE_OWNER" ;; esac
 
 # ------------------------------------------------------------- questions
 
@@ -118,6 +135,9 @@ ROOKLA_PUSH_GATEWAY="${ROOKLA_PUSH_GATEWAY:-}"
 case "$ROOKLA_PUSH_GATEWAY" in "" | off | https://* | http://*) ;; *) die "ROOKLA_PUSH_GATEWAY must be a URL or off." ;; esac
 ROOKLA_PUSH_UNIFIEDPUSH="${ROOKLA_PUSH_UNIFIEDPUSH:-on}"
 case "$ROOKLA_PUSH_UNIFIEDPUSH" in on | off) ;; *) die "ROOKLA_PUSH_UNIFIEDPUSH must be on or off." ;; esac
+# Refuse group changes the server can't check (see the README); not asked.
+ROOKLA_REQUIRE_SIGNED_COMMITS="${ROOKLA_REQUIRE_SIGNED_COMMITS:-off}"
+case "$ROOKLA_REQUIRE_SIGNED_COMMITS" in on | off) ;; *) die "ROOKLA_REQUIRE_SIGNED_COMMITS must be on or off." ;; esac
 
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(secret 24)}"
 LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-rookla}"
@@ -150,6 +170,7 @@ COMPOSE_PROFILES=$COMPOSE_PROFILES
 # UnifiedPush on/off. See docs/PUSH.md.
 ROOKLA_PUSH_GATEWAY=$ROOKLA_PUSH_GATEWAY
 ROOKLA_PUSH_UNIFIEDPUSH=$ROOKLA_PUSH_UNIFIEDPUSH
+ROOKLA_REQUIRE_SIGNED_COMMITS=$ROOKLA_REQUIRE_SIGNED_COMMITS
 EOF
 umask 022
 
@@ -325,6 +346,7 @@ services:
       ROOKLA_LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       ROOKLA_PUSH_GATEWAY: ${ROOKLA_PUSH_GATEWAY:-}
       ROOKLA_PUSH_UNIFIEDPUSH: ${ROOKLA_PUSH_UNIFIEDPUSH:-on}
+      ROOKLA_REQUIRE_SIGNED_COMMITS: ${ROOKLA_REQUIRE_SIGNED_COMMITS:-off}
     volumes:
       - data:/data
     depends_on:
@@ -403,7 +425,8 @@ EOF
   if [ "$ROOKLA_VOICE" = yes ]; then
     cat <<'EOF'
 	# LiveKit signalling (voice/video): same domain, its own paths.
-	@livekit path /rtc /rtc/* /twirp/*
+	# Not /twirp: LiveKit's admin API is only for the Rookla server.
+	@livekit path /rtc /rtc/*
 	handle @livekit {
 		reverse_proxy livekit:7880
 	}
@@ -463,10 +486,11 @@ EOF
 # More sites and services (see the comment at the top of install.sh).
 import /etc/caddy/sites/*.caddy
 EOF
-} > Caddyfile
+} > Caddyfile # written in place: the container sees this very file
 
 mkdir -p sites site
 
+LIVEKIT_BEFORE=$(cat livekit.yaml 2> /dev/null || true)
 cat > livekit.yaml <<EOF
 # Written by install.sh. The API key pair comes from LIVEKIT_KEYS (.env).
 port: 7880
@@ -553,6 +577,14 @@ until docker compose exec -T caddy wget -q -O /dev/null http://rookla:8080/healt
   fi
   sleep 2
 done
+
+# `up` only recreates containers whose image or settings changed, not for a
+# new Caddyfile or livekit.yaml (restarting LiveKit ends running calls).
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null 2>&1 \
+  || say "Warning: Caddy didn't accept its new configuration, see 'docker compose logs caddy' in $DIR."
+if [ "$ROOKLA_VOICE" = yes ] && [ "$(cat livekit.yaml)" != "$LIVEKIT_BEFORE" ]; then
+  docker compose restart livekit > /dev/null 2>&1 || say "Warning: LiveKit didn't restart, voice may not work."
+fi
 
 say ""
 say "Rookla is running at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"

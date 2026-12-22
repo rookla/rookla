@@ -220,12 +220,17 @@ Test a restore on a second machine from time to time.
 `deploy/backup/` has a script and systemd units for installs made with
 `deploy/install.sh` (install steps at the top of the script). Every night
 it dumps the database, backs up the dump, `.env` and the configuration,
+the website and the push gateway with its key (`site/`, `push/`),
 and the volumes (`data` with the signing key and uploads, Caddy's
 certificates, and the monitoring data if present) into a restic
 repository (default `/backup/restic`, ideally a second disk), keeps 7
 daily, 4 weekly and 12 monthly snapshots, and verifies a sample of the
 stored data. With a URL in `/etc/rookla-backup/push-url` (an Uptime Kuma
 push monitor) it reports success or failure.
+
+Create the repository once with `rookla-backup init`. The nightly run never
+does: if the repository isn't there (disk not mounted, remote unreachable)
+or the data volumes are missing, it fails and reports that.
 
 The repository is encrypted: without `/etc/rookla-backup/restic-password`
 the backups are useless, so keep a copy of the password elsewhere. A copy

@@ -1,0 +1,18 @@
+{
+  "postgresql-17.12.0-x86_64-pc-windows-msvc.tar.gz": "11c843939c303aceb70ad79d4c3c27da4b7dec2ffb2d5022ec8edd501517b21b",
+  "postgresql-17.12.0-aarch64-pc-windows-msvc.tar.gz": "65de60f8b27d64266483f1f34d49ea69d207984f7485210f110a3f75abdbfda1",
+  "postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz": "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc",
+  "postgresql-17.12.0-aarch64-unknown-linux-gnu.tar.gz": "9b3ca376cbdecb297711f9b09bfe834ae0f7c231042de58b7cb4bb2c0a526301",
+  "postgresql-17.12.0-x86_64-apple-darwin.tar.gz": "34ba0eca0f15776b4ab9a07b2decc6fb0b1910a57870ad7d7dacb7399b43c9bd",
+  "postgresql-17.12.0-aarch64-apple-darwin.tar.gz": "2f752033b208f9a6a12ef64a9ee23bf19149cff160841980db1e221bf7d24809",
+  "postgresql-18.7.0-x86_64-pc-windows-msvc.tar.gz": "6e054adb854dbed1f78f9933a1c65737d85a47d2446ce0e9b5f055fb3794fe5c",
+  "postgresql-18.7.0-aarch64-pc-windows-msvc.tar.gz": "6226f348f07bd6d9b9928aab53ce3c694fde769633ebd805488866949adc562f",
+  "postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz": "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+  "postgresql-18.7.0-aarch64-unknown-linux-gnu.tar.gz": "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
+  "postgresql-18.7.0-x86_64-apple-darwin.tar.gz": "9cd649259d6bf4af60a235e772c83853df215b63f4c1967c2eed7f9376aefb89",
+  "postgresql-18.7.0-aarch64-apple-darwin.tar.gz": "86456c0ed99d2466524eaa074db6580cf7d748b91042e252c83eaca9a9d216e7",
+  "livekit_1.14.1_windows_amd64.zip": "e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734",
+  "livekit_1.14.1_windows_arm64.zip": "856c0f35332630ea1ab067824a9e35b64c61b065c573bfc51ecdf87fc6960dca",
+  "livekit_1.14.1_linux_amd64.tar.gz": "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54",
+  "livekit_1.14.1_linux_arm64.tar.gz": "b1c0e69aee187f43b31bf819abd269458a1d592cea10a6b2e7b839739740d21b"
+}

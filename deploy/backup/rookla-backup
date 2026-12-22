@@ -9,7 +9,8 @@
 # Install (as root): copy this file to /usr/local/bin, the .service and
 # .timer to /etc/systemd/system, put a password into
 # /etc/rookla-backup/restic-password (mode 600, keep a copy elsewhere!),
-# then: systemctl enable --now rookla-backup.timer
+# create the repository once with `rookla-backup init`, then:
+# systemctl enable --now rookla-backup.timer
 # Set RESTIC_REPOSITORY to back up elsewhere (default /backup/restic).
 set -euo pipefail
 
@@ -30,11 +31,19 @@ push() { # status message: report to Uptime Kuma's push monitor, if set up
       --data-urlencode "msg=$2" "$(cat "$PUSH_URL_FILE")" || true
   fi
 }
+fail() {
+  echo "rookla-backup: $1" >&2
+  push down "$1"
+  exit 1
+}
 trap 'push down "backup failed (line $LINENO)"' ERR
+# The dump is readable data: never leave it behind.
+trap 'rm -rf "$STAGE"' EXIT
 
-if [ ! -d "$RESTIC_REPOSITORY" ]; then
-  restic init
-fi
+# Never created here: a missing one usually means that the backup disk isn't
+# mounted or the remote can't be reached.
+restic cat config > /dev/null \
+  || fail "can't open the repository $RESTIC_REPOSITORY (first time: run 'rookla-backup init')"
 
 rm -rf "$STAGE"
 mkdir -p -m 700 "$STAGE"
@@ -47,22 +56,28 @@ test -s "$STAGE/rookla.dump"
 # Volumes (signing key, uploads, certificates, monitoring data), read from
 # Docker's volume directories.
 VOLUMES=()
-for v in rookla_data rookla_caddy-data rookla-monitoring_uptime-kuma rookla-monitoring_beszel; do
+for v in rookla_data rookla_caddy-data; do
+  path=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null) || fail "the volume $v is missing"
+  VOLUMES+=("$path")
+done
+for v in rookla-monitoring_uptime-kuma rookla-monitoring_beszel; do
   if path=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null); then
     VOLUMES+=("$path")
+  elif [ -d "$DIR/monitoring" ]; then
+    fail "the volume $v is missing"
   fi
 done
 
-# Settings and configuration.
+# Settings and configuration, the website and the push gateway (with its
+# Firebase key).
 FILES=()
-for f in .env docker-compose.yml Caddyfile livekit.yaml sites monitoring; do
+for f in .env docker-compose.yml Caddyfile livekit.yaml sites site monitoring push; do
   if [ -e "$DIR/$f" ]; then
     FILES+=("$DIR/$f")
   fi
 done
 
 restic backup --quiet --tag rookla "$STAGE" "${FILES[@]}" "${VOLUMES[@]}"
-rm -rf "$STAGE"
 
 restic forget --quiet --tag rookla --prune \
   --keep-daily 7 --keep-weekly 4 --keep-monthly 12
