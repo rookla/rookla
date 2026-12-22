@@ -17,7 +17,7 @@ use rookla_proto::{Permissions, Snowflake};
 use sqlx::PgExecutor;
 use time::OffsetDateTime;
 
-use super::{guild_access, GuildAccess};
+use super::{guild_access, member_or_none, GuildAccess};
 use crate::audit::{self, action};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -67,14 +67,9 @@ async fn check_target(
     if target == access.owner_id {
         return Err(ApiError::forbidden());
     }
-    match guild_access(&state.db, guild_id, target).await {
-        Ok(target_access) => {
-            if target_access.top_position >= access.top_position {
-                return Err(ApiError::forbidden());
-            }
-            Ok(true)
-        }
-        Err(_) => Ok(false),
+    match member_or_none(guild_access(&state.db, guild_id, target).await)? {
+        Some(theirs) if theirs.top_position >= access.top_position => Err(ApiError::forbidden()),
+        theirs => Ok(theirs.is_some()),
     }
 }
 

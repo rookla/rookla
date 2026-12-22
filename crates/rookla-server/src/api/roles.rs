@@ -7,7 +7,8 @@
 //! - You cannot grant permissions you do not have yourself. For role
 //!   assignment that includes the role's channel overwrites: adding or
 //!   removing a role must not give the member channel permissions the
-//!   editor lacks in that channel.
+//!   editor lacks in that channel. Deleting a role takes it from everyone
+//!   who has it, so the same goes for each of them.
 
 use std::sync::Arc;
 
@@ -19,12 +20,12 @@ use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgConnection};
 
-use super::perms::{GuildOverwrites, MemberContext, TARGET_ROLE};
+use super::perms::{compute_access, GuildOverwrites, MemberContext, OverwriteRow, TARGET_ROLE};
 use super::{guild_access, load_member, GuildAccess, RoleRow};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
-use crate::state::{db_id, AppState};
+use crate::state::{db_id, sf, AppState};
 
 const ROLE_COLUMNS: &str = "id, guild_id, name, permissions, position, mentionable, color";
 
@@ -291,6 +292,12 @@ pub async fn delete(
     let role = fetch_role(&state, guild_id, role_id).await?;
     check_below(&access, &role)?;
     let mut tx = state.db.begin().await?;
+    // Locked, so nobody gets the role between the check and the deletion.
+    sqlx::query("SELECT 1 FROM roles WHERE id = $1 FOR UPDATE")
+        .bind(db_id(role_id))
+        .execute(&mut *tx)
+        .await?;
+    check_deletion(&mut tx, guild_id, me, access, role_id).await?;
     sqlx::query("DELETE FROM channel_overwrites WHERE target_id = $1 AND target_kind = 0")
         .bind(db_id(role_id))
         .execute(&mut *tx)
@@ -321,6 +328,87 @@ pub async fn delete(
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Refuses a role's deletion if a member who has it would gain channel
+/// permissions the editor lacks there, because the role denies them.
+async fn check_deletion(
+    conn: &mut PgConnection,
+    guild_id: Snowflake,
+    me: Snowflake,
+    access: GuildAccess,
+    role_id: Snowflake,
+) -> ApiResult<()> {
+    if access.permissions.has(Permissions::ADMINISTRATOR) {
+        return Ok(());
+    }
+    let role = db_id(role_id);
+    let is_role = |o: &OverwriteRow| o.target_kind == TARGET_ROLE && o.target_id == role;
+    let overwrites = GuildOverwrites::load(&mut *conn, guild_id).await?;
+    // In effect with and without the role, where it denies something.
+    let scopes: Vec<(&[OverwriteRow], Vec<OverwriteRow>)> = overwrites
+        .scopes()
+        .filter(|ows| ows.iter().any(|o| is_role(o) && o.deny != 0))
+        .map(|ows| (ows, ows.iter().filter(|o| !is_role(o)).cloned().collect()))
+        .collect();
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let owner_id: i64 = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1")
+        .bind(db_id(guild_id))
+        .fetch_one(&mut *conn)
+        .await?;
+    let roles: Vec<(i64, i64, i32)> =
+        sqlx::query_as("SELECT id, permissions, position FROM roles WHERE guild_id = $1")
+            .bind(db_id(guild_id))
+            .fetch_all(&mut *conn)
+            .await?;
+    let holders: Vec<(i64, Vec<i64>)> = sqlx::query_as(
+        "SELECT user_id, array_agg(role_id) FROM member_roles
+         WHERE guild_id = $1
+           AND user_id IN (SELECT user_id FROM member_roles WHERE guild_id = $1 AND role_id = $2)
+         GROUP BY user_id",
+    )
+    .bind(db_id(guild_id))
+    .bind(role)
+    .fetch_all(&mut *conn)
+    .await?;
+    let context = |user_id: i64, role_ids: Vec<i64>| MemberContext {
+        guild_id: db_id(guild_id),
+        user_id,
+        access: compute_access(
+            guild_id,
+            sf(owner_id),
+            sf(user_id),
+            roles
+                .iter()
+                .filter(|(id, ..)| *id == db_id(guild_id) || role_ids.contains(id))
+                .map(|(id, perms, position)| (*id, *perms as u64, *position)),
+        ),
+        role_ids,
+    };
+    let editor = MemberContext::load(&mut *conn, guild_id, me, access).await?;
+    let lacking: Vec<u64> = scopes
+        .iter()
+        .map(|(with, _)| Permissions::CHANNEL_SCOPED.0 & !editor.channel_permissions(*with).0)
+        .collect();
+    for (user_id, role_ids) in holders {
+        let remaining = role_ids.iter().copied().filter(|id| *id != role).collect();
+        let before = context(user_id, role_ids);
+        let after = context(user_id, remaining);
+        for ((with, without), lacking) in scopes.iter().zip(&lacking) {
+            let gained =
+                after.channel_permissions(without).0 & !before.channel_permissions(*with).0;
+            if gained & lacking != 0 {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "role_deletion_grants_channel_permissions",
+                    "deleting the role would give its members channel permissions you lack",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn assign(

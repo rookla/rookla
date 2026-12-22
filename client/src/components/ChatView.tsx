@@ -415,7 +415,17 @@ function MessageItem({
           </div>
         ) : (
           <div className="content">
+            {display.plaintext === "after" && (
+              <div className="error small">
+                <Icon name="unlock" size={14} /> {t("e2ee.unexpectedPlaintext")}
+              </div>
+            )}
             <MessageText blocks={blocks} message={message} context={context} myId={myId} myRoles={myRoles} guildKey={guildKey} />
+            {display.plaintext === "before" && channel.encrypted && (
+              <span className="muted small edited-mark" title={t("e2ee.plaintextHint")}>
+                {t("e2ee.notEncrypted")}
+              </span>
+            )}
             {display.edited && <span className="muted small edited-mark">{t("chat.edited")}</span>}
             {previewsOn && <LinkPreviews urls={previewUrls} />}
             <MessageAttachments api={api} message={message} files={display.files} />

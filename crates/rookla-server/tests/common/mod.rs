@@ -212,13 +212,30 @@ impl TestServer {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
+    /// Creates a registration invite like `rookla-server invite` does.
+    pub async fn server_invite(&self) -> String {
+        let code = rookla_server::api::admin::new_registration_invite_code().unwrap();
+        sqlx::query("INSERT INTO registration_invites (code, max_uses) VALUES ($1, 1)")
+            .bind(&code)
+            .execute(&self.state.db)
+            .await
+            .unwrap();
+        code
+    }
+
     pub async fn register(&self, username: &str) -> Session {
+        let invite = match self.state.is_admin_username(username, None) {
+            true => Some(self.server_invite().await),
+            false => None,
+        };
         let (status, body) = self
             .call(
                 Method::POST,
                 "/auth/register",
                 None,
-                Some(json!({ "username": username, "password": "hunter2hunter2" })),
+                Some(
+                    json!({ "username": username, "password": "hunter2hunter2", "invite": invite }),
+                ),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");

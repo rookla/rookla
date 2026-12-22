@@ -28,6 +28,7 @@ pub mod users;
 
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use rookla_proto::api::{
@@ -348,6 +349,17 @@ pub async fn guild_access(
         .into_iter()
         .filter_map(|(_, id, perms, position)| Some((id?, perms? as u64, position?)));
     Ok(perms::compute_access(guild_id, owner_id, user_id, roles))
+}
+
+/// For [`guild_access`] of someone else: `None` if they aren't a member.
+/// Other errors stay errors, so a check that compares ranks fails instead of
+/// taking an unreadable target for a non-member.
+pub fn member_or_none(access: ApiResult<GuildAccess>) -> ApiResult<Option<GuildAccess>> {
+    match access {
+        Ok(access) => Ok(Some(access)),
+        Err(e) if e.status == StatusCode::NOT_FOUND => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 // ---------------------------------------------------------- channel access
@@ -707,4 +719,19 @@ pub async fn load_member(
     .await?
     .ok_or_else(|| ApiError::not_found("member"))?;
     Ok(state.member_from_row(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_not_found_means_no_member() {
+        assert!(matches!(
+            member_or_none(Err(ApiError::not_found("guild"))),
+            Ok(None)
+        ));
+        // A database error must not let a moderator act on higher ranks.
+        assert!(member_or_none(Err(ApiError::internal())).is_err());
+    }
 }

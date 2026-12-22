@@ -61,13 +61,49 @@ pub(crate) fn validate_password(password: &str) -> ApiResult<()> {
     Ok(())
 }
 
+fn username_taken() -> ApiError {
+    ApiError::conflict("username_taken", "username is already taken")
+}
+
+fn operator_invite_required() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "operator_invite_required",
+        "this name belongs to an operator: register it with an unused invite \
+         made on the server (rookla-server invite)",
+    )
+}
+
 pub async fn register(
     State(state): State<Arc<AppState>>,
     ClientIp(ip): ClientIp,
     Json(req): Json<RegisterRequest>,
 ) -> ApiResult<(StatusCode, Json<TokenResponse>)> {
     state.rate_limit(&format!("auth:{ip}"), state.config.limits.auth)?;
+    let username = req.username.trim().to_owned();
+    // Operator rights go by name, so in every mode these names need an
+    // invite made on the server itself (`rookla-server invite`): otherwise
+    // whoever registers first would run the server.
+    let operator = state.is_admin_username(&username, None);
+    let given = req
+        .invite
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty() && code.len() <= 64)
+        .map(str::to_owned);
     let invite = match state.config.registration {
+        _ if operator => {
+            let taken: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE username = $1 AND home_server IS NULL)",
+            )
+            .bind(&username)
+            .fetch_one(&state.db)
+            .await?;
+            if taken {
+                return Err(username_taken());
+            }
+            Some(given.ok_or_else(operator_invite_required)?)
+        }
         RegistrationMode::Open => None,
         RegistrationMode::Closed => {
             return Err(ApiError::new(
@@ -76,18 +112,14 @@ pub async fn register(
                 "registration is disabled on this server",
             ))
         }
-        RegistrationMode::Invite => match req.invite.as_deref().map(str::trim) {
-            Some(code) if !code.is_empty() && code.len() <= 64 => Some(code.to_owned()),
-            _ => {
-                return Err(ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "registration_invite_required",
-                    "registration on this server needs an invite",
-                ))
-            }
-        },
+        RegistrationMode::Invite => Some(given.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                "registration_invite_required",
+                "registration on this server needs an invite",
+            )
+        })?),
     };
-    let username = req.username.trim().to_owned();
     validate_localpart(&username)
         .map_err(|e| ApiError::bad_request("invalid_username", e.to_string()))?;
     validate_password(&req.password)?;
@@ -110,6 +142,7 @@ pub async fn register(
         let used: Option<(Option<i64>,)> = sqlx::query_as(
             "UPDATE registration_invites r SET uses = uses + 1
              WHERE code = $1
+               AND (NOT $2 OR (created_by IS NULL AND NOT by_member))
                AND (expires_at IS NULL OR expires_at > now())
                AND (max_uses IS NULL OR uses < max_uses)
                AND (NOT by_member OR (
@@ -119,9 +152,13 @@ pub async fn register(
              RETURNING created_by",
         )
         .bind(code)
+        .bind(operator)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((created_by,)) = used else {
+            if operator {
+                return Err(operator_invite_required());
+            }
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "invalid_registration_invite",
@@ -142,10 +179,7 @@ pub async fn register(
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
-        return Err(ApiError::conflict(
-            "username_taken",
-            "username is already taken",
-        ));
+        return Err(username_taken());
     }
     let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
     tx.commit().await?;
@@ -179,6 +213,10 @@ fn password_change_required() -> ApiError {
     )
 }
 
+const LOGIN_SELECT: &str = "SELECT id, password_hash, suspended_at IS NOT NULL AS suspended,
+            totp_secret IS NOT NULL AS two_factor, must_change_password
+     FROM users";
+
 #[derive(sqlx::FromRow)]
 struct LoginRow {
     id: i64,
@@ -205,11 +243,9 @@ pub async fn login(
         return Err(invalid_credentials());
     }
     state.rate_limit(&format!("login:{username}"), state.config.limits.login)?;
-    let row: Option<LoginRow> = sqlx::query_as(
-        "SELECT id, password_hash, suspended_at IS NOT NULL AS suspended,
-                totp_secret IS NOT NULL AS two_factor, must_change_password
-         FROM users WHERE username = $1 AND home_server IS NULL",
-    )
+    let row: Option<LoginRow> = sqlx::query_as(AssertSqlSafe(format!(
+        "{LOGIN_SELECT} WHERE username = $1 AND home_server IS NULL"
+    )))
     .bind(username)
     .fetch_optional(&state.db)
     .await?;
@@ -262,6 +298,24 @@ pub async fn login(
     // The code is used up only if the session is created too.
     if let Some(code) = code {
         super::two_factor::verify_code(&state, &mut tx, user_id, code).await?;
+    }
+    // Everything above was checked without a lock. A password change, reset,
+    // suspension or 2FA activation since then has ended all sessions, and
+    // this one must not slip through behind it. (Not before `verify_code`,
+    // which updates the same row on another connection.)
+    super::account::lock_sessions(&mut tx, user_id).await?;
+    let now: LoginRow = sqlx::query_as(AssertSqlSafe(format!("{LOGIN_SELECT} WHERE id = $1")))
+        .bind(row.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if now.password_hash != row.password_hash {
+        return Err(invalid_credentials());
+    }
+    if now.suspended {
+        return Err(account_suspended());
+    }
+    if now.two_factor && !row.two_factor {
+        return Err(two_factor_required());
     }
     if let Some(hash) = new_hash {
         sqlx::query(

@@ -65,6 +65,16 @@ describe("resolveMessages", () => {
     ]);
   });
 
+  it("tells plaintext from before the encryption from later one", () => {
+    const items = [msg("1", alice), msg("2", alice, "commit"), msg("3", bob), msg("4", bob, "application")];
+    const d: Record<string, Decrypted> = { "4": { sender: sender(bob), payload: { v: 1, type: "text", body: "hi" } } };
+    expect(resolveMessages(items, (id) => d[id]).map((m) => [m.message.id, m.plaintext])).toEqual([
+      ["1", "before"],
+      ["3", "after"],
+      ["4", undefined],
+    ]);
+  });
+
   it("checks franking tags", () => {
     const tagged = (id: string, tag?: string): Message => {
       const m = msg(id, alice, "application");

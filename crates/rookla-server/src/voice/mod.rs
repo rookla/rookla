@@ -30,7 +30,8 @@ use rookla_proto::{Permissions, Snowflake};
 pub use self::livekit::VoiceConfig;
 use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
 use crate::api::{
-    channel_access, guild_access, load_user, ChannelAccess, ChannelRow, KIND_DM, KIND_VOICE,
+    channel_access, guild_access, load_user, member_or_none, ChannelAccess, ChannelRow, KIND_DM,
+    KIND_VOICE,
 };
 use crate::audit;
 use crate::auth::AuthUser;
@@ -640,12 +641,10 @@ async fn check_hierarchy(
     if target == mine.owner_id {
         return Err(ApiError::forbidden());
     }
-    if let Ok(theirs) = guild_access(&state.db, guild_id, target).await {
-        if theirs.top_position >= mine.top_position {
-            return Err(ApiError::forbidden());
-        }
+    match member_or_none(guild_access(&state.db, guild_id, target).await)? {
+        Some(theirs) if theirs.top_position >= mine.top_position => Err(ApiError::forbidden()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// `POST /voice/webhook`: LiveKit participant events.

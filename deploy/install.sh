@@ -556,12 +556,12 @@ done
 
 say ""
 say "Rookla is running at https://$ROOKLA_DOMAIN (user ids: @name:$ROOKLA_SERVER_NAME)"
+say "  1. First time: create an invite for yourself, the operator:"
+say "       cd $DIR && docker compose exec rookla rookla-server invite"
+say "     Open the printed link and register the user \"$ROOKLA_ADMIN\". Without such an"
+say "     invite nobody can take that name."
 if [ "$ROOKLA_REGISTRATION" = invite ]; then
-  say "  1. Create an invite for yourself:  cd $DIR && docker compose exec rookla rookla-server invite"
-  say "     open the printed link and register the user \"$ROOKLA_ADMIN\" (the operator)."
-  say "     More invite links: admin panel → Invites."
-else
-  say "  1. Open it and register the user \"$ROOKLA_ADMIN\" (the operator)."
+  say "     Invite links for others: admin panel → Invites."
 fi
 if [ "$ROOKLA_REGISTRATION" = open ]; then
   say "  2. To stop public sign-ups later: set ROOKLA_REGISTRATION=closed in $DIR/.env and run"

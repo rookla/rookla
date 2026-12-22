@@ -40,6 +40,7 @@ use crate::audit::{operator, record_operator_in};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::{db_id, sf, AppState, UserRow};
+use crate::storage::StorageError;
 
 const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
@@ -91,6 +92,39 @@ async fn lock_hash(conn: &mut PgConnection, hash: &str) -> ApiResult<()> {
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// Stores an image under its hash; the caller holds [`lock_hash`]. The hash
+/// is short enough to construct two images that share it, so an image in use
+/// is never replaced by a different one: otherwise someone could have a
+/// harmless one approved and then swap it.
+async fn store_image(
+    state: &AppState,
+    conn: &mut PgConnection,
+    hash: &str,
+    data: axum::body::Bytes,
+) -> ApiResult<()> {
+    if in_use(conn, hash).await? {
+        let max = DecorationKind::Banner.max_bytes();
+        match state.storage.get_bytes(&key(hash), max).await {
+            Ok(stored) if stored == data => return Ok(()),
+            Ok(_) => {
+                tracing::warn!(hash, "refused a decoration with the hash of another image");
+                return Err(ApiError::bad_request(
+                    "invalid_image",
+                    "another image has the same checksum; change this one slightly",
+                ));
+            }
+            // Lost: restore it.
+            Err(StorageError::NotFound) => {}
+            Err(e) => return Err(storage_failed(e)),
+        }
+    }
+    state
+        .storage
+        .put(&key(hash), data, "application/octet-stream")
+        .await
+        .map_err(storage_failed)
 }
 
 /// Whether a decoration or a local user still refers to the image.
@@ -419,6 +453,7 @@ async fn upload(
         ));
     }
     lock_hash(&mut tx, &hash).await?;
+    store_image(&state, &mut tx, &hash, data).await?;
     sqlx::query(
         "INSERT INTO decorations (id, creator_id, kind, name, hash) VALUES ($1, $2, $3, $4, $5)",
     )
@@ -429,11 +464,6 @@ async fn upload(
     .bind(&hash)
     .execute(&mut *tx)
     .await?;
-    state
-        .storage
-        .put(&key(&hash), data, "application/octet-stream")
-        .await
-        .map_err(storage_failed)?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(fetch_own(&state, me, id).await?)))
 }
@@ -962,6 +992,7 @@ pub async fn seed(state: &AppState) -> ApiResult<()> {
         let (data, hash) =
             prepare_image(Body::from(item.image), item.name, item.kind.max_bytes()).await?;
         lock_hash(&mut tx, &hash).await?;
+        store_image(state, &mut tx, &hash, data).await?;
         sqlx::query(
             "INSERT INTO decorations (id, builtin, kind, name, hash, status)
              VALUES ($1, $2, $3, $4, $5, 'published')",
@@ -973,11 +1004,6 @@ pub async fn seed(state: &AppState) -> ApiResult<()> {
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
-        state
-            .storage
-            .put(&key(&hash), data, "application/octet-stream")
-            .await
-            .map_err(storage_failed)?;
         tx.commit().await?;
     }
     Ok(())

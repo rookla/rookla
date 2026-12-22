@@ -53,8 +53,9 @@ const USAGE: &str =
        | invite [--uses <n>] [--days <n>]
        | reset-password <username> [--disable-2fa]]";
 
-/// `invite`: creates a registration invite (for invite-only registration,
-/// e.g. the first operator account) and prints its code.
+/// `invite`: creates a registration invite and prints its code. Accounts
+/// named in `ROOKLA_ADMINS` can only be registered with one of these,
+/// whatever the registration mode.
 async fn invite_command(args: &[String]) -> Result<()> {
     let mut uses: Option<i32> = Some(1);
     let mut days: Option<i64> = Some(7);
@@ -92,7 +93,7 @@ async fn invite_command(args: &[String]) -> Result<()> {
     .await?;
     println!("{code}");
     eprintln!(
-        "invite link: {}/?invite={code} (registration must be invite-only)",
+        "invite link: {}/?invite={code} (also registers operators: only give it to people you trust)",
         config.public_url
     );
     Ok(())

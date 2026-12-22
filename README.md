@@ -102,7 +102,8 @@ npm run dev
 
 Open http://localhost:5173, enter `http://localhost:8080` as server and
 register an account. The UI language can be switched between English and
-German.
+German. A name listed in `ROOKLA_ADMINS` needs an invite to register:
+`cargo run -p rookla-server -- invite`.
 
 Desktop app (needs the [Tauri prerequisites](https://tauri.app/start/prerequisites/)):
 
@@ -129,7 +130,7 @@ Server configuration uses environment variables:
 | `DATABASE_URL`        | local compose Postgres | PostgreSQL connection string     |
 | `ROOKLA_WORKER_ID`   | `0`                    | Id worker, unique per process    |
 | `ROOKLA_REGISTRATION`| `open`                 | `open`, `invite` (invite links from operators) or `closed` |
-| `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators |
+| `ROOKLA_ADMINS`      | empty                  | Comma-separated usernames of server operators; registering one needs an invite from `rookla-server invite` |
 | `ROOKLA_TRUSTED_PROXY` | none                 | IP of a reverse proxy whose `X-Forwarded-For` is trusted |
 | `ROOKLA_RATE_LIMITS` | `on`                   | `off` disables rate limiting     |
 | `ROOKLA_RATE_LIMIT_<KIND>` | see protocol doc | `<count>/<seconds>`; kinds `AUTH`, `LOGIN`, `MESSAGES`, `INVITES`, `GUILDS`, `DMS`, `REPORTS`, `FEDERATION`, `GATEWAY`, `VOICE`, `KEYS`, `PREVIEWS`, `UPLOADS` |

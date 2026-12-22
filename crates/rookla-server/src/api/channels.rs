@@ -16,8 +16,8 @@ use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::perms::{GuildOverwrites, MemberContext, OverwriteRow, TARGET_MEMBER, TARGET_ROLE};
 use super::{
-    channel_access, channel_access_locked, guild_access, load_channel, ChannelAccess, ChannelRow,
-    GuildAccess, CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
+    channel_access, channel_access_locked, guild_access, load_channel, member_or_none,
+    ChannelAccess, ChannelRow, GuildAccess, CHANNEL_COLUMNS, KIND_TEXT, KIND_VOICE,
 };
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -666,11 +666,8 @@ async fn member_rank(
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Option<i32>> {
-    match guild_access(&mut *conn, guild_id, user_id).await {
-        Ok(access) => Ok(Some(access.top_position)),
-        Err(err) if err.status == StatusCode::NOT_FOUND => Ok(None),
-        Err(err) => Err(err),
-    }
+    let access = member_or_none(guild_access(&mut *conn, guild_id, user_id).await)?;
+    Ok(access.map(|a| a.top_position))
 }
 
 /// Publishes CHANNEL_UPDATE and returns the channel as seen by `me`

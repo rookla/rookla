@@ -1351,8 +1351,11 @@ async fn invite_only_registration(db: PgPool) {
     // Without or with an unknown code: refused.
     let (status, body) = register("admin", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "operator_invite_required");
+    let (status, body) = register("other", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "registration_invite_required");
-    let (status, body) = register("admin", Some("nope".into())).await;
+    let (status, body) = register("other", Some("nope".into())).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "invalid_registration_invite");
 
@@ -1743,6 +1746,102 @@ async fn closed_registration(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "registration_closed");
+}
+
+/// Operator rights go by name: whatever the registration mode, only an
+/// invite made on the server registers such a name.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn operator_names_need_a_server_invite(db: PgPool) {
+    use rookla_proto::moderation::RegistrationMode;
+    for mode in [
+        RegistrationMode::Open,
+        RegistrationMode::Invite,
+        RegistrationMode::Closed,
+    ] {
+        sqlx::query("TRUNCATE users, registration_invites CASCADE")
+            .execute(&db)
+            .await
+            .unwrap();
+        let server = spawn_with(db.clone(), |c| {
+            c.registration = mode;
+            c.admins.push("second".to_owned());
+        })
+        .await;
+        let register = |name: &'static str, invite: Option<String>| {
+            let server = &server;
+            async move {
+                let body = json!({ "username": name, "password": PASSWORD, "invite": invite });
+                let (status, body) = server
+                    .call(Method::POST, "/auth/register", None, Some(body))
+                    .await;
+                (status, body["code"].as_str().unwrap_or_default().to_owned())
+            }
+        };
+        let refused = (StatusCode::FORBIDDEN, "operator_invite_required".to_owned());
+        assert_eq!(register("admin", None).await, refused);
+        assert_eq!(register("admin", Some("nope".into())).await, refused);
+        let code = server.server_invite().await;
+        let (status, _) = register("admin", Some(code.clone())).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(register("second", Some(code)).await, refused, "used up");
+
+        // Invites from the admin panel or members are handed to anyone.
+        sqlx::query(
+            "INSERT INTO registration_invites (code, created_by, by_member)
+             SELECT 'panel', id, false FROM users UNION ALL SELECT 'member', NULL, true",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for code in ["panel", "member"] {
+            assert_eq!(register("second", Some(code.into())).await, refused);
+        }
+        let (status, code) = register("admin", None).await;
+        assert_eq!((status, &*code), (StatusCode::CONFLICT, "username_taken"));
+    }
+}
+
+/// A login that checked the old state must not create a session once a
+/// concurrent change has ended all sessions.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn login_does_not_survive_a_concurrent_change(db: PgPool) {
+    let srv = std::sync::Arc::new(spawn(db.clone()).await);
+    for (name, change, expected) in [
+        ("a", "password_hash = 'x'", "invalid_credentials"),
+        ("b", "suspended_at = now()", "account_suspended"),
+        ("c", "totp_secret = '\\x01'", "two_factor_required"),
+    ] {
+        srv.register(name).await;
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE users SET {change} WHERE username = $1"
+        )))
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let task = tokio::spawn({
+            let srv = srv.clone();
+            async move { login(&srv, name, PASSWORD).await }
+        });
+        // Until the login waits for the change (or is done without waiting).
+        for _ in 0..600 {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            if waiting || task.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tx.commit().await.unwrap();
+        let (_, body) = task.await.unwrap();
+        assert_eq!(body["code"], expected, "{name}");
+    }
 }
 
 /// Concurrent decisions on one report: only one wins, and the message

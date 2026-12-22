@@ -193,6 +193,36 @@ async fn uploads_are_checked(db: PgPool) {
     assert_eq!(body["code"], "too_many_decorations");
 }
 
+/// Two images with the same (short) hash can be constructed: the second must
+/// not replace the first, which may already be approved and worn.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_hash_collision_does_not_replace_the_image(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let first = upload(&srv, &alice, "frame", 1).await;
+    // Pretend the stored image is a different one with this hash.
+    let key = format!("decorations/{}", first.hash);
+    let other = png(2);
+    srv.state
+        .storage
+        .put(&key, other.clone().into(), "application/octet-stream")
+        .await
+        .unwrap();
+    let (status, body) = try_upload(&srv, &alice, "frame", "x", png(1)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_image");
+    let stored = srv.state.storage.get_bytes(&key, 10_000).await.unwrap();
+    assert_eq!(stored, other);
+
+    // The same image again is fine, also if its file got lost.
+    srv.state.storage.delete(&key).await.unwrap();
+    for _ in 0..2 {
+        let (status, _) = try_upload(&srv, &alice, "frame", "x", png(1)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(image_status(&srv, &first.hash).await, StatusCode::OK);
+    }
+}
+
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn gallery_review_and_withdrawal(db: PgPool) {
     let srv = spawn(db).await;

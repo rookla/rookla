@@ -29,7 +29,9 @@ starts:
 - LiveKit (optional) with generated keys, finding its public address via
   STUN.
 
-Open the domain and register the operator account first. Settings can be
+Then create an invite for the operator account with
+`cd /opt/rookla && docker compose exec rookla rookla-server invite`, open the
+printed link and register the operator's username. Settings can be
 passed as variables for unattended installs
 (`ROOKLA_DOMAIN=chat.example.org ROOKLA_ADMIN=alice sh install.sh --yes`).
 Running the script again keeps `.env` and updates files and images.
@@ -166,7 +168,11 @@ network so it can't be reached around the proxy.
   registration with the code filled in.
 - `ROOKLA_ADMINS=alice,bob` makes these local users operators: they see
   escalated reports, can suspend accounts, set storage quotas, delete
-  communities and read the operator audit log.
+  communities and read the operator audit log. The names can only be
+  registered with an invite from `rookla-server invite` on the server,
+  whatever the registration mode; invites from the admin panel don't work
+  for them. Don't pass such an invite on to people you don't trust while
+  one of the names is still free.
 - Operators can export report numbers per period in the admin panel
   ("Transparency") for transparency reporting.
 

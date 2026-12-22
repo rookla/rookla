@@ -428,6 +428,57 @@ async fn role_assignment_counts_inherited_permissions(db: PgPool) {
     );
 }
 
+/// Deleting a role that denies something gives it back to its members, so
+/// a lower-ranked MANAGE_ROLES member may only do it where they have it too.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deleting_a_role_does_not_escalate(db: PgPool) {
+    let s = setup(db).await;
+    let muted = s.role("muted", NONE, &[&s.carol]).await;
+    let other = s.role("other", NONE, &[]).await;
+    let mods = s.role("mods", Permissions::MANAGE_ROLES, &[&s.bob]).await;
+    s.order(&[&muted, &other, &mods]).await;
+    for role in [&muted, &other, &mods] {
+        s.set(&s.cat_path(role.id), NONE, SEND).await;
+    }
+    let role_path = |role: &Role| format!("/guilds/{}/roles/{}", s.gid, role.id);
+
+    let (status, body) = s
+        .srv
+        .call(Method::DELETE, &role_path(&muted), Some(&s.bob.token), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "role_deletion_grants_channel_permissions");
+    assert!(!s.perms(&s.carol, &s.one).await.unwrap().has(SEND));
+
+    // Nobody has this one, so nobody gains anything.
+    assert_eq!(
+        s.status(&s.bob, Method::DELETE, &role_path(&other), None)
+            .await,
+        204
+    );
+
+    // The same with the deny on a single channel.
+    s.set(&s.cat_path(muted.id), NONE, NONE).await;
+    s.set(&s.cat_path(mods.id), NONE, NONE).await;
+    let in_one = |role: &Role| format!("/channels/{}/overwrites/{}", s.one.id, role.id);
+    s.set(&in_one(&muted), NONE, SEND).await;
+    s.set(&in_one(&mods), NONE, SEND).await;
+    assert_eq!(
+        s.status(&s.bob, Method::DELETE, &role_path(&muted), None)
+            .await,
+        403
+    );
+
+    // Bob may send there himself: fine.
+    s.set(&in_one(&mods), NONE, NONE).await;
+    assert_eq!(
+        s.status(&s.bob, Method::DELETE, &role_path(&muted), None)
+            .await,
+        204
+    );
+    assert!(s.perms(&s.carol, &s.one).await.unwrap().has(SEND));
+}
+
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]
 async fn moving_channels_changes_what_they_inherit(db: PgPool) {
     let s = setup(db).await;

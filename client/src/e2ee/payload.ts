@@ -142,13 +142,18 @@ export interface DisplayMessage {
   edited: boolean;
   /** Why `body` is missing: `pending` (not decrypted yet) or an error code. */
   problem?: string;
+  /**
+   * Sent without encryption: `before` the first encrypted message, or
+   * `after` it, which only a misbehaving server can produce.
+   */
+  plaintext?: "before" | "after";
   /** What a report needs to prove `body`: the message it came from and its franking key. */
   franking?: { message: Id; key: string };
 }
 
 /**
  * Builds the visible message list of a channel. Plaintext messages are
- * shown as they are. For encrypted ones, commits are hidden, edits are
+ * shown as they are and marked as such. For encrypted ones, commits are hidden, edits are
  * applied to their target (only from the same user) and hidden, and a
  * message whose MLS sender differs from the author the server claims is
  * flagged instead of shown, as is one whose franking tag doesn't match
@@ -160,13 +165,20 @@ export function resolveMessages(
 ): DisplayMessage[] {
   const out: DisplayMessage[] = [];
   const index = new Map<Id, number>();
+  let encryptedBefore = false;
   for (const message of items) {
     const enc = message.encrypted;
     if (!enc) {
       index.set(message.id, out.length);
-      out.push({ message, body: message.content, edited: message.edited_at !== null });
+      out.push({
+        message,
+        body: message.content,
+        edited: message.edited_at !== null,
+        plaintext: encryptedBefore ? "after" : "before",
+      });
       continue;
     }
+    encryptedBefore = true;
     if (enc.kind === "commit") continue;
     const d = decrypted(message.id);
     if (!d || (!d.payload && !d.error)) {

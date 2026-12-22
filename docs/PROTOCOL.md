@@ -123,6 +123,12 @@ existence is not revealed.
   registration invite code (403 `registration_invite_required` /
   `invalid_registration_invite`). A use is only counted when the account is
   created. Invite links have the form `https://<web client>/?invite=<code>`.
+- The names in `ROOKLA_ADMINS` carry operator rights, so in every mode,
+  also `open` and `closed`, they can only be registered with an invite made
+  on the server itself (`rookla-server invite`), not with one of an operator
+  or member (403 `operator_invite_required`).
+- A login whose account changes while it is checked (new password,
+  suspension, two-factor authentication turned on) is refused.
 - Member invites: operators can let members invite people while
   registration is invite-only (`/admin/member-invites`). Members then create
   single-use invites (`/registration-invites`, up to 30 days, at most
@@ -311,7 +317,10 @@ For a category the editor needs the bits in the category and in every
 channel that inherits the change (403 `category_changes_channels`). Moving
 a channel between categories that pass on different permissions counts as
 such an edit too: it needs MANAGE_ROLES and follows the same rules (403
-`move_changes_permissions`).
+`move_changes_permissions`). Giving or taking a role, or deleting it, must
+not give a member channel permissions the editor lacks there (403
+`role_grants_channel_permissions`,
+`role_deletion_grants_channel_permissions`).
 Guild channels carry their `overwrites` and the receiving user's
 `my_permissions`; channels without VIEW_CHANNELS are omitted entirely.
 
@@ -483,7 +492,9 @@ A `Decoration` is `{id, kind, name, hash, status, creator?, builtin?,
 review_note?, users}` with `status` `private`, `pending`, `published` or
 `rejected`. Servers start with a built-in set (`builtin` is its stable name,
 for translation); one that is removed doesn't come back. An image is deleted
-once no decoration and no local user refers to it. Decisions are in the
+once no decoration and no local user refers to it. An upload whose hash
+belongs to a different image is refused (400 `invalid_image`), so an
+approved image can't be swapped. Decisions are in the
 operator audit log. Clients show animated images still until pointed at.
 
 Storage is the local disk (`ROOKLA_STORAGE_PATH`) or an S3-compatible
