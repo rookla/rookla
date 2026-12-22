@@ -63,18 +63,38 @@ export const channelDeviceQuery = (api: ApiClient, channelId: Id) =>
 export const channelDevices = (api: ApiClient, channelId: Id) =>
   channelDeviceQuery(api, channelId).then((r) => r.devices);
 
-export const claimKeyPackages = (
+/** Users a server accepts per claim (rookla-proto `e2ee::limits`). */
+const USERS_PER_QUERY = 10;
+
+/**
+ * Claims a key package for every device of the given participants (all if
+ * empty). Many users take several requests; if a later one fails, the
+ * packages claimed so far are returned, as they can't be claimed again.
+ */
+export async function claimKeyPackages(
   api: ApiClient,
   channelId: Id,
   exclude: DeviceRef | null,
   users: string[] = [],
-) =>
-  api
-    .request<{ key_packages: ClaimedKeyPackage[] }>("POST", `/channels/${channelId}/mls/claim`, {
-      users,
-      exclude_device: exclude,
-    })
-    .then((r) => r.key_packages);
+): Promise<ClaimedKeyPackage[]> {
+  const claimed: ClaimedKeyPackage[] = [];
+  let from = 0;
+  do {
+    try {
+      const res = await api.request<{ key_packages: ClaimedKeyPackage[] }>("POST", `/channels/${channelId}/mls/claim`, {
+        users: users.slice(from, from + USERS_PER_QUERY),
+        exclude_device: exclude,
+      });
+      claimed.push(...res.key_packages);
+    } catch (err) {
+      if (!claimed.length) throw err;
+      console.warn("[e2ee] not all key packages could be claimed", err);
+      break;
+    }
+    from += USERS_PER_QUERY;
+  } while (from < users.length);
+  return claimed;
+}
 
 export interface CommitBody {
   commit: string;

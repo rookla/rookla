@@ -95,7 +95,8 @@ interface E2eeState {
   decrypted: Record<Key, Decrypted>;
   /** Setup state of encrypted channels by channel key. */
   channels: Record<Key, { status: ChannelStatus; error?: string; joinedAt?: Id }>;
-  backup: { info: BackupInfo | null; hasKey: boolean };
+  /** `full`: the server refused the last upload because of the quota. */
+  backup: { info: BackupInfo | null; hasKey: boolean; full?: boolean };
   /** Signature keys the user verified, by contact handle. */
   verified: Record<string, string[]>;
   /** Current device signature keys per channel, by user handle. */
@@ -1687,7 +1688,10 @@ async function flushBackup(): Promise<boolean> {
     bytes += data.length;
   }
   try {
-    if (entries.length) await rest.uploadBackup(c.home, info.version, entries);
+    if (entries.length) {
+      await rest.uploadBackup(c.home, info.version, entries);
+      if (ctx === c) setBackupFull(false);
+    }
   } catch (err) {
     if (ctx !== c) return false;
     if (err instanceof ApiError && err.status === 413 && batch.length > 1) {
@@ -1702,6 +1706,11 @@ async function flushBackup(): Promise<boolean> {
       err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
     if (permanent) {
       console.warn("[e2ee] backup upload refused", err);
+      if (err.code === "backup_full") {
+        // The rest won't fit either; the settings tell the user.
+        pendingBackup.length = 0;
+        setBackupFull(true);
+      }
     } else {
       pendingBackup.unshift(...batch);
       backupFailures++;
@@ -1713,6 +1722,11 @@ async function flushBackup(): Promise<boolean> {
   backupFailures = 0;
   if (pendingBackup.length) scheduleBackup(500);
   return true;
+}
+
+function setBackupFull(full: boolean) {
+  if (!!useE2ee.getState().backup.full === full) return;
+  useE2ee.setState((s) => ({ backup: { ...s.backup, full } }));
 }
 
 /** Uploads every locally known decrypted message to the backup. */

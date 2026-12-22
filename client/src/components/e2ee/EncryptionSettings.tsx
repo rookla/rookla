@@ -157,7 +157,11 @@ function Backup() {
       )}
       {backup.info && backup.hasKey && (
         <>
-          <p className="ok small">{t("e2ee.backupActive")}</p>
+          {backup.full ? (
+            <p className="warning small">{t("e2ee.backupFull")}</p>
+          ) : (
+            <p className="ok small">{t("e2ee.backupActive")}</p>
+          )}
           <div className="actions start">
             <button type="button" className="secondary" onClick={() => void currentRecoveryKey().then(setShown)}>
               {t("e2ee.showRecoveryKey")}

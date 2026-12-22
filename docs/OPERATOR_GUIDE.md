@@ -296,6 +296,8 @@ infrastructure you control.
 - Limit usage with `ROOKLA_UPLOAD_MAX_MB`, `ROOKLA_UPLOAD_QUOTA_MB` (per
   user; operators can override per user) and `ROOKLA_STORAGE_QUOTA_GB`;
   `ROOKLA_ATTACHMENT_MAX_AGE` deletes old uploads automatically.
+- Key backups of encrypted messages are in the database, up to
+  `ROOKLA_BACKUP_QUOTA_MB` per user (default 256).
 - Image metadata (location, camera) is removed from unencrypted uploads.
 
 ## Monitoring

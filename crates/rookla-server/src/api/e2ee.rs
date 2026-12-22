@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path, Query, State};
@@ -24,6 +25,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ed25519_dalek::Signer;
+use futures_util::{stream, StreamExt};
 use rookla_e2ee::inspect;
 use rookla_proto::api::Channel;
 use rookla_proto::e2ee::{
@@ -36,6 +38,7 @@ use rookla_proto::e2ee::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Snowflake, UserId};
+use serde::de::DeserializeOwned;
 use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
@@ -43,7 +46,7 @@ use super::{channel_access, load_channel, ChannelAccess, ChannelRow, KIND_DM, KI
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
-use crate::federation::s2s;
+use crate::federation::{http, s2s};
 use crate::state::{db_id, sf, AppState, UserRow};
 
 /// `messages.mls_kind` values.
@@ -182,7 +185,7 @@ pub fn spawn_background(state: Arc<AppState>) {
             Ok(n) => tracing::info!(removed = n, "removed key packages signed by a revoked key"),
             Err(e) => tracing::warn!(error = %e.message, "key package check failed"),
         }
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        let mut tick = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
         loop {
             tick.tick().await;
             match purge_expired(&state).await {
@@ -440,12 +443,6 @@ async fn upload_key_packages(
     if req.key_packages.len() > limits::KEY_PACKAGES_PER_UPLOAD {
         return Err(bad("too_many_key_packages", "too many key packages"));
     }
-    if device.key_packages as usize + req.key_packages.len() > limits::KEY_PACKAGES_MAX {
-        return Err(bad(
-            "too_many_key_packages",
-            "the device has enough key packages",
-        ));
-    }
     // Every package must carry exactly this device's certificate and key.
     let certificate = parse_certificate(&device.certificate)?;
     let identity = rookla_e2ee::cert::to_identity(&certificate);
@@ -477,13 +474,32 @@ async fn upload_key_packages(
         check(data, true)?;
     }
 
+    // Uploads of one device take turns (row lock), so two of them can't both
+    // pass the count or replace the last-resort package at once.
     let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT 1 FROM devices WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(db_id(device_id))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::not_found("device"))?;
     sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM key_packages k WHERE k.device_id = $1 AND NOT k.last_resort AND NOT ({FRESH})"
     )))
     .bind(db_id(device_id))
     .execute(&mut *tx)
     .await?;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM key_packages WHERE device_id = $1 AND NOT last_resort",
+    )
+    .bind(db_id(device_id))
+    .fetch_one(&mut *tx)
+    .await?;
+    if stored as usize + req.key_packages.len() > limits::KEY_PACKAGES_MAX {
+        return Err(bad(
+            "too_many_key_packages",
+            "the device has enough key packages",
+        ));
+    }
     for data in &req.key_packages {
         sqlx::query("INSERT INTO key_packages (device_id, data) VALUES ($1, $2)")
             .bind(db_id(device_id))
@@ -512,28 +528,32 @@ async fn upload_key_packages(
 
 /// Devices of local users, by handle.
 async fn local_devices(state: &AppState, users: &[UserId]) -> ApiResult<Vec<PublicDevice>> {
-    let mut out = Vec::new();
-    for user in users {
-        if user.server_name() != state.config.server_name {
-            continue;
-        }
-        let certs: Vec<String> = sqlx::query_scalar(
-            "SELECT d.certificate FROM devices d JOIN users u ON u.id = d.user_id
-             WHERE u.username = $1 AND u.home_server IS NULL ORDER BY d.id",
-        )
-        .bind(user.localpart())
-        .fetch_all(&state.db)
-        .await?;
-        for cert in certs {
-            let certificate = parse_certificate(&cert)?;
-            let payload: DeviceCertificatePayload =
-                serde_json::from_str(&certificate.payload).map_err(|_| ApiError::internal())?;
-            out.push(PublicDevice {
-                user: user.clone(),
-                device_id: payload.device_id,
-                certificate,
-            });
-        }
+    let names: Vec<&str> = users
+        .iter()
+        .filter(|u| u.server_name() == state.config.server_name)
+        .map(|u| u.localpart())
+        .collect();
+    let certs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT u.username, d.certificate FROM devices d JOIN users u ON u.id = d.user_id
+         WHERE u.username = ANY($1) AND u.home_server IS NULL ORDER BY u.id, d.id",
+    )
+    .bind(&names)
+    .fetch_all(&state.db)
+    .await?;
+    let mut out = Vec::with_capacity(certs.len());
+    for (name, cert) in certs {
+        let user = users
+            .iter()
+            .find(|u| u.localpart() == name && u.server_name() == state.config.server_name)
+            .ok_or_else(ApiError::internal)?;
+        let certificate = parse_certificate(&cert)?;
+        let payload: DeviceCertificatePayload =
+            serde_json::from_str(&certificate.payload).map_err(|_| ApiError::internal())?;
+        out.push(PublicDevice {
+            user: user.clone(),
+            device_id: payload.device_id,
+            certificate,
+        });
     }
     Ok(out)
 }
@@ -595,39 +615,87 @@ fn by_server(users: &[UserId]) -> BTreeMap<String, Vec<UserId>> {
     map
 }
 
-/// Devices of any users: local ones from the database, remote ones from
-/// their home servers. Unreachable servers are skipped (logged); their
-/// users are missing from `answered`.
-async fn query_devices(state: &AppState, users: &[UserId]) -> ApiResult<KeysQueryResponse> {
-    let mut out = Vec::new();
-    let mut answered = Vec::new();
-    for (server, users) in by_server(users) {
-        if server == state.config.server_name {
-            out.extend(local_devices(state, &users).await?);
-            answered.extend(users);
-            continue;
-        }
-        let req = KeysRequest {
-            users: users.clone(),
-            exclude_device: None,
-        };
-        match s2s::post::<_, KeysQueryResponse>(state, &server, "/s2s/keys/query", &req).await {
-            // Only accept devices of users of the answering server.
-            Ok(res) => {
-                out.extend(
-                    res.devices
-                        .into_iter()
-                        .filter(|d| d.user.server_name() == server && users.contains(&d.user)),
-                );
-                answered.extend(users);
+/// How long other servers get to answer a key request, all together. Well
+/// below the request timeout, so the servers that did answer still count.
+const HOME_SERVERS_TIMEOUT: Duration = Duration::from_secs(15);
+/// Home servers asked at the same time.
+const HOME_SERVERS_PARALLEL: usize = 32;
+
+/// Asks the home servers of remote users with signed requests: servers in
+/// parallel, the users of one server in batches of
+/// [`limits::USERS_PER_QUERY`]. A server that fails or takes too long is
+/// skipped (logged) from that batch on. Returns each answer with its server
+/// and the users it is about.
+async fn ask_home_servers<R: DeserializeOwned + Send>(
+    state: &AppState,
+    servers: BTreeMap<String, Vec<UserId>>,
+    path: &'static str,
+    exclude: Option<&DeviceRef>,
+    max_response: usize,
+) -> Vec<(String, Vec<UserId>, R)> {
+    let deadline = tokio::time::Instant::now() + HOME_SERVERS_TIMEOUT;
+    let mut requests = Vec::with_capacity(servers.len());
+    for (server, users) in servers {
+        requests.push(async move {
+            let mut answers = Vec::new();
+            for batch in users.chunks(limits::USERS_PER_QUERY) {
+                let req = KeysRequest {
+                    users: batch.to_vec(),
+                    exclude_device: exclude.filter(|e| e.user.server_name() == server).cloned(),
+                };
+                let answer = tokio::time::timeout_at(
+                    deadline,
+                    s2s::post_limited::<_, R>(state, &server, path, &req, max_response),
+                )
+                .await;
+                match answer {
+                    Ok(Ok(res)) => answers.push((server.clone(), req.users, res)),
+                    Ok(Err(err)) => {
+                        tracing::warn!(%server, %path, code = err.code, "key request failed");
+                        break;
+                    }
+                    Err(_) => {
+                        tracing::warn!(%server, %path, "key request took too long");
+                        break;
+                    }
+                }
             }
-            Err(err) => tracing::warn!(%server, code = err.code, "device query failed"),
-        }
+            answers
+        });
     }
-    Ok(KeysQueryResponse {
-        devices: out,
-        answered,
-    })
+    stream::iter(requests)
+        .buffer_unordered(HOME_SERVERS_PARALLEL)
+        .concat()
+        .await
+}
+
+/// Devices of any users: local ones from the database, remote ones from
+/// their home servers. Unreachable servers are skipped; their users are
+/// missing from `answered`.
+async fn query_devices(state: &AppState, users: &[UserId]) -> ApiResult<KeysQueryResponse> {
+    let mut servers = by_server(users);
+    let mut answered = servers
+        .remove(&state.config.server_name)
+        .unwrap_or_default();
+    let mut devices = local_devices(state, &answered).await?;
+    let answers = ask_home_servers::<KeysQueryResponse>(
+        state,
+        servers,
+        "/s2s/keys/query",
+        None,
+        http::MAX_RESPONSE_BYTES,
+    )
+    .await;
+    for (server, users, res) in answers {
+        // Only accept devices of users of the answering server.
+        devices.extend(
+            res.devices
+                .into_iter()
+                .filter(|d| d.user.server_name() == server && users.contains(&d.user)),
+        );
+        answered.extend(users);
+    }
+    Ok(KeysQueryResponse { devices, answered })
 }
 
 async fn claim_keys(
@@ -635,32 +703,25 @@ async fn claim_keys(
     users: &[UserId],
     exclude: Option<&DeviceRef>,
 ) -> ApiResult<Vec<ClaimedKeyPackage>> {
-    let mut out = Vec::new();
-    for (server, users) in by_server(users) {
-        if server == state.config.server_name {
-            out.extend(local_claim(state, &users, exclude).await?);
-            continue;
-        }
-        let req = KeysRequest {
-            users: users.clone(),
-            exclude_device: exclude.filter(|e| e.user.server_name() == server).cloned(),
-        };
-        let res = s2s::post_limited::<_, KeysClaimResponse>(
-            state,
-            &server,
-            "/s2s/keys/claim",
-            &req,
-            limits::KEY_CLAIM_RESPONSE_BYTES_MAX,
-        )
-        .await;
-        match res {
-            Ok(res) => out.extend(
-                res.key_packages
-                    .into_iter()
-                    .filter(|k| k.user.server_name() == server && users.contains(&k.user)),
-            ),
-            Err(err) => tracing::warn!(%server, code = err.code, "key claim failed"),
-        }
+    let mut servers = by_server(users);
+    let local = servers
+        .remove(&state.config.server_name)
+        .unwrap_or_default();
+    let mut out = local_claim(state, &local, exclude).await?;
+    let answers = ask_home_servers::<KeysClaimResponse>(
+        state,
+        servers,
+        "/s2s/keys/claim",
+        exclude,
+        limits::KEY_CLAIM_RESPONSE_BYTES_MAX,
+    )
+    .await;
+    for (server, users, res) in answers {
+        out.extend(
+            res.key_packages
+                .into_iter()
+                .filter(|k| k.user.server_name() == server && users.contains(&k.user)),
+        );
     }
     Ok(out)
 }
@@ -849,9 +910,11 @@ async fn s2s_keys_request(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> ApiResult<KeysRequest> {
-    state.rate_limit(&format!("s2s-ip:{ip}"), state.config.limits.federation)?;
+    // Own buckets: a large channel takes many of these requests, which must
+    // not use up the limit for DMs and notifications.
+    state.rate_limit(&format!("s2s-keys-ip:{ip}"), state.config.limits.keys)?;
     let origin = s2s::verify(state, method, uri.path(), headers, body).await?;
-    state.rate_limit(&format!("s2s:{origin}"), state.config.limits.federation)?;
+    state.rate_limit(&format!("s2s-keys:{origin}"), state.config.limits.keys)?;
     let req: KeysRequest =
         serde_json::from_slice(body).map_err(|_| bad("invalid_body", "invalid keys request"))?;
     if req.users.len() > limits::USERS_PER_QUERY
@@ -1398,6 +1461,25 @@ async fn delete_backup(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What one entry counts towards the backup quota, in bytes: its text plus a
+/// flat amount for the row, so tiny entries aren't free. The migration that
+/// added `key_backups.bytes` uses the same formula.
+const BACKUP_ENTRY_SIZE: &str = "(octet_length(data) + octet_length(server) + 100)::BIGINT";
+
+/// Locks a user's backup until the transaction ends, so `bytes` stays the
+/// sum of its entries. Returns its version and size.
+async fn lock_backup(
+    conn: &mut sqlx::PgConnection,
+    me: Snowflake,
+) -> ApiResult<Option<(i64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT version, bytes FROM key_backups WHERE user_id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(db_id(me))
+    .fetch_optional(conn)
+    .await?)
+}
+
 async fn upload_backup_entries(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -1413,31 +1495,54 @@ async fn upload_backup_entries(
             .map_err(|_| bad("invalid_field", "invalid server name"))?;
     }
     let mut tx = state.db.begin().await?;
-    let version: Option<i64> =
-        sqlx::query_scalar("SELECT version FROM key_backups WHERE user_id = $1 FOR SHARE")
-            .bind(db_id(me))
-            .fetch_optional(&mut *tx)
-            .await?;
-    if version != Some(db_id(req.version)) {
-        return Err(ApiError::conflict(
-            "backup_version",
-            "the backup was replaced; reload it",
-        ));
-    }
+    let bytes = match lock_backup(&mut tx, me).await? {
+        Some((version, bytes)) if version == db_id(req.version) => bytes,
+        _ => {
+            return Err(ApiError::conflict(
+                "backup_version",
+                "the backup was replaced; reload it",
+            ))
+        }
+    };
+    let mut added = 0i64;
     for entry in &req.entries {
-        sqlx::query(
-            "INSERT INTO backup_entries (user_id, server, channel_id, message_id, data)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (user_id, server, channel_id, message_id) DO UPDATE SET data = EXCLUDED.data",
-        )
+        // `old` still sees the row as it was before the upsert.
+        added += sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+            "WITH old AS (
+                 SELECT {BACKUP_ENTRY_SIZE} AS size FROM backup_entries
+                 WHERE user_id = $1 AND server = $2 AND channel_id = $3 AND message_id = $4
+             ), new AS (
+                 INSERT INTO backup_entries (user_id, server, channel_id, message_id, data)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id, server, channel_id, message_id)
+                 DO UPDATE SET data = EXCLUDED.data
+                 RETURNING {BACKUP_ENTRY_SIZE} AS size
+             )
+             SELECT (SELECT size FROM new) - COALESCE((SELECT size FROM old), 0)"
+        )))
         .bind(db_id(me))
         .bind(&entry.server)
         .bind(db_id(entry.channel_id))
         .bind(db_id(entry.message_id))
         .bind(&entry.data)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
     }
+    // Replacing entries with smaller ones is always possible, also when the
+    // quota was lowered. Not 413: clients take that for a batch to split.
+    let full = state
+        .config
+        .uploads
+        .backup_quota
+        .is_some_and(|quota| (bytes + added).max(0) as u64 > quota);
+    if full && added > 0 {
+        return Err(ApiError::conflict("backup_full", "your key backup is full"));
+    }
+    sqlx::query("UPDATE key_backups SET bytes = bytes + $2 WHERE user_id = $1")
+        .bind(db_id(me))
+        .bind(added)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1454,16 +1559,26 @@ async fn delete_backup_entries(
         return Err(bad("too_many_entries", "too many backup entries"));
     }
     let ids: Vec<i64> = req.message_ids.iter().map(|id| db_id(*id)).collect();
-    sqlx::query(
-        "DELETE FROM backup_entries
-         WHERE user_id = $1 AND server = $2 AND channel_id = $3 AND message_id = ANY($4)",
-    )
+    let mut tx = state.db.begin().await?;
+    if lock_backup(&mut tx, me).await?.is_none() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    sqlx::query(AssertSqlSafe(format!(
+        "WITH gone AS (
+             DELETE FROM backup_entries
+             WHERE user_id = $1 AND server = $2 AND channel_id = $3 AND message_id = ANY($4)
+             RETURNING {BACKUP_ENTRY_SIZE} AS size
+         )
+         UPDATE key_backups SET bytes = bytes - COALESCE((SELECT sum(size) FROM gone), 0)::BIGINT
+         WHERE user_id = $1"
+    )))
     .bind(db_id(me))
     .bind(&req.server)
     .bind(db_id(req.channel_id))
     .bind(&ids)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

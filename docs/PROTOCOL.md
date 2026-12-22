@@ -725,6 +725,7 @@ address).
 | federation session (`/federation/session`) | client IP | 60/60 |
 | federation token (`/federation/token`) | user | 60/60 |
 | server-to-server (`/s2s/*`) | client IP before, origin server after signature check | 60/60 |
+| server-to-server key requests (`/s2s/keys/*`) | the same, counted separately | 120/60 |
 | voice join token | user | 20/60 |
 | E2EE (devices, key packages, commits, backup) | user | 120/60 |
 | gateway connection attempts | client IP | 30/60 |
@@ -839,7 +840,7 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 | GET  | `/channels/{id}/mls` | `{group_id, epoch, group_info}`; `epoch` null until created |
 | GET  | `/channels/{id}/mls/members` | handles allowed in the group |
 | POST | `/channels/{id}/mls/devices` | `{users: []}` → `{devices, answered}`: participants' devices (remote ones via S2S) and the users whose home server answered |
-| POST | `/channels/{id}/mls/claim` | `{users, exclude_device}` → one key package per device |
+| POST | `/channels/{id}/mls/claim` | `{users, exclude_device}` → one key package per device; `users`: at most 10, or empty for all participants |
 | POST | `/channels/{id}/mls/commit` | `{commit, group_info, welcome?, welcome_recipients[], device_id}` |
 | POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
 | GET  | `/channels/{id}/messages?after=<id>` | log oldest first, for catching up |
@@ -950,7 +951,7 @@ current devices on first use.
 | Method | Path | Notes |
 |--------|------|-------|
 | GET/PUT/DELETE | `/users/@me/backup` | `PUT {key_check}` starts a new backup (old entries are deleted) |
-| PUT | `/users/@me/backup/entries` | `{version, entries: [{server, channel_id, message_id, data}]}` (max 100) |
+| PUT | `/users/@me/backup/entries` | `{version, entries: [{server, channel_id, message_id, data}]}` (max 100). 409 `backup_version` if the backup was replaced, `backup_full` if it would exceed the quota (then nothing is stored) |
 | GET | `/users/@me/backup/entries?server=&channel_id=&before=&limit=` | newest first |
 | DELETE | `/users/@me/backup/entries` | `{server, channel_id, message_ids}` (max 100): drop copies of deleted messages, no key needed |
 
@@ -960,13 +961,19 @@ its verified sender, sealed with XChaCha20-Poly1305; the associated data
 binds it to server, channel and message id. `key_check` is the first 16
 bytes of `SHA-256("rookla-backup-check-v1\0" || key)`.
 
+A backup may take up `ROOKLA_BACKUP_QUOTA_MB` (default 256 MB, `off` =
+unlimited); each entry counts its `data` and `server` plus 100 bytes.
+Replacing entries with smaller ones works even when it is full.
+
 ### Federation
 
 Remote users' devices and key packages stay on their home server. The
 hosting server fetches them with signed `POST /s2s/keys/query` and
 `POST /s2s/keys/claim` (`{users, exclude_device}`, only users of the
-receiving server, max 10). Remote participants talk to the hosting server
-with their federated session as for plaintext DMs.
+receiving server, max 10; more users take several requests). It asks all
+servers at once and waits at most 15 seconds: users of servers that didn't
+answer by then are missing from `answered`. Remote participants talk to the
+hosting server with their federated session as for plaintext DMs.
 
 ### Message franking
 

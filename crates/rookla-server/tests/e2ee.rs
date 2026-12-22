@@ -1752,3 +1752,262 @@ async fn unused_welcomes_are_cleaned_up(db: PgPool) {
         .unwrap();
     assert_eq!(left().await, vec![2]);
 }
+
+/// Lets someone see a guild's channels at `srv` without joining through an
+/// invite. Users of other servers get their local row this way.
+async fn add_member(db: &PgPool, gid: &str, id: i64, name: &str, home: Option<&str>) {
+    sqlx::query(
+        "INSERT INTO users (id, username, home_server, display_name) VALUES ($1, $2, $3, $2)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(home)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO members (guild_id, user_id) VALUES ($1, $2)")
+        .bind(gid.parse::<i64>().unwrap())
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// A guild with an encrypted channel.
+async fn encrypted_channel(srv: &TestServer, owner: &Session) -> (String, Channel) {
+    let guild: Value = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &owner.token,
+            Some(json!({"name": "G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild["id"].as_str().unwrap().to_owned();
+    let channel: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{gid}/channels"),
+            &owner.token,
+            Some(json!({"name": "secret"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let channel: Channel = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/encryption", channel.id),
+            &owner.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    (gid, channel)
+}
+
+/// A server accepts only so many users per key request: the hosting server
+/// has to split larger lists.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn many_users_of_one_remote_server(db: PgPool) {
+    let db_b = second_database(&db, "many").await;
+    let a = spawn(db.clone()).await;
+    let b = spawn(db_b).await;
+    let alice = a.register("alice").await;
+    let (gid, channel) = encrypted_channel(&a, &alice).await;
+    let count = rookla_proto::e2ee::limits::USERS_PER_QUERY + 2;
+    for i in 0..count {
+        let name = format!("user{i}");
+        let user = b.register(&name).await;
+        device(&b, &user, "phone").await;
+        add_member(&db, &gid, 1000 + i as i64, &name, Some(&b.server_name)).await;
+    }
+
+    let queried: KeysQueryResponse = a
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/devices", channel.id),
+            &alice.token,
+            Some(json!({"users": []})),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(queried.devices.len(), count);
+    // Alice has no device, but her list is complete too.
+    assert_eq!(queried.answered.len(), count + 1);
+    let claimed: KeysClaimResponse = a
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", channel.id),
+            &alice.token,
+            Some(json!({"users": []})),
+            StatusCode::OK,
+        )
+        .await;
+    let users: std::collections::HashSet<_> =
+        claimed.key_packages.iter().map(|k| &k.user).collect();
+    assert_eq!(users.len(), count);
+}
+
+/// Servers that accept connections but never answer don't add up to a
+/// timeout of the whole request, and the others' devices are still listed.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn silent_servers_dont_block_key_queries(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    device(&srv, &alice, "laptop").await;
+    let (gid, channel) = encrypted_channel(&srv, &alice).await;
+    let mut silent = Vec::new();
+    for i in 0..4 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let name = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        add_member(&db, &gid, 1000 + i, "bob", Some(&name)).await;
+        silent.push(listener);
+    }
+    let started = std::time::Instant::now();
+    let res: KeysQueryResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/devices", channel.id),
+            &alice.token,
+            Some(json!({"users": []})),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert_eq!(res.devices.len(), 1);
+    assert_eq!(res.answered.len(), 1);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn parallel_uploads_respect_the_key_package_limit(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let mut client = device(&srv, &alice, "laptop").await;
+    let max = rookla_proto::e2ee::limits::KEY_PACKAGES_MAX as i64;
+    // Leave room for one more upload of five.
+    sqlx::query(
+        "INSERT INTO key_packages (device_id, data) SELECT $1, 'x' FROM generate_series(1, $2)",
+    )
+    .bind(client.device.id.to_string().parse::<i64>().unwrap())
+    .bind(max - 3 - 5)
+    .execute(&db)
+    .await
+    .unwrap();
+    let uploads: Vec<Value> = (0..4)
+        .map(|_| {
+            json!({
+                "key_packages": client.mls.key_packages(5, false, 0).unwrap(),
+                "last_resort": client.mls.key_packages(1, true, 0).unwrap()[0],
+            })
+        })
+        .collect();
+    let path = format!("/users/@me/devices/{}/key-packages", client.device.id);
+    let results = futures_util::future::join_all(
+        uploads
+            .into_iter()
+            .map(|body| srv.call(Method::POST, &path, Some(&alice.token), Some(body))),
+    )
+    .await;
+    let accepted = results.iter().filter(|(s, _)| *s == StatusCode::OK).count();
+    assert_eq!(accepted, 1, "{results:?}");
+    assert!(results
+        .iter()
+        .all(|(s, _)| *s == StatusCode::OK || *s == StatusCode::BAD_REQUEST));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM key_packages WHERE NOT last_resort")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, max);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn key_backup_quota(db: PgPool) {
+    let srv = spawn_with(db.clone(), |c| c.uploads.backup_quota = Some(10_000)).await;
+    let alice = srv.register("alice").await;
+    let start = || async {
+        let backup: BackupInfo = srv
+            .ok(
+                Method::PUT,
+                "/users/@me/backup",
+                &alice.token,
+                Some(json!({"key_check": rookla_e2ee::BackupKey::from_bytes([3; 32]).key_check()})),
+                StatusCode::OK,
+            )
+            .await;
+        backup.version
+    };
+    let version = start().await;
+    let put = |version: Snowflake, entries: Vec<(&'static str, usize)>| {
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .map(|(id, size)| {
+                json!({"server": "a.test", "channel_id": "5", "message_id": id,
+                       "data": "A".repeat(size)})
+            })
+            .collect();
+        let (srv, token) = (&srv, &alice.token);
+        async move {
+            let (status, body) = srv
+                .call(
+                    Method::PUT,
+                    "/users/@me/backup/entries",
+                    Some(token),
+                    Some(json!({"version": version, "entries": entries})),
+                )
+                .await;
+            (status, body["code"].as_str().unwrap_or("").to_owned())
+        }
+    };
+    // The counter always matches the entries.
+    let size = || async {
+        let (counted, actual): (i64, i64) = sqlx::query_as(
+            "SELECT b.bytes, (SELECT COALESCE(sum(octet_length(data) + octet_length(server) + 100), 0)
+                              FROM backup_entries e WHERE e.user_id = b.user_id)::BIGINT
+             FROM key_backups b",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(counted, actual);
+        counted
+    };
+    let ok = (StatusCode::NO_CONTENT, String::new());
+    let full = (StatusCode::CONFLICT, "backup_full".to_owned());
+
+    assert_eq!(put(version, vec![("1", 4000), ("2", 4000)]).await, ok);
+    assert_eq!(size().await, 8212);
+    // Too much: nothing of the batch is stored.
+    assert_eq!(put(version, vec![("3", 100), ("4", 4000)]).await, full);
+    assert_eq!(size().await, 8212);
+    // Replacing an entry counts the difference, also twice in one batch.
+    assert_eq!(put(version, vec![("1", 4500), ("1", 5000)]).await, ok);
+    assert_eq!(size().await, 9212);
+    assert_eq!(put(version, vec![("1", 1000)]).await, ok);
+    assert_eq!(size().await, 5212);
+
+    // Uploads at the same time can't share the free space.
+    let results = futures_util::future::join_all(
+        ["5", "6", "7", "8"].map(|id| put(version, vec![(id, 4000)])),
+    )
+    .await;
+    assert_eq!(results.iter().filter(|r| **r == ok).count(), 1);
+    assert_eq!(size().await, 9318);
+
+    // Deleting entries makes room, unknown ones don't.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            "/users/@me/backup/entries",
+            Some(&alice.token),
+            Some(json!({"server": "a.test", "channel_id": "5", "message_ids": ["2", "99"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(size().await, 5212);
+
+    // So does a new backup.
+    let version = start().await;
+    assert_eq!(size().await, 0);
+    assert_eq!(put(version, vec![("1", 9000)]).await, ok);
+}

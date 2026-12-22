@@ -416,6 +416,34 @@ describe("key backup", () => {
     expect(uploadsOf("9")).toHaveLength(1);
   });
 
+  it("says when the backup is full, and when it no longer is", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // More than one batch: the rest isn't tried once the backup is full.
+    for (let id = 100; id < 250; id++) {
+      disk.set(`${ACCOUNT}:msg:${channelKey}|${id}`, {
+        sender: { user: "bob:chat.test", device_id: "3" },
+        payload: { v: 1, type: "text", body: "hi" },
+      });
+    }
+    let refused = 0;
+    vi.mocked(rest.uploadBackup).mockImplementation(async (_api, _version, entries) => {
+      if (entries.length < 100) return;
+      refused++;
+      throw new ApiError(409, "backup_full", "full");
+    });
+    const full = () => e2ee.useE2ee.getState().backup.full;
+    await startWithBackup();
+    await vi.waitFor(() => expect(full()).toBe(true));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refused).toBe(1);
+    expect(full()).toBe(true);
+
+    vi.mocked(rest.uploadBackup).mockImplementation(async () => {});
+    await e2ee.setupBackup();
+    await vi.waitFor(() => expect(uploadsOf("249")).not.toHaveLength(0));
+    expect(full()).toBeFalsy();
+  });
+
   it("splits a batch the server finds too large instead of dropping it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     for (const id of ["9", "10", "11", "12"]) {

@@ -303,6 +303,8 @@ const ITEMS = [
   // ---------------------------------------------------------------- M5 end-to-end encryption
   { area: "E2EE (M5)", status: "done", priority: "high", title: "Lost messages after errors in encrypted channels",
     note: "Done: network errors and unreachable home servers no longer make a device leave the group; members who joined and left meanwhile don't break it; commits without an answer stay pending until the log tells; messages and device state must be stored before anything is sent; channels catch up by themselves after an error." },
+  { area: "E2EE (M5)", status: "done", priority: "normal", title: "Encrypted channels with many users and servers",
+    note: "Done 2026-12-22. Key requests are split into batches of 10 users (client to server and server to server), so more than 10 people can be added at once and more than 10 users of one remote server work. Other servers are asked in parallel with a 15 s limit, so silent ones no longer make the request time out. Key requests between servers have their own rate limit bucket. Key backups have a quota (ROOKLA_BACKUP_QUOTA_MB, default 256; shown in the encryption settings when full). The key package limit holds for parallel uploads; device certificates are checked with strict Ed25519 verification." },
   { area: "E2EE (M5)", status: "done", priority: "normal", title: "End-to-end encrypted DMs (MLS)",
     note: "Done: OpenMLS via WebAssembly, home-server device certificates, epoch-ordered delivery service, external joins, multi-device, federation via S2S key claims, recovery-key backup, encrypted IndexedDB state, reports with reporter-supplied content." },
   { area: "E2EE (M5)", status: "done", priority: "high", title: "Encrypted guild channels (M5b)",

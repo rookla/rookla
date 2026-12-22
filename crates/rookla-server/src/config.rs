@@ -95,6 +95,9 @@ pub struct UploadConfig {
     /// Storage all attachments together may use (`ROOKLA_STORAGE_QUOTA_GB`,
     /// default unlimited).
     pub total_quota: Option<u64>,
+    /// Size of one user's end-to-end encryption key backup
+    /// (`ROOKLA_BACKUP_QUOTA_MB`, default 256; `off` = unlimited).
+    pub backup_quota: Option<u64>,
 }
 
 impl Default for UploadConfig {
@@ -105,6 +108,7 @@ impl Default for UploadConfig {
             max_age: None,
             user_quota: Some(1024 * 1024 * 1024),
             total_quota: None,
+            backup_quota: Some(256 * 1024 * 1024),
         }
     }
 }
@@ -162,6 +166,10 @@ fn uploads_from_env() -> Result<UploadConfig> {
         config.total_quota = parse_quota(&v, 1024 * 1024 * 1024)
             .context("ROOKLA_STORAGE_QUOTA_GB must be a number of GB or off")?;
     }
+    if let Ok(v) = std::env::var("ROOKLA_BACKUP_QUOTA_MB") {
+        config.backup_quota = parse_quota(&v, 1024 * 1024)
+            .context("ROOKLA_BACKUP_QUOTA_MB must be a number of MB or off")?;
+    }
     Ok(config)
 }
 
@@ -194,6 +202,7 @@ impl Config {
     /// | `ROOKLA_ATTACHMENT_MAX_AGE` | none (e.g. `1d`) |
     /// | `ROOKLA_UPLOAD_QUOTA_MB` | `1024` per user (`off`) |
     /// | `ROOKLA_STORAGE_QUOTA_GB` | none |
+    /// | `ROOKLA_BACKUP_QUOTA_MB` | `256` per user (`off`) |
     /// | `ROOKLA_RATE_LIMIT_PREVIEWS` | link previews per user |
     /// | `ROOKLA_REPORT_RETENTION` | `365d` (`off` keeps closed reports) |
     /// | `ROOKLA_REMOTE_USER_RETENTION` | `30d` (`off` keeps users of other servers) |

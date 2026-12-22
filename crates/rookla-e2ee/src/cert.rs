@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use rookla_proto::e2ee::{
     DeviceCertificate, DeviceCertificatePayload, DeviceRef, DEVICE_CERT_CONTEXT,
 };
@@ -58,8 +58,9 @@ pub fn verify(cert: &DeviceCertificate, keys: &ServerKeys) -> Result<VerifiedDev
     let public = VerifyingKey::from_bytes(&public).map_err(|_| Error::InvalidCertificate("key"))?;
     let signature =
         decode_fixed::<64>(&cert.signature).ok_or(Error::InvalidCertificate("signature"))?;
+    // Strict: no weak keys, and only one valid encoding of a signature.
     public
-        .verify(
+        .verify_strict(
             &signing_input(&cert.payload),
             &Signature::from_bytes(&signature),
         )
