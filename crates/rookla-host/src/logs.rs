@@ -10,7 +10,7 @@ use serde::Serialize;
 
 /// Lines kept in memory.
 const KEEP: usize = 2000;
-/// The log file is started anew when it is larger than this at startup.
+/// A log file larger than this is started anew; one old file is kept.
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,7 +28,48 @@ pub struct LogLine {
 struct Inner {
     lines: VecDeque<LogLine>,
     next: u64,
+    file: Option<LogFile>,
+}
+
+struct LogFile {
+    path: PathBuf,
+    /// `None` if it couldn't be opened again.
     file: Option<std::fs::File>,
+    size: u64,
+}
+
+impl LogFile {
+    fn open(path: PathBuf) -> Self {
+        rotate_if_large(&path);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self { path, file, size }
+    }
+
+    fn write(&mut self, line: &str) {
+        if self.size > MAX_FILE_BYTES {
+            // Closed first: Windows may refuse to move an open file.
+            self.file = None;
+            *self = Self::open(std::mem::take(&mut self.path));
+            // If it couldn't be moved, try again after as much again.
+            self.size = self.size.min(MAX_FILE_BYTES / 2);
+        }
+        if let Some(file) = self.file.as_mut() {
+            let _ = writeln!(file, "{line}");
+        }
+        self.size += line.len() as u64 + 1;
+    }
+}
+
+/// Moves `x.log` to `x.old.log` (replacing that) if it is large.
+pub(crate) fn rotate_if_large(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+        let _ = std::fs::rename(path, path.with_extension("old.log"));
+    }
 }
 
 /// Shared log buffer.
@@ -41,17 +82,8 @@ impl Logs {
     /// A buffer that also appends to `<dir>/host.log`.
     pub fn with_file(dir: &Path) -> Self {
         let logs = Self::default();
-        let path: PathBuf = dir.join("host.log");
         let _ = std::fs::create_dir_all(dir);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
-            let _ = std::fs::rename(&path, dir.join("host.old.log"));
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
-        logs.inner.lock().expect("logs lock").file = file;
+        logs.inner.lock().expect("logs lock").file = Some(LogFile::open(dir.join("host.log")));
         logs
     }
 
@@ -67,7 +99,7 @@ impl Logs {
             let stamp = time::OffsetDateTime::now_utc()
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
-            let _ = writeln!(file, "{stamp} [{source}] {text}");
+            file.write(&format!("{stamp} [{source}] {text}"));
         }
         let seq = inner.next;
         inner.next += 1;
@@ -148,6 +180,22 @@ mod tests {
             logs.push("host", format!("{i}"));
         }
         assert_eq!(logs.since(0).len(), KEEP);
+    }
+
+    #[test]
+    fn starts_a_new_file_while_running() {
+        let dir = std::env::temp_dir().join(format!("rookla-host-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let logs = Logs::with_file(&dir);
+        let line = "x".repeat(1024 * 1024);
+        for _ in 0..12 {
+            logs.push("host", line.clone());
+        }
+        let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
+        assert!(size("host.old.log") > MAX_FILE_BYTES);
+        assert!(size("host.log") < 3 * 1024 * 1024);
+        drop(logs);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

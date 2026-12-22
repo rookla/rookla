@@ -41,7 +41,8 @@ pub struct BackupInfo {
     pub automatic: bool,
 }
 
-/// Makes a backup while the database runs. Returns the archive's path.
+/// Makes a backup while the database runs. Returns the archive's path. One
+/// at a time: it also removes what an interrupted one left behind.
 pub async fn create(
     layout: &Layout,
     pg: &Postgres,
@@ -50,7 +51,8 @@ pub async fn create(
     logs: &Logs,
 ) -> Result<PathBuf> {
     let dir = layout.backups();
-    std::fs::create_dir_all(&dir)?;
+    crate::fsutil::private_dir(&dir)?;
+    remove_unfinished(&dir);
     let now = time::OffsetDateTime::now_utc();
     let stamp = format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
@@ -72,7 +74,14 @@ pub async fn create(
         .context("the server has no signing key yet (start it once first)")?;
     let dump = dir.join(format!(".{stamp}.dump"));
     logs.push("host", format!("backup: dumping the database to {name}"));
-    pg.dump(&dump, logs).await?;
+    let dumped = match crate::fsutil::create_private(&dump) {
+        Ok(_) => pg.dump(&dump, logs).await,
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = dumped {
+        let _ = std::fs::remove_file(&dump);
+        return Err(e);
+    }
 
     let manifest = Manifest {
         format: FORMAT,
@@ -88,7 +97,7 @@ pub async fn create(
     let partial2 = partial.clone();
     let dump2 = dump.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
-        let file = std::fs::File::create(&partial2)?;
+        let file = crate::fsutil::create_private(&partial2)?;
         let mut tar = tar::Builder::new(std::io::BufWriter::new(file));
         tar.follow_symlinks(false);
         append_bytes(
@@ -98,7 +107,7 @@ pub async fn create(
         )?;
         append_bytes(&mut tar, "settings.json", &settings_json)?;
         tar.append_path_with_name(&dump2, "database.dump")?;
-        tar.append_dir_all("server", &server_data)?;
+        append_live_dir(&mut tar, Path::new("server"), &server_data)?;
         tar.into_inner()?
             .into_inner()
             .map_err(|e| e.into_error())?
@@ -115,6 +124,64 @@ pub async fn create(
     crate::fsutil::rename(&partial, &target)?;
     logs.push("host", format!("backup written: {}", target.display()));
     Ok(target)
+}
+
+/// Dumps and archives of a backup that didn't finish.
+fn remove_unfinished(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dump = name.strip_prefix('.').and_then(|n| n.strip_suffix(".dump"));
+        let is_dump = dump.is_some_and(|d| d.chars().all(|c| c.is_ascii_digit() || c == '-'));
+        let is_archive = name.starts_with(&format!(".{PREFIX}")) && name.ends_with(".partial");
+        if is_dump || is_archive {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Adds a folder the server is working in: files that vanish meanwhile and
+/// unfinished uploads (`.part`) are left out, and each file takes up exactly
+/// the size in its header, also if it changes while being read.
+fn append_live_dir<W: std::io::Write>(
+    tar: &mut tar::Builder<W>,
+    name: &Path,
+    dir: &Path,
+) -> Result<()> {
+    use std::io::Read;
+    // Vanished, or (Windows) being deleted right now.
+    let gone = |path: &Path| !path.try_exists().unwrap_or(false);
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) if gone(dir) => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    tar.append_dir(name, dir)?;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let name = name.join(entry.file_name());
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) if gone(&path) => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        if kind.is_dir() {
+            append_live_dir(tar, &name, &path)?;
+        } else if kind.is_file() && path.extension().is_none_or(|e| e != "part") {
+            let opened = std::fs::File::open(&path).and_then(|f| Ok((f.metadata()?, f)));
+            let (meta, file) = match opened {
+                Ok(opened) => opened,
+                Err(_) if gone(&path) => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            };
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&meta);
+            let exact = file.chain(std::io::repeat(0)).take(meta.len());
+            tar.append_data(&mut header, &name, exact)
+                .with_context(|| format!("saving {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn append_bytes<W: std::io::Write>(
@@ -311,14 +378,6 @@ async fn clean_up(layout: &Layout, pg: &Postgres, logs: &Logs) {
     let _ = std::fs::remove_file(layout.root.join(SETTINGS_BEFORE_RESTORE));
 }
 
-pub(crate) fn write_synced(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    Ok(())
-}
-
 /// Restores an archive. The database must run and the server must be
 /// stopped. Returns the restored settings; the database password of the
 /// current installation is kept, since it belongs to this cluster.
@@ -342,7 +401,7 @@ pub async fn restore(
     );
     let staging = layout.root.join(".restore");
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)?;
+    crate::fsutil::private_dir(&staging)?;
     let result = restore_staged(layout, pg, current, archive, &manifest, &staging, logs).await;
     let _ = std::fs::remove_dir_all(&staging);
     result
@@ -405,7 +464,7 @@ async fn restore_staged(
         std::fs::copy(layout.settings(), &settings_before)
             .context("keeping the current settings")?;
     }
-    write_synced(
+    crate::fsutil::write_private(
         &layout.root.join(RESTORE_JOURNAL),
         before.journal().as_bytes(),
     )?;
@@ -447,6 +506,50 @@ mod tests {
 
     fn read(path: PathBuf) -> String {
         std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn archives_a_folder_in_use() {
+        let l = layout("live");
+        let data = l.server_data();
+        std::fs::create_dir_all(data.join("attachments")).unwrap();
+        std::fs::write(data.join(KEY_FILE), "key").unwrap();
+        std::fs::write(data.join("attachments").join("1"), "file").unwrap();
+        std::fs::write(data.join("attachments").join("2.7-1.part"), "half").unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        append_live_dir(&mut tar, Path::new("server"), &data).unwrap();
+        // One that vanished between listing and reading.
+        append_live_dir(&mut tar, Path::new("gone"), &data.join("gone")).unwrap();
+        let archive = tar.into_inner().unwrap();
+        let out = l.root.join("out");
+        tar::Archive::new(archive.as_slice()).unpack(&out).unwrap();
+        assert_eq!(read(out.join("server").join(KEY_FILE)), "key");
+        let files = out.join("server").join("attachments");
+        assert_eq!(read(files.join("1")), "file");
+        assert_eq!(std::fs::read_dir(files).unwrap().count(), 1);
+        assert!(!out.join("gone").exists());
+    }
+
+    #[test]
+    fn removes_only_unfinished_backups() {
+        let l = layout("unfinished");
+        let dir = l.backups();
+        std::fs::create_dir_all(&dir).unwrap();
+        let keep = [
+            "rookla-backup-20260101-000000.tar",
+            "my.dump",
+            ".notes.dump",
+        ];
+        let gone = [
+            ".20260101-000000.dump",
+            ".rookla-backup-20260101-000000.tar.partial",
+        ];
+        for name in keep.iter().chain(&gone) {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        remove_unfinished(&dir);
+        assert!(keep.iter().all(|n| dir.join(n).exists()));
+        assert!(gone.iter().all(|n| !dir.join(n).exists()));
     }
 
     #[test]

@@ -43,6 +43,7 @@ xmltree = "0.12"
 win32job = "2"
 
 [dev-dependencies]
+reqwest = { workspace = true, features = ["http2", "rustls-tls"] }
 tokio-tungstenite.workspace = true
 
 [lints]

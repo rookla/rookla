@@ -10,7 +10,8 @@
 //! rookla-host --data <dir> --bin <dir> upnp-probe [--gateway <ip>]
 //! ```
 //!
-//! Options for `setup`: `--https-port <n>`, `--no-voice`, `--no-upnp`,
+//! Options for `setup` (what isn't given stays as it was):
+//! `--https-port <n>`, `--voice`, `--no-voice`, `--upnp`, `--no-upnp`,
 //! `--registration open|invite|closed`, `--federation open|allowlist|closed`,
 //! `--federation-allow <names>`, `--federation-block <names>` (comma-separated).
 //! `--bin` is the sidecar directory
@@ -22,7 +23,7 @@ use anyhow::{bail, Context, Result};
 use rookla_host::settings::{parse_server_list, FederationMode, Mode, Registration, Settings};
 use rookla_host::{Binaries, Host, Layout};
 
-const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--no-voice] [--no-upnp] [--registration open|invite|closed] [--federation open|allowlist|closed] [--federation-allow <names>] [--federation-block <names>]
+const USAGE: &str = "usage: rookla-host --data <dir> --bin <dir> (setup lan <host> | setup internet <domain>) --admin <name> [--email <e>] [--staging] [--https-port <n>] [--voice | --no-voice] [--upnp | --no-upnp] [--registration open|invite|closed] [--federation open|allowlist|closed] [--federation-allow <names>] [--federation-block <names>]
        rookla-host --data <dir> --bin <dir> run [--admin-password <pw>]
        rookla-host --data <dir> --bin <dir> backup
        rookla-host --data <dir> --bin <dir> reset-password <username> [--disable-2fa]
@@ -58,6 +59,8 @@ async fn main() -> Result<()> {
         }
     };
     let staging = flag(&mut args, "--staging");
+    let voice = flag(&mut args, "--voice");
+    let upnp = flag(&mut args, "--upnp");
     let no_voice = flag(&mut args, "--no-voice");
     let no_upnp = flag(&mut args, "--no-upnp");
     let disable_2fa = flag(&mut args, "--disable-2fa");
@@ -131,9 +134,11 @@ async fn main() -> Result<()> {
             if let Some(list) = federation_block {
                 settings.federation.blocklist = parse_server_list(&list)?;
             }
-            settings.voice = !no_voice;
-            if no_upnp {
-                settings.upnp = false;
+            if voice || no_voice {
+                settings.voice = !no_voice;
+            }
+            if upnp || no_upnp {
+                settings.upnp = !no_upnp;
             }
             // Done once `run --admin-password` created the operator.
             settings.setup_done = settings.admin_ready();

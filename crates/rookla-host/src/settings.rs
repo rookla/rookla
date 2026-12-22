@@ -270,7 +270,7 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        crate::fsutil::write_private(&tmp, &serde_json::to_vec_pretty(self)?)?;
         crate::fsutil::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
     }
 

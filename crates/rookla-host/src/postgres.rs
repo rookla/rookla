@@ -58,7 +58,26 @@ impl Postgres {
             return Ok(());
         }
         logs.push("host", "creating the database (first start)");
-        self.initdb_with(&self.data, &[], logs).await
+        // Built next to its place and moved there when complete: initdb
+        // writes PG_VERSION early, so an interrupted one would count as
+        // initialized and never start.
+        let building = self.data.with_file_name("postgres-initdb");
+        if building.exists() {
+            std::fs::remove_dir_all(&building).context("removing an unfinished database")?;
+        }
+        self.initdb_with(&building, &[], logs).await?;
+        // Only removes an empty folder.
+        let _ = std::fs::remove_dir(&self.data);
+        crate::fsutil::rename(&building, &self.data).context("moving the new database into place")
+    }
+
+    /// Whether the database server runs.
+    pub async fn is_running(&self) -> bool {
+        let mut cmd = self.pg("pg_ctl");
+        cmd.arg("status").arg("-D").arg(&self.data);
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        // 3: not running. Anything else (can't tell) counts as running.
+        cmd.status().await.map_or(true, |s| s.code() != Some(3))
     }
 
     /// Creates a cluster in `dir` with the bundled version, the user and
@@ -67,7 +86,7 @@ impl Postgres {
         let parent = dir.parent().context("data dir has no parent")?;
         std::fs::create_dir_all(parent)?;
         let pwfile = parent.join("pg-password.tmp");
-        std::fs::write(&pwfile, &self.password)?;
+        crate::fsutil::write_private(&pwfile, self.password.as_bytes())?;
         let mut cmd = self.pg("initdb");
         cmd.arg("-D")
             .arg(dir)
@@ -96,6 +115,7 @@ impl Postgres {
         if let Some(dir) = self.log_file.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        crate::logs::rotate_if_large(&self.log_file);
         let mut cmd = self.pg("pg_ctl");
         cmd.arg("start")
             .args(["-w", "-t", "120", "-D"])
@@ -104,7 +124,8 @@ impl Postgres {
             .arg(&self.log_file)
             .arg("-o")
             .arg(format!(
-                "-p {} -c listen_addresses=127.0.0.1 -c max_connections=60",
+                "-p {} -c listen_addresses=127.0.0.1 -c max_connections=60 \
+                 -c log_checkpoints=off",
                 self.port
             ));
         // postgres inherits pg_ctl's handles: with pipes, waiting for the

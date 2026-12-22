@@ -43,7 +43,10 @@ pub struct Status {
 
 struct Running {
     pg: Postgres,
+    /// `None` while it is being (re)started or after that failed.
     server: Option<Managed>,
+    /// Someone is starting the server right now.
+    server_starting: bool,
     livekit: Option<Managed>,
     _edge: Edge,
     tls: watch::Receiver<TlsStatus>,
@@ -75,9 +78,17 @@ pub struct Host {
     running: Arc<tokio::sync::Mutex<Option<Running>>>,
     /// Serializes start/stop/restore.
     ops: Arc<tokio::sync::Mutex<()>>,
+    /// One backup at a time.
+    backing_up: Arc<tokio::sync::Mutex<()>>,
 }
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the domain's IPv6 addresses are looked up again.
+const IPV6_CHECK: Duration = Duration::from_secs(5 * 60);
+/// How often the watchdog looks at the server and LiveKit, and every how
+/// many rounds at the database (that starts a process).
+const WATCH_INTERVAL: Duration = Duration::from_secs(3);
+const DATABASE_ROUNDS: u32 = 10;
 
 impl Host {
     pub fn new(layout: Layout, bins: Binaries) -> Self {
@@ -93,6 +104,7 @@ impl Host {
             })),
             running: Arc::default(),
             ops: Arc::default(),
+            backing_up: Arc::default(),
         }
     }
 
@@ -345,6 +357,7 @@ impl Host {
             ),
         );
 
+        let mut tasks = vec![self.spawn_watchdog(), self.spawn_backups()];
         let upnp = if settings.upnp && !settings.is_lan() {
             let mut ports = vec![Port {
                 protocol: Protocol::Tcp,
@@ -360,8 +373,18 @@ impl Host {
                     port: settings.ports.voice_udp,
                 });
             }
-            let targets = ipv6_targets(settings.host()).await;
-            let (_tx, rx) = watch::channel(targets);
+            let targets = ipv6_targets(settings.host()).await.unwrap_or_default();
+            let (tx, rx) = watch::channel(targets);
+            let domain = settings.host().to_owned();
+            // Providers change the prefix, and the domain follows.
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(IPV6_CHECK).await;
+                    if let Some(targets) = ipv6_targets(&domain).await {
+                        tx.send_if_modified(|t| std::mem::replace(t, targets.clone()) != targets);
+                    }
+                }
+            }));
             let gateway = settings.upnp_gateway;
             let (task, status) = upnp::spawn(ports.clone(), gateway, rx, self.logs.clone());
             Some(Upnp {
@@ -374,10 +397,10 @@ impl Host {
             None
         };
 
-        let tasks = vec![self.spawn_watchdog(), self.spawn_backups()];
         Ok(Running {
             pg,
             server: Some(server),
+            server_starting: false,
             livekit,
             tls: edge.tls.clone(),
             _edge: edge,
@@ -546,25 +569,31 @@ impl Host {
             .as_ref()
             .context("LiveKit is not bundled")?;
         let config = livekit_config(settings);
-        std::fs::write(self.layout.livekit_config(), config)?;
+        crate::fsutil::write_private(&self.layout.livekit_config(), config.as_bytes())?;
         let mut cmd = command(exe);
         cmd.arg("--config").arg(self.layout.livekit_config());
         Managed::spawn("livekit", cmd, &self.logs, &self.layout.run_dir())
     }
 
-    /// Restarts crashed children.
+    /// Restarts crashed children, and keeps trying when that fails.
     fn spawn_watchdog(&self) -> JoinHandle<()> {
         let host = self.clone();
         tokio::spawn(async move {
             let mut restarts: u32 = 0;
+            let mut round: u32 = 0;
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                tokio::time::sleep(WATCH_INTERVAL).await;
                 let Ok(Some(settings)) = host.settings() else {
                     continue;
                 };
+                round = round.wrapping_add(1);
+                if round % DATABASE_ROUNDS == 0 {
+                    host.watch_database().await;
+                }
                 let mut guard = host.running.lock().await;
+                // Not there yet while the instance is still starting.
                 let Some(running) = guard.as_mut() else {
-                    return;
+                    continue;
                 };
                 if let Some(lk) = running.livekit.as_mut() {
                     if let Some(status) = lk.exited() {
@@ -578,34 +607,73 @@ impl Host {
                         }
                     }
                 }
-                let crashed = running.server.as_mut().and_then(Managed::exited);
-                if let Some(status) = crashed {
-                    restarts += 1;
-                    host.logs.push(
-                        "host",
-                        format!("the Rookla server stopped ({status}), restarting ({restarts})"),
-                    );
-                    running.server = None;
-                    let pg = running.pg.clone();
-                    drop(guard);
-                    tokio::time::sleep(Duration::from_secs(u64::from(restarts.min(10)) * 3)).await;
-                    match host.spawn_server(&settings, &pg) {
-                        Ok(mut s) => {
-                            if host.wait_for_server(&settings, &mut s).await.is_ok() {
-                                restarts = 0;
-                            }
-                            if let Some(r) = host.running.lock().await.as_mut() {
-                                r.server = Some(s);
-                            } else {
-                                s.stop().await;
-                                return;
-                            }
+                if running.server_starting {
+                    continue;
+                }
+                let reason = match running.server.as_mut() {
+                    Some(server) => match server.exited() {
+                        Some(status) => format!("stopped ({status})"),
+                        None => continue,
+                    },
+                    None => "isn't running".to_owned(),
+                };
+                restarts += 1;
+                host.logs.push(
+                    "host",
+                    format!("the Rookla server {reason}, restarting ({restarts})"),
+                );
+                running.server = None;
+                running.server_starting = true;
+                let pg = running.pg.clone();
+                drop(guard);
+                tokio::time::sleep(restart_pause(restarts)).await;
+                let started = match host.spawn_server(&settings, &pg) {
+                    Ok(mut server) => {
+                        match host.wait_for_server(&settings, &mut server).await {
+                            Ok(()) => restarts = 0,
+                            Err(e) => host.logs.push("host", format!("restart: {e:#}")),
                         }
-                        Err(e) => host.logs.push("host", format!("restart failed: {e:#}")),
+                        Some(server)
+                    }
+                    Err(e) => {
+                        host.logs.push("host", format!("restart failed: {e:#}"));
+                        None
+                    }
+                };
+                match host.running.lock().await.as_mut() {
+                    Some(r) => {
+                        r.server = started;
+                        r.server_starting = false;
+                    }
+                    None => {
+                        if let Some(server) = started {
+                            server.stop().await;
+                        }
+                        return;
                     }
                 }
             }
         })
+    }
+
+    /// Starts the database again if it stopped; the server reconnects by
+    /// itself.
+    async fn watch_database(&self) {
+        // Not while the instance is being stopped or restored.
+        let Ok(_op) = self.ops.try_lock() else {
+            return;
+        };
+        let Some(pg) = self.running.lock().await.as_ref().map(|r| r.pg.clone()) else {
+            return;
+        };
+        if pg.is_running().await {
+            return;
+        }
+        self.logs.push("host", "the database stopped, restarting");
+        if let Err(e) = pg.start(&self.logs).await {
+            self.logs
+                .push("host", format!("database restart failed: {e:#}"));
+        }
     }
 
     /// Daily automatic backups.
@@ -635,6 +703,7 @@ impl Host {
     }
 
     async fn backup_inner(&self, settings: &Settings, automatic: bool) -> Result<PathBuf> {
+        let _one = self.backing_up.lock().await;
         let pg = {
             let running = self.running.lock().await;
             running
@@ -655,10 +724,12 @@ impl Host {
     }
 
     /// Restores a backup: stops the server, replaces database and data,
-    /// starts again.
+    /// starts again. If that fails, the previous data is back and a server
+    /// that was running runs again.
     pub async fn restore(&self, archive: &Path) -> Result<()> {
         backup::manifest(archive)?;
         let current = self.settings()?;
+        let was_running = self.running.lock().await.is_some();
         self.stop().await;
         let _op = self.ops.lock().await;
         self.set_phase("starting", None);
@@ -679,7 +750,7 @@ impl Host {
                     )?;
                     s.voice = false;
                     self.adopt_cluster(&mut s)?;
-                    backup::write_synced(
+                    crate::fsutil::write_private(
                         &self.layout.pg_password(),
                         s.secrets.db_password.as_bytes(),
                     )
@@ -710,7 +781,13 @@ impl Host {
         match result {
             Ok(_) => self.start().await,
             Err(e) => {
-                self.set_phase("error", Some(format!("{e:#}")));
+                let msg = format!("{e:#}");
+                self.logs.push("host", format!("restore failed: {msg}"));
+                self.set_phase("error", Some(msg));
+                if was_running {
+                    // Its own error, if any, is in the status.
+                    let _ = self.start().await;
+                }
                 Err(e)
             }
         }
@@ -846,20 +923,38 @@ impl Host {
     async fn restart_server(&self) -> Result<()> {
         let _op = self.ops.lock().await;
         let settings = self.settings()?.context("not set up")?;
-        let (old, pg) = {
+        let (old, pg) = loop {
             let mut running = self.running.lock().await;
             let r = running.as_mut().context("the server is not running")?;
-            (r.server.take(), r.pg.clone())
+            if !r.server_starting {
+                r.server_starting = true;
+                break (r.server.take(), r.pg.clone());
+            }
+            // The watchdog is at it; that ends after a while.
+            drop(running);
+            tokio::time::sleep(Duration::from_millis(300)).await;
         };
         if let Some(old) = old {
             old.stop().await;
         }
-        let mut server = self.spawn_server(&settings, &pg)?;
-        let ready = self.wait_for_server(&settings, &mut server).await;
+        let (server, ready) = match self.spawn_server(&settings, &pg) {
+            Ok(mut server) => {
+                let ready = self.wait_for_server(&settings, &mut server).await;
+                (Some(server), ready)
+            }
+            Err(e) => (None, Err(e)),
+        };
         // Hand it to the watchdog even when it isn't ready yet.
         match self.running.lock().await.as_mut() {
-            Some(r) => r.server = Some(server),
-            None => server.stop().await,
+            Some(r) => {
+                r.server = server;
+                r.server_starting = false;
+            }
+            None => {
+                if let Some(server) = server {
+                    server.stop().await;
+                }
+            }
         }
         ready?;
         self.logs.push("host", "the Rookla server restarted");
@@ -885,9 +980,14 @@ impl std::fmt::Display for AdminError {
 
 impl std::error::Error for AdminError {}
 
+/// Pause before the `restarts`-th restart in a row.
+fn restart_pause(restarts: u32) -> Duration {
+    Duration::from_secs(u64::from(restarts.min(20)) * 3)
+}
+
 /// This computer's IPv6 addresses the domain points to (pinholes are
-/// only opened for those).
-async fn ipv6_targets(domain: &str) -> Vec<std::net::Ipv6Addr> {
+/// only opened for those). `None` if the domain couldn't be looked up.
+async fn ipv6_targets(domain: &str) -> Option<Vec<std::net::Ipv6Addr>> {
     let local = upnp::global_ipv6();
     let Ok(Ok(addrs)) = tokio::time::timeout(
         Duration::from_secs(5),
@@ -895,7 +995,7 @@ async fn ipv6_targets(domain: &str) -> Vec<std::net::Ipv6Addr> {
     )
     .await
     else {
-        return Vec::new();
+        return None;
     };
     let mut out: Vec<std::net::Ipv6Addr> = addrs
         .filter_map(|a| match a.ip() {
@@ -905,7 +1005,7 @@ async fn ipv6_targets(domain: &str) -> Vec<std::net::Ipv6Addr> {
         .collect();
     out.sort();
     out.dedup();
-    out
+    Some(out)
 }
 
 /// LiveKit's configuration file.
@@ -988,7 +1088,7 @@ mod tests {
 
     #[test]
     fn moves_aside_a_cluster_without_a_known_password() {
-        let h = host("aside");
+        let h = host("cluster-aside");
         let cluster = h.layout.pg_data();
         std::fs::create_dir_all(&cluster).unwrap();
         std::fs::write(cluster.join("PG_VERSION"), "18").unwrap();

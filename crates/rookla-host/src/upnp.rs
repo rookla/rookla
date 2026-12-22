@@ -107,7 +107,7 @@ impl UpnpStatus {
 pub fn spawn(
     ports: Vec<Port>,
     gateway: Option<IpAddr>,
-    ipv6_targets: watch::Receiver<Vec<Ipv6Addr>>,
+    mut ipv6_targets: watch::Receiver<Vec<Ipv6Addr>>,
     logs: Logs,
 ) -> (JoinHandle<()>, watch::Receiver<UpnpStatus>) {
     let (tx, rx) = watch::channel(UpnpStatus {
@@ -116,7 +116,7 @@ pub fn spawn(
     });
     let task = tokio::spawn(async move {
         loop {
-            let targets = ipv6_targets.borrow().clone();
+            let targets = ipv6_targets.borrow_and_update().clone();
             let status = forward_once(&ports, gateway, &targets, &logs).await;
             let wait = if status.state == "failed" {
                 RETRY
@@ -124,7 +124,13 @@ pub fn spawn(
                 RENEW
             };
             let _ = tx.send(status);
-            tokio::time::sleep(wait).await;
+            // Earlier when this computer got another address.
+            let changed = async {
+                if ipv6_targets.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let _ = tokio::time::timeout(wait, changed).await;
         }
     });
     (task, rx)

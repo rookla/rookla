@@ -3,9 +3,11 @@
 //! and forwards the API, the gateway and LiveKit signalling to the local
 //! processes. It mirrors the Caddy configuration of `deploy/install.sh`.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::body::Body;
@@ -13,7 +15,7 @@ use axum::http::{header, HeaderValue, Request, Response, StatusCode, Uri, Versio
 use futures_util::StreamExt;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
 use serde::Serialize;
@@ -142,9 +144,9 @@ pub fn self_signed(
     params.not_after = now + time::Duration::days(3650);
     let key = rcgen::KeyPair::generate().context("generating key")?;
     let cert = params.self_signed(&key).context("signing certificate")?;
-    std::fs::create_dir_all(dir)?;
+    crate::fsutil::private_dir(dir)?;
     std::fs::write(&cert_path, cert.der().as_ref())?;
-    std::fs::write(&key_path, key.serialize_der())?;
+    crate::fsutil::write_private(&key_path, &key.serialize_der())?;
     std::fs::write(&host_path, host)?;
     Ok((
         cert.der().clone(),
@@ -164,16 +166,16 @@ pub fn fingerprint(dir: &Path) -> Option<String> {
     Some(hex.join(":"))
 }
 
-/// The readable part of an ACME error: Let's Encrypt's `detail` text if
-/// the error contains its problem document, else the error shortened.
 /// Pause after the `failures`-th failed certificate order in a row: at
 /// most four failed validations in the first hour, then one per hour (Let's
 /// Encrypt allows five per hour and domain).
-pub fn acme_retry_delay(failures: usize) -> std::time::Duration {
+pub fn acme_retry_delay(failures: usize) -> Duration {
     const MINUTES: [u64; 5] = [2, 10, 20, 30, 60];
-    std::time::Duration::from_secs(60 * MINUTES[failures.min(MINUTES.len() - 1)])
+    Duration::from_secs(60 * MINUTES[failures.min(MINUTES.len() - 1)])
 }
 
+/// The readable part of an ACME error: Let's Encrypt's `detail` text if
+/// the error contains its problem document, else the error shortened.
 pub fn acme_detail(error: &str) -> String {
     // The problem document is quoted (escaped) inside the error text.
     let mut unescaped = error.replace("\\n", " ");
@@ -218,6 +220,7 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
             staging,
             cache_dir,
         } => {
+            crate::fsutil::private_dir(&cache_dir)?;
             let mut state = rustls_acme::AcmeConfig::new([domain.clone()])
                 .contact(email.iter().map(|e| format!("mailto:{e}")))
                 .cache(rustls_acme::caches::DirCache::new(cache_dir))
@@ -280,14 +283,19 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
         config,
     });
 
+    let connections = Connections::default();
     for listener in listeners {
         let shared = shared.clone();
+        let connections = connections.clone();
         let default_config = default_config.clone();
         let challenge_config = challenge_config.clone();
         tasks.push(tokio::spawn(async move {
             loop {
                 let Ok((tcp, peer)) = listener.accept().await else {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let Some(slot) = connections.open(canonical(peer.ip())) else {
                     continue;
                 };
                 let _ = tcp.set_nodelay(true);
@@ -295,6 +303,7 @@ pub async fn start(config: EdgeConfig, tls: TlsSource, logs: Logs) -> Result<Edg
                 let default_config = default_config.clone();
                 let challenge_config = challenge_config.clone();
                 tokio::spawn(async move {
+                    let _slot = slot;
                     let _ =
                         serve_connection(tcp, peer, shared, default_config, challenge_config).await;
                 });
@@ -325,6 +334,51 @@ async fn bind(port: u16, logs: &Logs) -> Result<Vec<TcpListener>> {
     }
 }
 
+/// Most open connections, in all and from one address (IPv6: one /64).
+/// Every open app keeps one for the gateway, and people behind the same
+/// router share an address.
+const MAX_CONNECTIONS: usize = 4096;
+const MAX_CONNECTIONS_PER_PEER: usize = 512;
+/// For the TLS handshake and for the headers of each request.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Counts open connections.
+#[derive(Clone, Default)]
+struct Connections(Arc<Mutex<HashMap<IpAddr, usize>>>);
+
+impl Connections {
+    /// A slot, freed when dropped; `None` when there are too many.
+    fn open(&self, ip: IpAddr) -> Option<Slot> {
+        let peer = match ip {
+            IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX)).into(),
+            v4 => v4,
+        };
+        let mut open = self.0.lock().expect("connections lock");
+        let total: usize = open.values().sum();
+        let own = open.get(&peer).copied().unwrap_or(0);
+        if total >= MAX_CONNECTIONS || own >= MAX_CONNECTIONS_PER_PEER {
+            return None;
+        }
+        open.insert(peer, own + 1);
+        Some(Slot(self.clone(), peer))
+    }
+}
+
+struct Slot(Connections, IpAddr);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut open = self.0 .0.lock().expect("connections lock");
+        if let Some(n) = open.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.1);
+            }
+        }
+    }
+}
+
 async fn serve_connection(
     tcp: tokio::net::TcpStream,
     peer: SocketAddr,
@@ -333,25 +387,47 @@ async fn serve_connection(
     challenge_config: Option<Arc<ServerConfig>>,
 ) -> Result<()> {
     let start = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        HANDSHAKE_TIMEOUT,
         tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp),
     )
     .await??;
     if let Some(challenge) = challenge_config {
         if rustls_acme::is_tls_alpn_challenge(&start.client_hello()) {
-            let mut tls = start.into_stream(challenge).await?;
-            tokio::io::AsyncWriteExt::shutdown(&mut tls).await?;
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                let mut tls = start.into_stream(challenge).await?;
+                tokio::io::AsyncWriteExt::shutdown(&mut tls).await
+            })
+            .await??;
             return Ok(());
         }
     }
-    let tls = start.into_stream(default_config).await?;
+    let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, start.into_stream(default_config)).await??;
+    // What TLS negotiated, so that nothing is spent waiting for the first
+    // bytes to tell the versions apart.
+    let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
     let ip = canonical(peer.ip());
     let service = hyper::service::service_fn(move |mut req: Request<hyper::body::Incoming>| {
         let shared = shared.clone();
         req.extensions_mut().insert(Peer(ip));
         async move { Ok::<_, std::convert::Infallible>(handle(shared, req.map(Body::new)).await) }
     });
-    hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+    let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    // Closes connections whose other side is gone.
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .keep_alive_interval(HEADER_TIMEOUT)
+        .keep_alive_timeout(HANDSHAKE_TIMEOUT);
+    let builder = if http2 {
+        builder.http2_only()
+    } else {
+        builder.http1_only()
+    };
+    builder
         .serve_connection_with_upgrades(TokioIo::new(tls), service)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -371,7 +447,7 @@ fn route(path: &str, voice: bool) -> Route {
     let under = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}/"));
     if under("/api") || path == "/.well-known/rookla" || path == "/health" {
         Route::Server
-    } else if voice && (under("/rtc") || under("/twirp")) {
+    } else if voice && under("/rtc") {
         Route::Livekit
     } else {
         Route::Web
@@ -515,10 +591,74 @@ mod tests {
         assert_eq!(route("/health", true), Route::Server);
         assert_eq!(route("/rtc", true), Route::Livekit);
         assert_eq!(route("/rtc/validate", true), Route::Livekit);
-        assert_eq!(route("/twirp/x", true), Route::Livekit);
+        // LiveKit's admin API is only for the server, on loopback.
+        assert_eq!(route("/twirp/x", true), Route::Web);
         assert_eq!(route("/rtc", false), Route::Web);
         assert_eq!(route("/", true), Route::Web);
         assert_eq!(route("/assets/a.js", true), Route::Web);
+    }
+
+    #[test]
+    fn limits_connections_per_peer() {
+        let connections = Connections::default();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut slots: Vec<Slot> = (0..MAX_CONNECTIONS_PER_PEER)
+            .map(|i| connections.open(ip(&format!("2001:db8::{i:x}"))).unwrap())
+            .collect();
+        // The same /64, however many addresses it uses.
+        assert!(connections.open(ip("2001:db8::ffff:1")).is_none());
+        assert!(connections.open(ip("2001:db8:0:1::1")).is_some());
+        assert!(connections.open(ip("192.0.2.1")).is_some());
+        slots.pop();
+        assert!(connections.open(ip("2001:db8::ffff:1")).is_some());
+        slots.clear();
+        assert!(connections.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn serves_both_http_versions_and_drops_silent_clients() {
+        let dir = std::env::temp_dir().join(format!("rookla-host-edge-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        std::fs::write(dir.join("web").join("index.html"), "hello").unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = EdgeConfig {
+            https_port: port,
+            server: SocketAddr::from(([127, 0, 0, 1], 9)),
+            livekit: None,
+            web_dir: dir.join("web"),
+            hsts: false,
+        };
+        let tls = TlsSource::SelfSigned {
+            host: "localhost".into(),
+            dir: dir.join("tls"),
+        };
+        let _edge = start(config, tls, Logs::default()).await.unwrap();
+        let url = format!("https://127.0.0.1:{port}/");
+        let builder = || reqwest::Client::builder().danger_accept_invalid_certs(true);
+        for (client, version) in [
+            (builder().http1_only(), Version::HTTP_11),
+            (builder(), Version::HTTP_2),
+        ] {
+            let res = client.build().unwrap().get(&url).send().await.unwrap();
+            assert_eq!(res.version(), version);
+            assert_eq!(res.text().await.unwrap(), "hello");
+        }
+        // One that connects and says nothing is closed.
+        let mut silent = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let closed = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT * 2,
+            tokio::io::AsyncReadExt::read(&mut silent, &mut [0; 8]),
+        )
+        .await
+        .expect("still open");
+        assert!(matches!(closed, Ok(0) | Err(_)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

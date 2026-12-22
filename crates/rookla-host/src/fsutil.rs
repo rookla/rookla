@@ -15,6 +15,36 @@ pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result
     retry(RENAME_WAIT, || std::fs::rename(from, to))
 }
 
+/// Writes a file only this user can read (elsewhere than on Windows, where
+/// the profile folder is private already) and waits until it is on disk.
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = create_private(path)?;
+    file.write_all(data)?;
+    file.sync_all()
+}
+
+/// Creates (or empties) a file only this user can read.
+pub(crate) fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // The mode above only counts for new files.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(file)
+}
+
+/// Creates a folder (also closes an existing one) for this user only.
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Repeats `op` while it fails because files are in use, for up to `wait`.
 fn retry(wait: Duration, mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let deadline = Instant::now() + wait;
@@ -49,6 +79,23 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(calls, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rookla-host-private-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        let file = dir.join("secret");
+        // Also one that was readable before.
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&file, b"new").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(windows)]
