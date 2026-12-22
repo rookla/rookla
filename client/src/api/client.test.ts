@@ -100,3 +100,27 @@ describe("ApiClient refresh across tabs", () => {
     expect(loadSession()).toBeNull();
   });
 });
+
+describe("answers that aren't the server's", () => {
+  beforeEach(() => store("r"));
+  const client = () => new ApiClient("https://chat.example", API, "r", "chat.example");
+
+  it("reports a proxy's error page as unavailable and keeps the session", async () => {
+    fetchMock.mockResolvedValue(new Response("<html>Bad Gateway</html>", { status: 502 }));
+    const api = client();
+    await expect(api.getAccessToken()).rejects.toMatchObject({ status: 502, code: "server_unavailable" });
+    expect(api.isAuthenticated).toBe(true);
+  });
+
+  it("reports a login page of a hotspot", async () => {
+    fetchMock.mockResolvedValue(new Response("<html>Welcome</html>", { status: 200 }));
+    await expect(client().getAccessToken()).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("gives up without an answer, so the next attempt can start", async () => {
+    fetchMock.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
+    const api = client();
+    await expect(api.getAccessToken()).rejects.toMatchObject({ code: "server_unavailable" });
+    await expect(api.getAccessToken()).resolves.toMatch(/^access-/);
+  });
+});

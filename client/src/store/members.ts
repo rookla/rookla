@@ -8,8 +8,8 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 
 import type { ApiClient } from "../api/client";
-import type { Id, Member } from "../api/types";
-import { serverOf, useChat, type Key } from "./chat";
+import type { Id, Member, ServerEvent } from "../api/types";
+import { keyOf, serverOf, useChat, type Key } from "./chat";
 import { useSession } from "./session";
 
 /** Guilds up to this size are loaded completely (server: `MEMBER_LIST_FULL_MAX`). */
@@ -60,6 +60,105 @@ export function isComplete(guildKey: Key): boolean {
   return !!useMemberPaging.getState().paging[guildKey]?.complete;
 }
 
+/** Changes that arrive while members are being loaded. */
+const recorders = new Set<{ key: Key; events: ServerEvent[] }>();
+
+/** Every gateway event passes here, after the chat store applied it. */
+export function recordMemberEvent(server: string, event: ServerEvent): void {
+  if (!recorders.size) return;
+  if (event.t === "MEMBER_ADD" || event.t === "MEMBER_UPDATE" || event.t === "MEMBER_REMOVE") {
+    const key = keyOf(server, event.d.guild_id);
+    for (const r of recorders) if (r.key === key) r.events.push(event);
+  } else if (event.t === "USER_UPDATE") {
+    for (const r of recorders) if (serverOf(r.key) === server) r.events.push(event);
+  }
+}
+
+/** Loads members and applies what changed while the answer was on its way. */
+async function fetchMembers(key: Key, load: () => Promise<Member[]>): Promise<Member[]> {
+  const recorder = { key, events: [] as ServerEvent[] };
+  recorders.add(recorder);
+  try {
+    let list = await load();
+    for (const e of recorder.events) {
+      if (e.t === "MEMBER_ADD" || e.t === "MEMBER_UPDATE") {
+        const { member } = e.d;
+        list = [...list.filter((m) => m.user.id !== member.user.id), member];
+      } else if (e.t === "MEMBER_REMOVE") {
+        const gone = e.d.user_id;
+        list = list.filter((m) => m.user.id !== gone);
+      } else if (e.t === "USER_UPDATE") {
+        const user = e.d;
+        list = list.map((m) => (m.user.id === user.id ? { ...m, user } : m));
+      }
+    }
+    return list;
+  } finally {
+    recorders.delete(recorder);
+  }
+}
+
+/** Guilds whose member list something on screen shows. */
+const shown = new Map<Key, number>();
+
+/** Keeps the list of a guild current until the returned function is called. */
+export function showMembers(key: Key): () => void {
+  shown.set(key, (shown.get(key) ?? 0) + 1);
+  return () => {
+    const left = (shown.get(key) ?? 1) - 1;
+    if (left > 0) shown.set(key, left);
+    else shown.delete(key);
+  };
+}
+
+/**
+ * After a (re)connect: changes may have been missed, so lists on screen are
+ * loaded again (keeping the old one until then) and others forgotten.
+ */
+export function membersAfterReady(server: string): void {
+  for (const key of [...notMembers.keys()]) if (serverOf(key) === server) notMembers.delete(key);
+  const lists = useChat.getState().members;
+  const kept: Record<Key, Member[]> = {};
+  const reload: Key[] = [];
+  for (const [key, list] of Object.entries(lists)) {
+    if (serverOf(key) !== server) kept[key] = list;
+    else if (shown.has(key) && guildId(key)) {
+      kept[key] = list;
+      reload.push(key);
+    }
+  }
+  useChat.setState({ members: kept });
+  useMemberPaging.setState((s) => ({
+    paging: Object.fromEntries(Object.entries(s.paging).filter(([k]) => serverOf(k) !== server || k in kept)),
+  }));
+  for (const key of reload) {
+    // One that is running may have started before the connection was lost.
+    const running = loading.get(key) ?? Promise.resolve();
+    void running
+      .catch(() => {})
+      .then(() => reloadMembers(key))
+      .catch(() => {});
+  }
+}
+
+async function reloadMembers(key: Key): Promise<void> {
+  if (!isLarge(key)) return loadMembers(key);
+  const api = apiFor(key);
+  const id = guildId(key);
+  if (!api || !id) return;
+  setPaging(key, { complete: false });
+  const known = (useChat.getState().members[key] ?? []).map((m) => m.user.id);
+  for (let i = 0; i < known.length; i += LOOKUP_MAX) {
+    const chunk = known.slice(i, i + LOOKUP_MAX);
+    const found = await fetchMembers(key, () => api.lookupMembers(id, chunk));
+    const asked = new Set([...chunk, ...found.map((m) => m.user.id)]);
+    const others = (useChat.getState().members[key] ?? []).filter((m) => !asked.has(m.user.id));
+    useChat.getState().setMembers(key, [...others, ...found]);
+  }
+  const online = useChat.getState().guilds[key]?.presences?.map((p) => p.user_id) ?? [];
+  await ensureMembers(key, online);
+}
+
 const loading = new Map<Key, Promise<void>>();
 
 /** Loads a small guild completely, or the first page of a large one. */
@@ -71,7 +170,7 @@ export function loadMembers(guildKey: Key): Promise<void> {
   if (!api || !id) return Promise.resolve();
   const p = (async () => {
     if (!isLarge(guildKey)) {
-      const list = await api.members(id);
+      const list = await fetchMembers(guildKey, () => api.members(id));
       useChat.getState().setMembers(guildKey, list);
       setPaging(guildKey, { complete: true, end: true, after: null });
       return;
@@ -95,8 +194,9 @@ export async function loadMoreMembers(guildKey: Key): Promise<void> {
   if (!api || !id || paging?.complete || paging?.end || paging?.loading) return;
   setPaging(guildKey, { loading: true });
   try {
-    const page = await api.memberPage(id, paging?.after ?? undefined, MEMBER_PAGE);
-    addMembers(guildKey, page);
+    let page: Member[] = [];
+    const current = await fetchMembers(guildKey, async () => (page = await api.memberPage(id, paging?.after ?? undefined, MEMBER_PAGE)));
+    addMembers(guildKey, current);
     setPaging(guildKey, {
       after: page.length ? page[page.length - 1]!.user.id : (paging?.after ?? null),
       end: page.length < MEMBER_PAGE,
@@ -159,7 +259,7 @@ async function flush() {
       try {
         for (let i = 0; i < all.length; i += LOOKUP_MAX) {
           const chunk = all.slice(i, i + LOOKUP_MAX);
-          const found = await api.lookupMembers(id, chunk);
+          const found = await fetchMembers(guildKey, () => api.lookupMembers(id, chunk));
           addMembers(guildKey, found);
           const missing = chunk.filter((x) => !found.some((m) => m.user.id === x));
           if (missing.length) {
@@ -218,8 +318,7 @@ export function useMemberSearch(guildKey: Key | null | undefined, query: string)
     let cancelled = false;
     const timer = setTimeout(() => {
       setBusy(true);
-      api
-        .searchMembers(id, q)
+      fetchMembers(guildKey, () => api.searchMembers(id, q))
         .then((list) => addMembers(guildKey, list))
         .catch(() => {})
         .finally(() => !cancelled && setBusy(false));

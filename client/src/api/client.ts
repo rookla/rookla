@@ -100,6 +100,14 @@ export function clearRemoteSessions() {
   setRemoteServers([]);
 }
 
+/**
+ * How long an answer may take. The server gives up after 30 s itself, so
+ * whatever takes longer is a dead connection; without a limit a hanging
+ * refresh would block every tab.
+ */
+const REQUEST_TIMEOUT_MS = 45_000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
 let warnedNoLocks = false;
 
 /**
@@ -236,15 +244,31 @@ export class ApiClient {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${this.apiBaseUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: "omit",
-    });
-    if (res.status === 204) return undefined as T;
-    const text = await res.text();
-    const data: unknown = text ? JSON.parse(text) : undefined;
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(`${this.apiBaseUrl}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: "omit",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (res.status === 204) return undefined as T;
+      text = await res.text();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "TimeoutError") {
+        throw new ApiError(0, "server_unavailable", "no answer in time");
+      }
+      throw err;
+    }
+    let data: unknown;
+    try {
+      data = text ? JSON.parse(text) : undefined;
+    } catch {
+      // Not from the server: a proxy's error page, a hotspot's login page.
+      throw new ApiError(res.status, res.ok ? "invalid_response" : "server_unavailable", res.statusText);
+    }
     if (!res.ok) {
       const err = (data ?? {}) as Partial<ErrorBody>;
       const retry = Number(res.headers.get("Retry-After"));
@@ -278,6 +302,7 @@ export class ApiClient {
       fetch(`${this.apiBaseUrl}${path}`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit",
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
       });
     let res = await get(await this.getAccessToken());
     if (res.status === 401) {

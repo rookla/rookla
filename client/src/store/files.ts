@@ -10,6 +10,7 @@ import { avatarPath, downloadAttachment, mediaUrl, uploadLimits } from "../api/f
 import type { Attachment, UploadLimits, User } from "../api/types";
 import { decryptFile } from "../e2ee/files";
 import type { FileRef } from "../e2ee/payload";
+import { BlobUrls, type Loaded } from "./blobUrls";
 import { useSession } from "./session";
 
 /** Image types shown inline (others are only offered for download). */
@@ -31,27 +32,44 @@ function displayType(type: string): string {
   return INLINE_IMAGES.includes(type) || mediaKind(type) ? type : "application/octet-stream";
 }
 
-const blobs = new Map<string, Promise<Blob>>();
-
-function cached(key: string, load: () => Promise<Blob>): Promise<Blob> {
-  let p = blobs.get(key);
-  if (!p) {
-    p = load();
-    p.catch(() => blobs.delete(key));
-    blobs.set(key, p);
-  }
-  return p;
+interface CachedFile {
+  blob: Blob;
+  url: string;
 }
 
-/** The bytes of an attachment (decrypted if `ref` is given), cached. */
-export function loadAttachmentBlob(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<Blob> {
-  return cached(`${api.serverName}|${attachment.id}`, () =>
-    downloadAttachment(api, attachment.id).then(async (blob) => {
-      if (!ref) return new Blob([blob], { type: displayType(attachment.content_type) });
-      const plain = await decryptFile(await blob.arrayBuffer(), ref.key, ref.iv);
-      return new Blob([plain], { type: displayType(ref.type) });
-    }),
-  );
+const MB = 1024 * 1024;
+/** Files not on screen right now stay in memory up to these sizes. */
+const files = new BlobUrls<CachedFile>(100 * MB);
+const avatars = new BlobUrls<string | null>(20 * MB);
+
+async function toFile(load: () => Promise<Blob>): Promise<Loaded<CachedFile>> {
+  const blob = await load();
+  const url = URL.createObjectURL(blob);
+  return { value: { blob, url }, urls: [url], bytes: blob.size };
+}
+
+/** An avatar or icon; missing ones are remembered as such. */
+async function toImage(load: () => Promise<Blob>): Promise<Loaded<string | null>> {
+  const blob = await load().catch(() => null);
+  if (!blob?.type.startsWith("image/")) return { value: null, urls: [], bytes: 0 };
+  const url = URL.createObjectURL(blob);
+  return { value: url, urls: [url], bytes: blob.size };
+}
+
+/** Forgets all loaded files and images (on sign-out). */
+export function clearFiles(): void {
+  files.clear();
+  avatars.clear();
+  streams.clear();
+  limits.clear();
+}
+
+/** The bytes of an attachment (decrypted if `ref` is given). */
+async function loadAttachmentBlob(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<Blob> {
+  const blob = await downloadAttachment(api, attachment.id);
+  if (!ref) return new Blob([blob], { type: displayType(attachment.content_type) });
+  const plain = await decryptFile(await blob.arrayBuffer(), ref.key, ref.iv);
+  return new Blob([plain], { type: displayType(ref.type) });
 }
 
 /** Whether a preview image exists for an attachment. */
@@ -60,40 +78,33 @@ export function hasThumbnail(attachment: Attachment, ref?: FileRef): boolean {
 }
 
 /** The preview image of an attachment (server-made, or decrypted). */
-export function loadThumbnailBlob(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<Blob> {
-  return cached(`${api.serverName}|${attachment.id}|thumb`, async () => {
-    if (!ref) return api.requestBlob(`/attachments/${attachment.id}/thumbnail`);
-    if (!ref.thumb) throw new Error("no thumbnail");
-    const blob = await downloadAttachment(api, ref.thumb.id);
-    return new Blob([await decryptFile(await blob.arrayBuffer(), ref.key, ref.thumb.iv)]);
-  });
+async function loadThumbnailBlob(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<Blob> {
+  if (!ref) return api.requestBlob(`/attachments/${attachment.id}/thumbnail`);
+  if (!ref.thumb) throw new Error("no thumbnail");
+  const blob = await downloadAttachment(api, ref.thumb.id);
+  return new Blob([await decryptFile(await blob.arrayBuffer(), ref.key, ref.thumb.iv)]);
 }
-
-const urls = new Map<string, string>();
 
 /** An object URL for `load()` (null while loading, "error" on failure). */
 function useBlobUrl(key: string, load: () => Promise<Blob>, enabled: boolean): string | null | "error" {
-  const [state, setState] = useState<{ key: string; url: string | "error" } | null>(() =>
-    urls.has(key) ? { key, url: urls.get(key)! } : null,
-  );
+  const [state, setState] = useState<{ key: string; url: string | "error" } | null>(null);
   useEffect(() => {
-    if (!enabled || urls.has(key)) return;
+    if (!enabled) return;
     let cancelled = false;
-    load()
-      .then((blob) => {
-        const url = urls.get(key) ?? URL.createObjectURL(blob);
-        urls.set(key, url);
-        if (!cancelled) setState({ key, url });
-      })
+    files
+      .acquire(key, () => toFile(load))
+      .then(({ url }) => !cancelled && setState({ key, url }))
       .catch(() => !cancelled && setState({ key, url: "error" }));
     return () => {
       cancelled = true;
+      files.release(key);
     };
     // `load` changes identity every render; `key` identifies what it loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled]);
-  if (urls.has(key)) return urls.get(key)!;
-  return state && state.key === key ? state.url : null;
+  if (!enabled) return null;
+  // Loaded before: shown without waiting for the effect.
+  return state && state.key === key ? state.url : (files.peek(key)?.url ?? null);
 }
 
 /** An object URL for an attachment (null while loading / "error"). */
@@ -153,7 +164,13 @@ export function useMediaUrl(api: ApiClient, attachment: Attachment, ref: FileRef
 
 /** Saves an attachment to disk. */
 export async function saveAttachment(api: ApiClient, attachment: Attachment, ref?: FileRef): Promise<void> {
-  saveBlob(await loadAttachmentBlob(api, attachment, ref), ref?.name ?? attachment.filename);
+  const key = `${api.serverName}|${attachment.id}`;
+  try {
+    const { blob } = await files.acquire(key, () => toFile(() => loadAttachmentBlob(api, attachment, ref)));
+    saveBlob(blob, ref?.name ?? attachment.filename);
+  } finally {
+    files.release(key);
+  }
 }
 
 /** Saves a file to disk via a temporary link. */
@@ -193,30 +210,26 @@ export function useUploadLimits(api: ApiClient, version = 0): UploadLimits | nul
   return value && value.server === api.serverName ? value.limits : null;
 }
 
-const avatars = new Map<string, Promise<string | null>>();
+function useImageUrl(api: ApiClient | null | undefined, path: string | null): string | null {
+  const key = path && api ? `${api.serverName}|${path}` : null;
+  const [state, setState] = useState<{ key: string; url: string | null } | null>(null);
+  useEffect(() => {
+    if (!path || !key || !api) return;
+    let cancelled = false;
+    void avatars.acquire(key, () => toImage(() => api.requestBlob(path))).then((url) => !cancelled && setState({ key, url }));
+    return () => {
+      cancelled = true;
+      avatars.release(key);
+    };
+  }, [path, key, api]);
+  if (!key) return null;
+  return state && state.key === key ? state.url : (avatars.peek(key) ?? null);
+}
 
 /** Object URL of a user's avatar, loaded through the home server. */
 export function useAvatarUrl(user: Pick<User, "handle" | "avatar"> | undefined): string | null {
   const home = useSession((s) => s.api);
-  const path = user && home ? avatarPath(home.serverName, user) : null;
-  const [state, setState] = useState<{ path: string; url: string | null } | null>(null);
-  useEffect(() => {
-    if (!path || !home) return;
-    let p = avatars.get(path);
-    if (!p) {
-      p = home
-        .requestBlob(path)
-        .then((blob) => (blob.type.startsWith("image/") ? URL.createObjectURL(blob) : null))
-        .catch(() => null);
-      avatars.set(path, p);
-    }
-    let cancelled = false;
-    void p.then((url) => !cancelled && setState({ path, url }));
-    return () => {
-      cancelled = true;
-    };
-  }, [path, home]);
-  return state && state.path === path ? state.url : null;
+  return useImageUrl(home, user && home ? avatarPath(home.serverName, user) : null);
 }
 
 /**
@@ -225,26 +238,7 @@ export function useAvatarUrl(user: Pick<User, "handle" | "avatar"> | undefined):
  */
 export function useGuildIconUrl(server: string, guildId: string, hash: string | null | undefined): string | null {
   const api = useSession((s) => s.clients[server] ?? (s.api?.serverName === server ? s.api : null));
-  const path = hash && api ? `/guilds/${guildId}/icon/${hash}` : null;
-  const cacheKey = path ? `${server}|${path}` : null;
-  const [state, setState] = useState<{ key: string; url: string | null } | null>(null);
-  useEffect(() => {
-    if (!path || !cacheKey || !api) return;
-    let p = avatars.get(cacheKey);
-    if (!p) {
-      p = api
-        .requestBlob(path)
-        .then((blob) => (blob.type.startsWith("image/") ? URL.createObjectURL(blob) : null))
-        .catch(() => null);
-      avatars.set(cacheKey, p);
-    }
-    let cancelled = false;
-    void p.then((url) => !cancelled && setState({ key: cacheKey, url }));
-    return () => {
-      cancelled = true;
-    };
-  }, [path, cacheKey, api]);
-  return state && state.key === cacheKey ? state.url : null;
+  return useImageUrl(api, hash ? `/guilds/${guildId}/icon/${hash}` : null);
 }
 
 export function formatSize(bytes: number): string {

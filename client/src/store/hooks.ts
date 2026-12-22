@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { getAccount, type Account } from "../api/moderation";
 import type { Member } from "../api/types";
 import { serverOf, useChat, type Key } from "./chat";
-import { loadMembers } from "./members";
+import { loadMembers, showMembers } from "./members";
 import { useApi, useSession } from "./session";
 
 /**
@@ -19,7 +19,11 @@ export function useGuildMembers(guildKey: Key): Member[] | undefined {
   useEffect(() => {
     if (!api || !guildId || useChat.getState().members[guildKey]) return;
     void loadMembers(guildKey).catch(() => {});
-  }, [api, guildId, guildKey]);
+    // `members` goes when a reconnect made it outdated.
+  }, [api, guildId, guildKey, members]);
+
+  // Reloaded after a reconnect while shown.
+  useEffect(() => (guildKey ? showMembers(guildKey) : undefined), [guildKey]);
 
   return members;
 }

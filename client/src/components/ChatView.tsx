@@ -29,6 +29,7 @@ import {
   useChangedContacts,
   useE2ee,
 } from "../store/e2ee";
+import { attemptFor, forgetAttempt, patchComposer, useComposer, type PendingFile } from "../store/composer";
 import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
 import { BackButton } from "./BackButton";
@@ -49,7 +50,8 @@ import { memberColor } from "../roles";
 import { resetTyping, sendTyping, useTypists } from "../store/typing";
 import { useJump } from "../store/search";
 import { formatSize, refreshUploadLimits, useUploadLimits } from "../store/files";
-import { ExpirySelect, MessageAttachments, PendingFiles, type PendingFile } from "./Attachments";
+import { isComposing } from "./keys";
+import { ExpirySelect, MessageAttachments, PendingFiles } from "./Attachments";
 import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
@@ -63,6 +65,9 @@ import { ContextMenuHost, copyText, MenuItem, NativeItems, nativeTarget, useCont
 import { UserMenu } from "./UserMenu";
 
 const PAGE_SIZE = 50;
+/** Jumping to a message loads up to this many (larger) pages before it. */
+const JUMP_PAGES = 100;
+const JUMP_PAGE_SIZE = 100;
 /** Files per message (server limit). */
 const FILES_PER_MESSAGE = 10;
 
@@ -114,6 +119,7 @@ function TypingIndicator({ channelKey, myId }: { channelKey: string; myId: strin
 function NewMessageAnnouncer({ items, myId }: { items: DisplayMessage[]; myId: string | undefined }) {
   const { t } = useTranslation();
   const last = items[items.length - 1];
+  const blocked = useIsBlocked(last?.message.author.handle);
   // The newest message seen so far, updated during render (no effect needed).
   const [seen, setSeen] = useState<string | null>(last?.message.id ?? null);
   const [text, setText] = useState("");
@@ -122,7 +128,7 @@ function NewMessageAnnouncer({ items, myId }: { items: DisplayMessage[]; myId: s
     setSeen(last.message.id);
     // Not on open, not for my own messages, not for older pages.
     const newer = seen !== null && BigInt(last.message.id) > BigInt(seen);
-    if (newer && last.message.author.id !== myId && last.body !== null) {
+    if (newer && last.message.author.id !== myId && last.body !== null && !blocked) {
       setText(
         last.message.kind === "member_join"
           ? last.message.content
@@ -329,7 +335,7 @@ function MessageItem({
   }
 
   function onEditKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !isComposing(e)) {
       e.preventDefault();
       void save();
     } else if (e.key === "Escape") {
@@ -495,12 +501,12 @@ export function ChatView() {
   const me = useChat((s) => s.me);
   const { channel, perms } = useChannel();
   const history = useChat((s) => (channel ? s.messages[channel.key] : undefined));
-  const [draft, setDraft] = useState("");
-  const [sendError, setSendError] = useState<string | null>(null);
+  const composerKey = channel?.key ?? "";
+  const { draft, files: pending, expiresIn, sending, error: sendError } = useComposer(channel?.key);
+  const setSendError = (error: string | null) => patchComposer(composerKey, { error });
+  const setPending = (change: (files: PendingFile[]) => PendingFile[]) =>
+    patchComposer(composerKey, (c) => ({ files: change(c.files) }));
   const [panel, setPanel] = useState<"devices" | "recovery" | "notifications" | "formatting" | "search" | null>(null);
-  const [pending, setPending] = useState<PendingFile[]>([]);
-  const [sending, setSending] = useState(false);
-  const [expiresIn, setExpiresIn] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [limitsVersion, setLimitsVersion] = useState(0);
@@ -575,7 +581,7 @@ export function ChatView() {
 
   // Without READ_HISTORY only messages arriving while the channel is open show.
   const canReadOld = !channel?.guild_id || perms === null || hasPermission(perms, Permission.READ_HISTORY);
-  const loadOlder = useCallback(async () => {
+  const loadOlder = useCallback(async (size = PAGE_SIZE) => {
     if (!channel) return;
     const state = useChat.getState();
     const current = state.messages[channel.key];
@@ -592,16 +598,16 @@ export function ChatView() {
     prevHeight.current = listRef.current?.scrollHeight ?? 0;
     try {
       const before = current?.items[0]?.id;
-      const page = await api.history(channel.id, before, PAGE_SIZE);
-      useChat.getState().prependHistory(channel.key, page, page.length === PAGE_SIZE, generation, request);
+      const page = await api.history(channel.id, before, size);
+      useChat.getState().prependHistory(channel.key, page, page.length === size, generation, request);
     } catch {
       useChat.getState().historyFailed(channel.key, generation, request);
     }
   }, [api, channel, canReadOld]);
 
   // Initial load when a channel is opened (again after a failed load). The
-  // component is keyed by channel id, so local state (draft, errors,
-  // scroll) resets per channel.
+  // component is keyed by channel id, so local state (scroll, panels) resets
+  // per channel; what is being written stays in the composer store.
   useEffect(() => {
     const entry = channel && useChat.getState().messages[channel.key];
     if (channel && (!entry || entry.failed)) void loadOlder();
@@ -615,24 +621,29 @@ export function ChatView() {
     const target = jumpTarget.messageId;
     let cancelled = false;
     void (async () => {
-      for (let page = 0; page < 40 && !cancelled; page++) {
-        const current = useChat.getState().messages[channel.key];
-        if (current?.items.some((m) => m.id === target) || current?.hasMore === false) break;
-        if (current?.loading) {
-          await new Promise((r) => setTimeout(r, 100));
-          continue;
-        }
-        await loadOlder();
+      const loaded = () => useChat.getState().messages[channel.key];
+      const found = () => !!loaded()?.items.some((m) => m.id === target);
+      for (let page = 0; page < JUMP_PAGES && !cancelled && !found(); page++) {
+        while (loaded()?.loading && !cancelled) await new Promise((r) => setTimeout(r, 100));
+        const oldest = loaded()?.items[0]?.id;
+        // Older than the target already: it was deleted.
+        if (cancelled || found() || loaded()?.hasMore === false || (oldest && BigInt(oldest) < BigInt(target))) break;
+        await loadOlder(JUMP_PAGE_SIZE);
+        if (loaded()?.failed) break;
       }
       if (cancelled) return;
       useJump.getState().jump(null);
+      if (!found()) {
+        void alertDialog(t("search.title"), t("search.jumpFailed"));
+        return;
+      }
       stickToBottom.current = false;
       setHighlight(target);
     })();
     return () => {
       cancelled = true;
     };
-  }, [channel, jumpTarget, loadOlder]);
+  }, [channel, jumpTarget, loadOlder, t]);
   useEffect(() => {
     if (!highlight) return;
     const el = document.getElementById(`msg-${highlight}`);
@@ -698,20 +709,14 @@ export function ChatView() {
     });
   }
 
-  /** The last attempt that may or may not have arrived. */
-  const attempt = useRef<{ key: string; nonce: string; uploads: Map<string, { ids: string[]; ref?: FileRef }> } | null>(null);
-
   async function send() {
     const typed = draft.trim();
     if (!channel || (!typed && !pending.length) || sending) return;
     const content = toWire(typed, context);
     const files = pending;
     // Sending the same again after a lost answer must not send it twice.
-    const key = JSON.stringify([channel.key, content, files.map((f) => f.key)]);
-    if (attempt.current?.key !== key) attempt.current = { key, nonce: crypto.randomUUID(), uploads: new Map() };
-    const { nonce, uploads } = attempt.current;
-    setSendError(null);
-    setSending(true);
+    const { nonce, uploads } = attemptFor(channel.key, content, files);
+    patchComposer(channel.key, { error: null, sending: true });
     stickToBottom.current = true;
     const progress = (key: string, value: number) =>
       setPending((p) => p.map((f) => (f.key === key ? { ...f, progress: value } : f)));
@@ -779,22 +784,21 @@ export function ChatView() {
             nonce,
           )
         : await api.sendMessage(channel.id, content, nonce, ids);
-      attempt.current = null;
+      forgetAttempt(channel.key);
       useChat.getState().upsertMessage(sent, channel.server);
       resetTyping(api, channel.id);
-      setDraft("");
-      setPending([]);
+      patchComposer(channel.key, { draft: "", files: [], expiresIn: null });
       if (files.length) {
         refreshUploadLimits(api.serverName);
         setLimitsVersion((v) => v + 1);
       }
     } catch (err) {
       // Refused for sure: start over (an upload may be gone, for example).
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) attempt.current = null;
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) forgetAttempt(channel.key);
       setPending((p) => p.map((f) => ({ ...f, progress: null })));
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
     } finally {
-      setSending(false);
+      patchComposer(channel.key, { sending: false });
     }
   }
 
@@ -815,7 +819,7 @@ export function ChatView() {
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !isComposing(e)) {
       e.preventDefault();
       void send();
     }
@@ -1019,7 +1023,7 @@ export function ChatView() {
         {pending.length > 0 && (
           <div className="composer-files">
             <PendingFiles files={pending} disabled={sending} onRemove={(key) => setPending((p) => p.filter((f) => f.key !== key))} />
-            <ExpirySelect value={expiresIn} onChange={setExpiresIn} maxAge={limits?.max_age_secs ?? null} />
+            <ExpirySelect value={expiresIn} onChange={(value) => patchComposer(channel.key, { expiresIn: value })} maxAge={limits?.max_age_secs ?? null} />
           </div>
         )}
         {composerBlocked ? (
@@ -1031,7 +1035,7 @@ export function ChatView() {
             maxLength={4000}
             placeholder={isDm ? t("chat.placeholderDm", { name: title }) : t("chat.placeholder", { name: title })}
             onValueChange={(value) => {
-              setDraft(value);
+              patchComposer(channel.key, { draft: value });
               if (value.trim()) sendTyping(api, channel.id);
             }}
             targets={targets}

@@ -58,3 +58,71 @@ describe("Gateway when the server can't be reached", () => {
     expect(api.getAccessToken).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("Gateway on a dead connection", () => {
+  class FakeSocket {
+    static readonly OPEN = 1;
+    static all: FakeSocket[] = [];
+    readyState = 1;
+    sent: string[] = [];
+    closed = false;
+    onopen: (() => void) | null = null;
+    onmessage: ((m: { data: string }) => void) | null = null;
+    onclose: ((e: { code: number }) => void) | null = null;
+    constructor(readonly url: string) {
+      FakeSocket.all.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.closed = true;
+    }
+    receive(event: unknown) {
+      this.onmessage?.({ data: JSON.stringify(event) });
+    }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeSocket.all = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("reconnects when heartbeats stay unanswered", async () => {
+    const { gateway, statuses } = setup(() => Promise.resolve("token"));
+    gateway.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = FakeSocket.all[0]!;
+    first.receive({ t: "READY", d: { heartbeat_interval_ms: 1000 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    first.receive({ t: "HEARTBEAT_ACK" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(first.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(first.closed).toBe(true);
+    expect(statuses.at(-1)).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(FakeSocket.all).toHaveLength(2);
+    // The old connection's late end doesn't disturb the new one.
+    first.onclose?.({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakeSocket.all).toHaveLength(2);
+    gateway.stop();
+  });
+
+  it("gives up connections that never get ready", async () => {
+    const { gateway } = setup(() => Promise.resolve("token"));
+    gateway.start();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(FakeSocket.all[0]!.closed).toBe(true);
+    expect(FakeSocket.all).toHaveLength(2);
+    gateway.stop();
+  });
+});

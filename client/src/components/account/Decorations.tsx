@@ -144,18 +144,24 @@ function Gallery({ api, me, worn, wear }: TabProps) {
   const key = `${kind}|${search}`;
   const items = found?.key === key ? found.items : null;
   const { error, busy, run } = useAction();
+  // The server knows only the English names of the built-in ones.
+  const builtin = useMemo(() => {
+    const names = t("decorations.builtin", { returnObjects: true }) as Record<string, string>;
+    const wanted = search.toLowerCase();
+    return wanted ? Object.keys(names).filter((id) => names[id]!.toLowerCase().includes(wanted)) : [];
+  }, [t, search]);
 
   useEffect(() => {
     let live = true;
     void run(async () => {
-      const page = await decorationGallery(api, kind, search);
+      const page = await decorationGallery(api, kind, search, builtin);
       if (live) setFound({ key: `${kind}|${search}`, items: page, more: page.length === DECORATION_PAGE });
     });
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, kind, search]);
+  }, [api, kind, search, builtin]);
 
   return (
     <div className="stack">
@@ -196,7 +202,7 @@ function Gallery({ api, me, worn, wear }: TabProps) {
           disabled={busy}
           onClick={() =>
             void run(async () => {
-              const page = await decorationGallery(api, kind, search, items.at(-1)?.id);
+              const page = await decorationGallery(api, kind, search, builtin, items.at(-1)?.id);
               setFound((f) => (f?.key === key ? { key, items: [...f.items, ...page], more: page.length === DECORATION_PAGE } : f));
             })
           }

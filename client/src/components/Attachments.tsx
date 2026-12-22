@@ -15,6 +15,7 @@ import {
   useMediaUrl,
   useThumbnailUrl,
 } from "../store/files";
+import type { PendingFile } from "../store/composer";
 import { errorText, Modal } from "./common";
 import { alertDialog } from "./dialogs";
 import { Icon, type IconName } from "./icons";
@@ -216,13 +217,6 @@ export function MessageAttachments({ api, message, files }: { api: ApiClient; me
       })}
     </div>
   );
-}
-
-export interface PendingFile {
-  key: string;
-  file: File;
-  /** 0-1 while uploading. */
-  progress: number | null;
 }
 
 /** Files chosen for the next message. */

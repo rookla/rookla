@@ -12,8 +12,10 @@ export const myDecorations = (api: ApiClient) => api.request<MyDecorations>("GET
 export const wearDecorations = (api: ApiClient, worn: Partial<Record<DecorationKind, string>>) =>
   api.request<{ user: User; profile: UserProfile }>("PUT", "/users/@me/decorations", worn);
 
-export function decorationGallery(api: ApiClient, kind: DecorationKind, query: string, before?: string) {
+/** `builtin`: also those built-in ones, whose names here are translated. */
+export function decorationGallery(api: ApiClient, kind: DecorationKind, query: string, builtin: string[], before?: string) {
   const q = new URLSearchParams({ kind });
+  if (builtin.length) q.set("builtin", builtin.join(","));
   if (query) q.set("q", query);
   if (before) q.set("before", before);
   return api.request<Decoration[]>("GET", `/decorations?${q}`);

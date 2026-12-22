@@ -4,7 +4,7 @@ import type { ApiClient } from "../api/client";
 import type { GuildDetail, Member } from "../api/types";
 import { filterMembers } from "../components/MemberFilter";
 import { keyOf, useChat } from "./chat";
-import { ensureMembers, forgetMembers, isComplete, loadMembers, loadMoreMembers, MEMBER_PAGE } from "./members";
+import { ensureMembers, forgetMembers, isComplete, loadMembers, loadMoreMembers, MEMBER_PAGE, membersAfterReady, recordMemberEvent, showMembers } from "./members";
 import { useSession } from "./session";
 
 const SERVER = "big.example";
@@ -58,6 +58,53 @@ describe("member lists", () => {
     // Complete lists never need lookups.
     await ensureMembers(KEY, ["99"]);
     expect(api.lookupMembers).not.toHaveBeenCalled();
+  });
+
+  it("applies changes that arrive while loading", async () => {
+    useChat.getState().upsertGuild(guild(3), SERVER);
+    api.members.mockImplementationOnce(async () => {
+      const d = { guild_id: "100" };
+      recordMemberEvent(SERVER, { t: "MEMBER_ADD", d: { ...d, member: member("9") } });
+      recordMemberEvent(SERVER, { t: "MEMBER_REMOVE", d: { ...d, user_id: "1" } });
+      recordMemberEvent(SERVER, { t: "USER_UPDATE", d: { ...member("2").user, display_name: "New" } });
+      return [member("1"), member("2")];
+    });
+    await loadMembers(KEY);
+    expect(useChat.getState().members[KEY]!.map((m) => [m.user.id, m.user.display_name])).toEqual([
+      ["2", "New"],
+      ["9", "USER9"],
+    ]);
+  });
+
+  it("reloads shown lists after a reconnect and forgets the others", async () => {
+    useChat.getState().upsertGuild(guild(2), SERVER);
+    await loadMembers(KEY);
+    const hide = showMembers(KEY);
+    api.members.mockResolvedValueOnce([member("5")]);
+    membersAfterReady(SERVER);
+    // The old list stays until the new one is there.
+    expect(useChat.getState().members[KEY]).toHaveLength(2);
+    await vi.waitFor(() => expect(useChat.getState().members[KEY]!.map((m) => m.user.id)).toEqual(["5"]));
+    hide();
+    membersAfterReady(SERVER);
+    expect(useChat.getState().members[KEY]).toBeUndefined();
+    expect(isComplete(KEY)).toBe(false);
+  });
+
+  it("looks known members of large guilds up again after a reconnect", async () => {
+    useChat.getState().upsertGuild(guild(5000), SERVER);
+    await loadMembers(KEY);
+    const hide = showMembers(KEY);
+    api.lookupMembers.mockImplementation(async (_g: string, ids: string[]) =>
+      ids.filter((id) => id !== "1000").map((id) => member(id, "again")),
+    );
+    membersAfterReady(SERVER);
+    await vi.waitFor(() => {
+      const list = useChat.getState().members[KEY]!;
+      expect(list).toHaveLength(MEMBER_PAGE);
+      expect(list.every((m) => m.user.display_name === "AGAIN")).toBe(true);
+    });
+    hide();
   });
 
   it("pages large guilds and looks up online members", async () => {

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 
 import type { DecorationKind } from "../api/types";
+import { BlobUrls, type Loaded } from "./blobUrls";
 import { useSession } from "./session";
 
 const PREF_KEY = "rookla.hideDecorations";
@@ -81,7 +82,13 @@ export function decorationPath(homeServer: string, server: string, hash: string)
   return `/decoration-proxy?${new URLSearchParams({ server, hash })}`;
 }
 
-const images = new Map<string, Promise<DecorationImage | null>>();
+/** Images not on screen right now stay in memory up to this size. */
+const images = new BlobUrls<DecorationImage | null>(30 * 1024 * 1024);
+
+/** Forgets all loaded images (on sign-out). */
+export function clearDecorationImages(): void {
+  images.clear();
+}
 
 /** The image `hash` from `server` (default: the home server). */
 export function useDecorationImage(hash: string | null | undefined, server?: string): DecorationImage | null {
@@ -91,30 +98,29 @@ export function useDecorationImage(hash: string | null | undefined, server?: str
   const [state, setState] = useState<{ key: string; image: DecorationImage | null } | null>(null);
   useEffect(() => {
     if (!path || !key || !home) return;
-    let p = images.get(key);
-    if (!p) {
-      const load = async (): Promise<DecorationImage | null> => {
-        const blob = await home.requestBlob(path);
-        if (!blob.type.startsWith("image/")) return null;
-        const url = URL.createObjectURL(blob);
-        if (!(await blobIsAnimated(blob))) return { still: url, moving: null };
-        return { still: URL.createObjectURL(await firstFrame(blob)), moving: url };
-      };
-      // A failure (offline, rate limit) isn't kept: the next one who
-      // shows it tries again.
-      p = load().catch(() => {
-        images.delete(key);
-        return null;
-      });
-      images.set(key, p);
-    }
+    const load = async (): Promise<Loaded<DecorationImage | null>> => {
+      const blob = await home.requestBlob(path);
+      if (!blob.type.startsWith("image/")) return { value: null, urls: [], bytes: 0 };
+      const still = (await blobIsAnimated(blob)) ? await firstFrame(blob) : null;
+      const url = URL.createObjectURL(blob);
+      if (!still) return { value: { still: url, moving: null }, urls: [url], bytes: blob.size };
+      const stillUrl = URL.createObjectURL(still);
+      return { value: { still: stillUrl, moving: url }, urls: [url, stillUrl], bytes: blob.size + still.size };
+    };
     let cancelled = false;
-    void p.then((image) => !cancelled && setState({ key, image }));
+    // A failure (offline, rate limit) isn't kept: the next one who shows it
+    // tries again.
+    images
+      .acquire(key, load)
+      .catch(() => null)
+      .then((image) => !cancelled && setState({ key, image }));
     return () => {
       cancelled = true;
+      images.release(key);
     };
   }, [path, key, home]);
-  return state && state.key === key ? state.image : null;
+  if (!key) return null;
+  return state && state.key === key ? state.image : (images.peek(key) ?? null);
 }
 
 /** What uploads are scaled to (animated images are kept as they are). */

@@ -13,6 +13,7 @@ import {
 } from "../mentions";
 import type { Key } from "../store/chat";
 import { useMemberSearch } from "../store/members";
+import { isComposing } from "./keys";
 import { Avatar } from "./common";
 import { Markdown, type MentionRenderer } from "./Markdown";
 import { Icon } from "./icons";
@@ -100,7 +101,7 @@ export function MentionTextarea({
         setIndex((i) => (i + step + suggestions.length) % suggestions.length);
         return;
       }
-      if (e.key === "Enter" || e.key === "Tab") {
+      if ((e.key === "Enter" && !isComposing(e)) || e.key === "Tab") {
         e.preventDefault();
         pick(suggestions[Math.min(index, suggestions.length - 1)]!);
         return;

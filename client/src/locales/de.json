@@ -276,6 +276,8 @@
     "too_many_roles": "Diese Community hat bereits die maximale Anzahl an Rollen.",
     "too_many_invites": "Diese Community hat bereits die maximale Anzahl an Einladungen. Ziehe zuerst welche zurück.",
     "role_changed": "Jemand anderes hat diese Rolle gerade geändert. Versuche es noch einmal.",
+    "invalid_response": "Der Server hat unerwartet geantwortet. Prüfe deine Internetverbindung.",
+    "server_unavailable": "Der Server ist gerade nicht erreichbar. Versuche es gleich noch einmal.",
     "too_many_categories": "Diese Community hat bereits die maximale Anzahl an Kategorien.",
     "move_changes_permissions": "Der Kanal würde dort andere Berechtigungen übernehmen, die du nicht ändern darfst.",
     "category_changes_channels": "In einem Kanal dieser Kategorie würden sich Berechtigungen ändern, die du dort selbst nicht hast.",
@@ -1105,6 +1107,7 @@
     "removed": "Diese Datei ist nicht mehr verfügbar."
   },
   "search": {
+    "jumpFailed": "Die Nachricht konnte nicht geladen werden: Sie wurde gelöscht oder liegt zu weit zurück.",
     "title": "Nachrichten durchsuchen",
     "placeholder": "Suchen…",
     "scope": "Wo suchen",

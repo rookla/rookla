@@ -14,13 +14,16 @@ import { Gateway, type GatewayStatus } from "../api/gateway";
 import type { ServerEvent } from "../api/types";
 import { keyOf, selectedServer, serverOf, useChat } from "./chat";
 import { handleE2eeEvent, setClientLookup, startE2ee, stopE2ee } from "./e2ee";
-import { forgetMembers } from "./members";
+import { clearComposers } from "./composer";
+import { clearDecorationImages } from "./decorations";
+import { clearFiles } from "./files";
+import { forgetMembers, membersAfterReady, recordMemberEvent } from "./members";
 import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { forgetPushDevice } from "./push";
 import { clearClosedRemoteDms, trackRemoteDms } from "./remoteDms";
 import { useTyping } from "./typing";
 import { followVoiceMove } from "./voice";
-import { applyLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
+import { applyLocalMentions, clearLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
 
 interface SessionState {
   /** Client of the home server (the account the user logged in with). */
@@ -212,6 +215,8 @@ export const useSession = create<SessionState>((set, get) => {
     const chat = useChat.getState();
     const reloadAgain = guildToReloadAgain(server, event);
     chat.apply(event, server);
+    recordMemberEvent(server, event);
+    if (event.t === "READY") membersAfterReady(server);
     trackRemoteDms(api, server, event);
     if (event.t === "READY") cancelGuildReloads(server);
     else if (event.t === "GUILD_DELETE") cancelGuildReloads(server, event.d.id);
@@ -512,6 +517,10 @@ export const useSession = create<SessionState>((set, get) => {
       guildReloads.clear();
       forgetPushDevice();
       clearClosedRemoteDms();
+      clearLocalMentions();
+      clearComposers();
+      clearFiles();
+      clearDecorationImages();
       for (const server of Object.keys(clients)) forgetMembers(server);
       useChat.getState().reset();
       set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });

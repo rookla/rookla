@@ -7,6 +7,8 @@ const INVALID_TOKEN = 4004;
 /** Logout, password change or suspension: do not reconnect. */
 const SESSION_REVOKED = 4005;
 const MAX_BACKOFF_MS = 30_000;
+/** A connection that isn't ready after this long is given up. */
+const CONNECT_TIMEOUT_MS = 20_000;
 
 /**
  * Real-time connection with automatic reconnect (exponential backoff with
@@ -17,6 +19,7 @@ export class Gateway {
   private ws: WebSocket | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempts = 0;
   private stopped = false;
 
@@ -72,6 +75,20 @@ export class Gateway {
     this.ready = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+  }
+
+  /**
+   * Leaves a connection that no longer answers. Its close event could take
+   * minutes to come (the other side is gone), so don't wait for it.
+   */
+  private abandon(ws: WebSocket) {
+    if (this.stopped || this.ws !== ws) return;
+    this.cleanup();
+    this.ws = null;
+    ws.close();
+    this.scheduleReconnect();
   }
 
   private async connect() {
@@ -96,6 +113,8 @@ export class Gateway {
     const url = `${this.api.apiBaseUrl.replace(/^http/, "ws")}/gateway`;
     const ws = new WebSocket(url);
     this.ws = ws;
+    this.connectTimer = setTimeout(() => this.abandon(ws), CONNECT_TIMEOUT_MS);
+    let answered = true;
 
     ws.onopen = () => ws.send(JSON.stringify({ op: "identify", d: { token, status: this.presence() } }));
     ws.onmessage = (msg) => {
@@ -105,15 +124,22 @@ export class Gateway {
       } catch {
         return;
       }
+      // Late messages of a connection given up.
+      if (this.ws !== ws) return;
+      if (event.t === "HEARTBEAT_ACK") answered = true;
       if (event.t === "READY") {
         this.attempts = 0;
         this.onStatus("connected");
         this.cleanup();
         this.ready = true;
-        this.heartbeat = setInterval(
-          () => ws.send(JSON.stringify({ op: "heartbeat" })),
-          event.d.heartbeat_interval_ms,
-        );
+        this.heartbeat = setInterval(() => {
+          if (!answered) {
+            this.abandon(ws);
+            return;
+          }
+          answered = false;
+          ws.send(JSON.stringify({ op: "heartbeat" }));
+        }, event.d.heartbeat_interval_ms);
       }
       this.onEvent(event);
     };

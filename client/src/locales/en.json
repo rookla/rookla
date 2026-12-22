@@ -276,6 +276,8 @@
     "too_many_roles": "This community already has the maximum number of roles.",
     "too_many_invites": "This community already has the maximum number of invites. Withdraw some first.",
     "role_changed": "Someone else just changed this role. Try again.",
+    "invalid_response": "The server sent an unexpected answer. Check your internet connection.",
+    "server_unavailable": "The server can't be reached right now. Try again in a moment.",
     "too_many_categories": "This community already has the maximum number of categories.",
     "move_changes_permissions": "The channel would inherit other permissions there, and you can't change those.",
     "category_changes_channels": "A channel in this category would get permissions changed that you don't have there.",
@@ -1105,6 +1107,7 @@
     "removed": "This file is no longer available."
   },
   "search": {
+    "jumpFailed": "The message couldn't be loaded: it was deleted or is too far back.",
     "title": "Search messages",
     "placeholder": "Search…",
     "scope": "Where to search",

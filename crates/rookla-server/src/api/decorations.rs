@@ -632,10 +632,13 @@ struct GalleryQuery {
     kind: Option<DecorationKind>,
     /// Part of the decoration's or its creator's name.
     q: Option<String>,
+    /// With `q`: also these built-in ones (comma-separated ids), whose
+    /// translated names only the client knows.
+    builtin: Option<String>,
     before: Option<Snowflake>,
 }
 
-/// `GET /decorations?kind=&q=&before=`: the gallery, newest first.
+/// `GET /decorations?kind=&q=&builtin=&before=`: the gallery, newest first.
 async fn gallery(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -645,7 +648,7 @@ async fn gallery(
     let rows: Vec<DecorationRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{DECORATION_SELECT}
          WHERE {IN_GALLERY} AND d.id < $1 AND ($2::text IS NULL OR d.kind = $2)
-           AND ($3 = '' OR strpos(lower(d.name), $3) > 0
+           AND ($3 = '' OR strpos(lower(d.name), $3) > 0 OR d.builtin = ANY($4)
                 OR strpos(lower(u.display_name), $3) > 0 OR strpos(lower(u.username), $3) > 0)
          ORDER BY d.id DESC LIMIT {}",
         limits::DECORATION_PAGE
@@ -653,6 +656,16 @@ async fn gallery(
     .bind(query.before.map(db_id).unwrap_or(i64::MAX))
     .bind(query.kind.map(DecorationKind::as_str))
     .bind(query.q.unwrap_or_default().trim().to_lowercase())
+    .bind(
+        query
+            .builtin
+            .unwrap_or_default()
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .take(100)
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    )
     .fetch_all(&state.db)
     .await?;
     Ok(Json(

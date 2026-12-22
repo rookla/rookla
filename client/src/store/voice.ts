@@ -352,7 +352,11 @@ export const useVoice = create<VoiceState>((set, get) => {
             .then(refresh);
         }
       } catch (err) {
-        if (gen !== generation) return;
+        if (gen !== generation) {
+          // Left while connecting; also ends the encryption worker.
+          await room?.dispose().catch(() => {});
+          return;
+        }
         stopRekeying?.();
         stopRekeying = null;
         await room?.dispose().catch(() => {});

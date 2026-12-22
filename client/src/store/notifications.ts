@@ -279,6 +279,15 @@ function saveLocalMentions(value: Record<Key, Id[]>): void {
   }
 }
 
+/** On sign-out: they belong to the account. */
+export function clearLocalMentions(): void {
+  try {
+    localStorage.removeItem(LOCAL_MENTIONS_KEY);
+  } catch {
+    // Wasn't stored either.
+  }
+}
+
 const newer = (a: Id, b: Id | null | undefined) => !b || BigInt(a) > BigInt(b);
 
 /**

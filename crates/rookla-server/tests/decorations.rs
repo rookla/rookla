@@ -492,6 +492,10 @@ async fn built_in_decorations_are_added_once(db: PgPool) {
     for d in &all {
         assert_eq!(image_status(&srv, &d.hash).await, StatusCode::OK);
     }
+    // Found by a translated name, which the client resolves to the id.
+    let found = gallery(&srv, &admin, "?q=burgmauer&builtin=frame_castle,nope").await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].builtin.as_deref(), Some("frame_castle"));
 
     // One that reviewers removed doesn't come back.
     let path = format!("/decorations/images/{}", all[0].hash);
