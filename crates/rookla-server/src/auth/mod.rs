@@ -52,6 +52,12 @@ impl FromRequestParts<Arc<AppState>> for AuthSession {
         if !state.guard.is_allowed(claims.user_id, claims.session_id) {
             return Err(ApiError::unauthorized());
         }
+        if !parts.method.is_safe() {
+            state.rate_limit(
+                &format!("write:{}", claims.user_id),
+                state.config.limits.writes,
+            )?;
+        }
         Ok(AuthSession {
             user: claims.user_id,
             session: claims.session_id,

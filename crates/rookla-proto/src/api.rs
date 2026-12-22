@@ -19,6 +19,11 @@ pub mod limits {
     pub const CHANNEL_TOPIC_MAX: usize = 1024;
     pub const ROLE_NAME_MAX: usize = 100;
     pub const CATEGORY_NAME_MAX: usize = 100;
+    pub const CHANNELS_MAX: usize = 500;
+    /// Roles per guild, without @everyone.
+    pub const ROLES_MAX: usize = 250;
+    /// Usable invites per guild.
+    pub const INVITES_MAX: usize = 200;
     /// Channel categories per guild.
     pub const CATEGORIES_MAX: usize = 50;
     /// Channels one `PATCH /guilds/{id}/channels` may move.
@@ -714,6 +719,16 @@ pub struct Invite {
     pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<i32>,
     pub uses: i32,
+}
+
+/// A usable invite as listed for moderators (`GET /guilds/{id}/invites`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuildInvite {
+    #[serde(flatten)]
+    pub invite: Invite,
+    pub creator: User,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 // -------------------------------------------------------------- requests

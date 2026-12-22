@@ -242,7 +242,10 @@ pub fn router() -> Router<Arc<AppState>> {
             put(guild_icons::upload).delete(guild_icons::remove),
         )
         .route("/guilds/{guild_id}/icon/{hash}", get(guild_icons::get))
-        .route("/guilds/{guild_id}/invites", post(invites::create))
+        .route(
+            "/guilds/{guild_id}/invites",
+            get(invites::list).post(invites::create),
+        )
         .route(
             "/channels/{channel_id}",
             patch(channels::update).delete(channels::delete),
@@ -286,7 +289,9 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route(
             "/invites/{code}",
-            get(invites::preview).post(invites::accept),
+            get(invites::preview)
+                .post(invites::accept)
+                .delete(invites::delete),
         )
         .merge(crate::federation::router())
         .merge(e2ee::router())

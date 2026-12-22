@@ -475,6 +475,8 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
         .execute(&state.db)
         .await?;
     let devices = crate::push::purge_stale(&state.db).await?;
+    let nonces = super::messages::forget_nonces(state).await?;
+    tracing::debug!(nonces, "forgot message nonces");
     Ok(tokens.rows_affected() + resets.rows_affected() + revoked.rows_affected() + devices)
 }
 

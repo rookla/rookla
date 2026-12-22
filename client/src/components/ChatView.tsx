@@ -11,6 +11,7 @@ import {
 import { Trans, useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 
+import { ApiError } from "../api/client";
 import { enableEncryption } from "../api/e2ee";
 import { hasPermission, Permission, type Message } from "../api/types";
 import { resolveMessages, type DisplayMessage } from "../e2ee/payload";
@@ -697,11 +698,18 @@ export function ChatView() {
     });
   }
 
+  /** The last attempt that may or may not have arrived. */
+  const attempt = useRef<{ key: string; nonce: string; uploads: Map<string, { ids: string[]; ref?: FileRef }> } | null>(null);
+
   async function send() {
     const typed = draft.trim();
     if (!channel || (!typed && !pending.length) || sending) return;
     const content = toWire(typed, context);
     const files = pending;
+    // Sending the same again after a lost answer must not send it twice.
+    const key = JSON.stringify([channel.key, content, files.map((f) => f.key)]);
+    if (attempt.current?.key !== key) attempt.current = { key, nonce: crypto.randomUUID(), uploads: new Map() };
+    const { nonce, uploads } = attempt.current;
     setSendError(null);
     setSending(true);
     stickToBottom.current = true;
@@ -712,6 +720,12 @@ export function ChatView() {
       const ids: string[] = [];
       const refs: FileRef[] = [];
       for (const f of files) {
+        const done = uploads.get(f.key);
+        if (done) {
+          ids.push(...done.ids);
+          if (done.ref) refs.push(done.ref);
+          continue;
+        }
         progress(f.key, 0);
         if (channel.encrypted) {
           // Location and camera details must not leave with the photo.
@@ -724,7 +738,7 @@ export function ChatView() {
             expiresIn: expiresIn ?? undefined,
             onProgress: (v) => progress(f.key, v),
           });
-          ids.push(uploaded.id);
+          const own = [uploaded.id];
           const ref: FileRef = { id: uploaded.id, name: f.file.name, type: f.file.type, size: plain.byteLength, key: enc.key, iv: enc.iv };
           // The server can't make previews of ciphertext: send our own.
           const image = await inspectImage(f.file);
@@ -738,11 +752,13 @@ export function ChatView() {
                 encrypted: true,
                 expiresIn: expiresIn ?? undefined,
               });
-              ids.push(thumb.id);
+              own.push(thumb.id);
               ref.thumb = { id: thumb.id, iv: encThumb.iv, size: image.thumb.size };
             }
           }
+          ids.push(...own);
           refs.push(ref);
+          uploads.set(f.key, { ids: own, ref });
         } else {
           const uploaded = await uploadAttachment(api, channel.id, f.file, {
             filename: f.file.name,
@@ -752,6 +768,7 @@ export function ChatView() {
             onProgress: (v) => progress(f.key, v),
           });
           ids.push(uploaded.id);
+          uploads.set(f.key, { ids: [uploaded.id] });
         }
       }
       const sent = channel.encrypted
@@ -759,8 +776,10 @@ export function ChatView() {
             channel,
             refs.length ? { v: 1, type: "text", body: content, files: refs } : { v: 1, type: "text", body: content },
             ids,
+            nonce,
           )
-        : await api.sendMessage(channel.id, content, crypto.randomUUID(), ids);
+        : await api.sendMessage(channel.id, content, nonce, ids);
+      attempt.current = null;
       useChat.getState().upsertMessage(sent, channel.server);
       resetTyping(api, channel.id);
       setDraft("");
@@ -770,6 +789,8 @@ export function ChatView() {
         setLimitsVersion((v) => v + 1);
       }
     } catch (err) {
+      // Refused for sure: start over (an upload may be gone, for example).
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) attempt.current = null;
       setPending((p) => p.map((f) => ({ ...f, progress: null })));
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
     } finally {

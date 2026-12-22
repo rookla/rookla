@@ -64,7 +64,10 @@ pub struct RateLimits {
     /// Per username for login attempts, so guessing one account's password
     /// from many addresses is bounded too.
     pub login: Rule,
-    /// Per user for sending messages.
+    /// Per user for all requests that change something, on top of the
+    /// specific limits.
+    pub writes: Rule,
+    /// Per user for sending and editing messages.
     pub messages: Rule,
     /// Per user for creating invites.
     pub invites: Rule,
@@ -98,6 +101,7 @@ impl Default for RateLimits {
             enabled: true,
             auth: Rule::new(10, 60),
             login: Rule::new(10, 600),
+            writes: Rule::new(300, 60),
             messages: Rule::new(10, 10),
             invites: Rule::new(10, 300),
             guilds: Rule::new(10, 3600),

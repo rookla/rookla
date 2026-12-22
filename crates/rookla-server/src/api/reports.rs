@@ -2,7 +2,9 @@
 //!
 //! - Members report messages they can see. A snapshot of the content is
 //!   stored, so the report stays meaningful after edits or deletion.
-//! - Guild moderators (MANAGE_MESSAGES) handle reports of their guild.
+//! - Guild moderators (MANAGE_MESSAGES) handle reports of their guild, for
+//!   the channels they moderate. Reports about a moderator are left to the
+//!   others and the owner.
 //! - Reports are escalated to the server operators when the reporter asks
 //!   for it, for the `illegal` category, for DMs (no guild moderators), or
 //!   when a moderator escalates them.
@@ -312,21 +314,66 @@ pub async fn list_guild(
     Path(guild_id): Path<Snowflake>,
     Query(query): Query<ReportQuery>,
 ) -> ApiResult<Json<Vec<Report>>> {
-    guild_access(&state.db, guild_id, me)
-        .await?
-        .require(Permissions::MANAGE_MESSAGES)?;
+    let scope = ReportScope::load(&state, guild_id, me).await?;
     let rows: Vec<ReportRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REPORT_SELECT} WHERE r.guild_id = $1 AND r.status = $2 AND r.id < $3
+           AND ($4 OR r.channel_id = ANY($5)) AND ($6 OR r.reported_user_id <> $7)
          ORDER BY r.id DESC LIMIT {PAGE}"
     )))
     .bind(db_id(guild_id))
     .bind(status_code(query.status.unwrap_or(ReportStatus::Open)))
     .bind(query.before.map(db_id).unwrap_or(i64::MAX))
+    .bind(scope.all_channels)
+    .bind(&scope.channels)
+    .bind(scope.owner)
+    .bind(db_id(me))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
         rows.into_iter().map(|r| to_report(&state, r)).collect(),
     ))
+}
+
+/// Which reports of a guild a moderator may handle.
+struct ReportScope {
+    /// Owner and administrators: also reports from deleted channels.
+    all_channels: bool,
+    /// Channels where they have MANAGE_MESSAGES.
+    channels: Vec<i64>,
+    owner: bool,
+}
+
+impl ReportScope {
+    async fn load(state: &AppState, guild_id: Snowflake, me: Snowflake) -> ApiResult<Self> {
+        let access = guild_access(&state.db, guild_id, me)
+            .await?
+            .require(Permissions::MANAGE_MESSAGES)?;
+        let owner = access.owner_id == me;
+        let all_channels = owner || access.permissions.has(Permissions::ADMINISTRATOR);
+        let channels = if all_channels {
+            Vec::new()
+        } else {
+            super::visible_channels(state, guild_id, me, access)
+                .await?
+                .into_iter()
+                .filter(|c| {
+                    c.my_permissions
+                        .is_some_and(|p| p.has(Permissions::MANAGE_MESSAGES))
+                })
+                .map(|c| db_id(c.id))
+                .collect()
+        };
+        Ok(Self {
+            all_channels,
+            channels,
+            owner,
+        })
+    }
+
+    fn covers(&self, row: &ReportRow, me: Snowflake) -> bool {
+        (self.all_channels || self.channels.contains(&row.channel_id))
+            && (self.owner || row.reported_id != db_id(me))
+    }
 }
 
 async fn guild_report(
@@ -335,11 +382,9 @@ async fn guild_report(
     report_id: Snowflake,
     me: Snowflake,
 ) -> ApiResult<ReportRow> {
-    guild_access(&state.db, guild_id, me)
-        .await?
-        .require(Permissions::MANAGE_MESSAGES)?;
+    let scope = ReportScope::load(state, guild_id, me).await?;
     let row = fetch_report(state, report_id).await?;
-    if row.guild_id != Some(db_id(guild_id)) {
+    if row.guild_id != Some(db_id(guild_id)) || !scope.covers(&row, me) {
         return Err(ApiError::not_found("report"));
     }
     Ok(row)

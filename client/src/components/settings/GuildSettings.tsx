@@ -8,7 +8,7 @@ import { useGuildMembers } from "../../store/hooks";
 import { useApiFor } from "../../store/session";
 import { Avatar, errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
-import { AuditLogTab, BansTab, ReportsTab } from "../moderation/GuildModerationTabs";
+import { AuditLogTab, BansTab, InvitesTab, ReportsTab } from "../moderation/GuildModerationTabs";
 import { parseRoleColor, rankOf, reorderedRoleIds, roleColorCss } from "../../roles";
 import { PermissionChecklist } from "./PermissionControls";
 import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
@@ -16,7 +16,7 @@ import { Icon } from "../icons";
 import { AvatarCropper } from "../account/AvatarCropper";
 import { GuildIcon } from "../GuildIcon";
 
-type Tab = "overview" | "roles" | "members" | "reports" | "bans" | "audit";
+type Tab = "overview" | "roles" | "members" | "reports" | "invites" | "bans" | "audit";
 
 /** Roles from highest to lowest, `@everyone` last. */
 function sortRoles(roles: Role[]): Role[] {
@@ -591,6 +591,7 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
   const perms = guild.my_permissions;
   const tabs: Tab[] = ["overview", "roles", "members"];
   if (hasPermission(perms, Permission.MANAGE_MESSAGES)) tabs.push("reports");
+  if (hasPermission(perms, Permission.MANAGE_GUILD)) tabs.push("invites");
   if (hasPermission(perms, Permission.BAN_MEMBERS)) tabs.push("bans");
   if (hasPermission(perms, Permission.MANAGE_GUILD)) tabs.push("audit");
   return (
@@ -614,6 +615,7 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
       {tab === "roles" && <Roles guild={guild} />}
       {tab === "members" && <Members guild={guild} />}
       {tab === "reports" && <ReportsTab guild={guild} />}
+      {tab === "invites" && <InvitesTab guild={guild} />}
       {tab === "bans" && <BansTab guild={guild} />}
       {tab === "audit" && <AuditLogTab guild={guild} />}
     </Modal>

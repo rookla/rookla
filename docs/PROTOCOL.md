@@ -186,15 +186,17 @@ member's highest coloured role.
 | PUT    | `/channels/{id}/overwrites/{target}` `{kind, allow?, deny?}` | MANAGE_ROLES |
 | DELETE | `/channels/{id}/overwrites/{target}` | MANAGE_ROLES |
 | GET    | `/channels/{id}/messages?before=&limit=` | READ_HISTORY |
-| POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES |
-| PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only; not for notices (`kind` set) |
+| POST   | `/channels/{id}/messages` `{content, nonce?}` | SEND_MESSAGES. A repeated `nonce` (same user and channel, within a day) returns the stored message with 200 |
+| PATCH  | `/channels/{id}/messages/{msg}` `{content}` | author only, with SEND_MESSAGES (in DMs: not while blocked); not for notices (`kind` set) |
 | DELETE | `/channels/{id}/messages/{msg}` | author, or MANAGE_MESSAGES |
 | POST   | `/channels/{id}/ack` `{message_id}` | can view the channel |
 | POST   | `/channels/{id}/typing` → 204; sends `TYPING_START {channel_id, user}` to everyone who sees the channel (at most one per user and channel every 4 s; clients send every 8 s while typing and show it for 10 s or until that user's next message) | SEND_MESSAGES |
 | GET    | `/guilds/{id}/messages/search?q=&channel_id=&author_id=&before=&limit=` → messages newest first (limit ≤ 50, default 25). Every word or `"quoted phrase"` of `q` (≤ 200 chars, ≤ 8 terms) must occur in the content or a file name, case-insensitively. Only unencrypted text channels where the caller has VIEW_CHANNELS + READ_HISTORY; `q` may be empty if `author_id` is set. 400 `invalid_query` | member |
 | PUT    | `/users/@me/notification-settings/{id}` `{level?, muted}` | member of the guild / can view the channel |
 | POST   | `/guilds/{id}/invites` `{max_age_secs?, max_uses?}` | CREATE_INVITE |
+| GET    | `/guilds/{id}/invites` | MANAGE_GUILD: usable invites, newest first, with `creator` and `created_at` |
 | GET    | `/invites/{code}` | logged in |
+| DELETE | `/invites/{code}` | withdraw: own invites or MANAGE_GUILD |
 | POST   | `/invites/{code}` | logged in (joins the guild) |
 
 Channel categories (`GuildDetail.categories`, `ChannelCategory {id,
@@ -650,7 +652,7 @@ Delivery by the home server:
 | Method | Path | Permission |
 |--------|------|------------|
 | POST   | `/channels/{c}/messages/{m}/report` `{category, reason?, escalate?}` | can view the message |
-| GET    | `/guilds/{id}/reports?status=&before=` | MANAGE_MESSAGES |
+| GET    | `/guilds/{id}/reports?status=&before=` | MANAGE_MESSAGES; only reports from channels where the caller has it too, and none about themselves (except the owner). The same goes for the next two |
 | POST   | `/guilds/{id}/reports/{r}/resolve` `{status, resolution?, delete_message?}` | MANAGE_MESSAGES |
 | POST   | `/guilds/{id}/reports/{r}/escalate` | MANAGE_MESSAGES |
 
@@ -717,7 +719,8 @@ address).
 | register, login, refresh, password reset | client IP | 10/60 |
 | login | username (also unknown ones) | 10/600 |
 | password change | user | 10/60 |
-| send message | user | 10/10 |
+| every request that changes something | user | 300/60 |
+| send or edit a message | user | 10/10 |
 | create invite | user | 10/300 |
 | create guild | user | 10/3600 |
 | open DM | user | 20/600 |

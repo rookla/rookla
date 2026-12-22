@@ -114,6 +114,19 @@ pub async fn create(
             .require(Permissions::MANAGE_CHANNELS)?;
     }
 
+    let mut tx = state.db.begin().await?;
+    // Concurrent creations wait, so the limit holds.
+    super::categories::lock_layout(&mut tx, guild_id).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM channels WHERE guild_id = $1")
+        .bind(db_id(guild_id))
+        .fetch_one(&mut *tx)
+        .await?;
+    if count as usize >= limits::CHANNELS_MAX {
+        return Err(ApiError::bad_request(
+            "too_many_channels",
+            format!("a guild can have at most {} channels", limits::CHANNELS_MAX),
+        ));
+    }
     // At the end of its category (or of the uncategorized channels).
     let row: ChannelRow = sqlx::query_as(AssertSqlSafe(format!(
         "INSERT INTO channels (id, kind, guild_id, name, topic, position, user_limit, category_id, bitrate)
@@ -131,8 +144,9 @@ pub async fn create(
     .bind(user_limit)
     .bind(req.category_id.map(db_id))
     .bind(bitrate)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let mut channel = load_channel(&state, row).await?;
     state.bus.publish(

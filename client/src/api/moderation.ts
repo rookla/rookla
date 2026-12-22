@@ -2,7 +2,7 @@
 // Mirrors `crates/rookla-proto/src/moderation.rs`.
 
 import { allPages, type ApiClient } from "./client";
-import type { DmPolicy, Id, PrivacySettings, User } from "./types";
+import type { DmPolicy, GuildInvite, Id, PrivacySettings, User } from "./types";
 
 export interface Account {
   user: User;
@@ -237,6 +237,10 @@ export const unban = (api: ApiClient, guildId: Id, userId: Id) =>
   api.request<void>("DELETE", `/guilds/${guildId}/bans/${userId}`);
 export const listBans = (api: ApiClient, guildId: Id) =>
   allPages((after) => api.request<Ban[]>("GET", `/guilds/${guildId}/bans${after ? `?after=${after}` : ""}`), (b) => b.user.id);
+export const listInvites = (api: ApiClient, guildId: Id) =>
+  api.request<GuildInvite[]>("GET", `/guilds/${guildId}/invites`);
+export const withdrawInvite = (api: ApiClient, code: string) =>
+  api.request<void>("DELETE", `/invites/${encodeURIComponent(code)}`);
 export const auditLog = (api: ApiClient, guildId: Id, before?: Id) =>
   api.request<AuditLogEntry[]>("GET", `/guilds/${guildId}/audit-log${q({ before, limit: "50" })}`);
 

@@ -86,6 +86,19 @@ pub async fn create(
 
     // New roles go to the bottom, directly above @everyone.
     let mut tx = state.db.begin().await?;
+    // Concurrent creations wait, so the limit holds.
+    super::categories::lock_layout(&mut tx, guild_id).await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM roles WHERE guild_id = $1 AND id <> $1")
+            .bind(db_id(guild_id))
+            .fetch_one(&mut *tx)
+            .await?;
+    if count as usize >= limits::ROLES_MAX {
+        return Err(ApiError::bad_request(
+            "too_many_roles",
+            format!("a guild can have at most {} roles", limits::ROLES_MAX),
+        ));
+    }
     sqlx::query("UPDATE roles SET position = position + 1 WHERE guild_id = $1 AND position >= 1")
         .bind(db_id(guild_id))
         .execute(&mut *tx)

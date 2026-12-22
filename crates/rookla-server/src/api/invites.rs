@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rookla_proto::api::{CreateInviteRequest, GuildDetail, Invite};
+use rookla_proto::api::{limits, CreateInviteRequest, GuildDetail, GuildInvite, Invite};
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use super::guild_access;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::state::{db_id, sf, AppState};
+use crate::state::{db_id, sf, AppState, UserRow};
 
 /// Longest allowed invite lifetime: 30 days.
 const MAX_AGE_SECS: u32 = 30 * 24 * 60 * 60;
@@ -58,6 +58,10 @@ const INVITE_SELECT: &str = "SELECT i.code, i.guild_id, g.name AS guild_name,
             i.expires_at, i.max_uses, i.uses
      FROM invites i JOIN guilds g ON g.id = i.guild_id";
 
+/// Whether invite `i` still works (see [`InviteRow::is_usable`]).
+const USABLE: &str = "((i.expires_at IS NULL OR i.expires_at > now())
+     AND (i.max_uses IS NULL OR i.uses < i.max_uses))";
+
 /// 64 random bits, base64url encoded: 11 characters.
 fn new_code() -> ApiResult<String> {
     let mut bytes = [0u8; 8];
@@ -87,6 +91,25 @@ pub async fn create(
         .max_age_secs
         .map(|s| OffsetDateTime::now_utc() + time::Duration::seconds(i64::from(s)));
     let code = new_code()?;
+    let mut tx = state.db.begin().await?;
+    // Concurrent creations wait, so the limit holds.
+    super::categories::lock_layout(&mut tx, guild_id).await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM invites i WHERE i.guild_id = $1 AND NOT {USABLE}"
+    )))
+    .bind(db_id(guild_id))
+    .execute(&mut *tx)
+    .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM invites WHERE guild_id = $1")
+        .bind(db_id(guild_id))
+        .fetch_one(&mut *tx)
+        .await?;
+    if count as usize >= limits::INVITES_MAX {
+        return Err(ApiError::bad_request(
+            "too_many_invites",
+            format!("a guild can have at most {} invites", limits::INVITES_MAX),
+        ));
+    }
     sqlx::query(
         "INSERT INTO invites (code, guild_id, creator_id, expires_at, max_uses)
          VALUES ($1, $2, $3, $4, $5)",
@@ -96,8 +119,9 @@ pub async fn create(
     .bind(db_id(me))
     .bind(expires_at)
     .bind(req.max_uses)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     let row = fetch(&state, &code).await?;
     crate::audit::record(
         &state,
@@ -109,6 +133,95 @@ pub async fn create(
     )
     .await;
     Ok((StatusCode::CREATED, Json(row.into())))
+}
+
+#[derive(sqlx::FromRow)]
+struct ListedRow {
+    #[sqlx(flatten)]
+    invite: InviteRow,
+    created_at: OffsetDateTime,
+    creator_id: i64,
+    username: String,
+    home_server: Option<String>,
+    display_name: String,
+    avatar_hash: Option<String>,
+}
+
+/// `GET /guilds/{guild}/invites`: the usable invites, newest first.
+pub async fn list(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(guild_id): Path<Snowflake>,
+) -> ApiResult<Json<Vec<GuildInvite>>> {
+    guild_access(&state.db, guild_id, me)
+        .await?
+        .require(Permissions::MANAGE_GUILD)?;
+    let rows: Vec<ListedRow> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT i.code, i.guild_id, g.name AS guild_name,
+                (SELECT count(*) FROM members m WHERE m.guild_id = i.guild_id) AS member_count,
+                i.expires_at, i.max_uses, i.uses, i.created_at, u.id AS creator_id,
+                u.username, u.home_server, u.display_name, u.avatar_hash
+         FROM invites i JOIN guilds g ON g.id = i.guild_id JOIN users u ON u.id = i.creator_id
+         WHERE i.guild_id = $1 AND {USABLE} ORDER BY i.created_at DESC, i.code"
+    )))
+    .bind(db_id(guild_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| GuildInvite {
+                invite: row.invite.into(),
+                created_at: row.created_at,
+                creator: state.user_from_row(UserRow {
+                    id: row.creator_id,
+                    username: row.username,
+                    home_server: row.home_server,
+                    display_name: row.display_name,
+                    avatar_hash: row.avatar_hash,
+                    ..Default::default()
+                }),
+            })
+            .collect(),
+    ))
+}
+
+/// `DELETE /invites/{code}`: by whoever created it or MANAGE_GUILD. Others
+/// get the same answer as for a code that doesn't exist.
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(code): Path<String>,
+) -> ApiResult<StatusCode> {
+    let not_found = || ApiError::not_found("invite");
+    let row: Option<(i64, i64)> =
+        sqlx::query_as("SELECT guild_id, creator_id FROM invites WHERE code = $1")
+            .bind(&code)
+            .fetch_optional(&state.db)
+            .await?;
+    let (guild, creator) = row.ok_or_else(not_found)?;
+    let guild_id = sf(guild);
+    let access = super::member_or_none(guild_access(&state.db, guild_id, me).await)?
+        .ok_or_else(not_found)?;
+    if sf(creator) != me && !access.permissions.has(Permissions::MANAGE_GUILD) {
+        return Err(not_found());
+    }
+    let deleted = sqlx::query("DELETE FROM invites WHERE code = $1")
+        .bind(&code)
+        .execute(&state.db)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(not_found());
+    }
+    crate::audit::record(
+        &state,
+        guild_id,
+        me,
+        crate::audit::action::INVITE_DELETE,
+        None,
+        &[("code", &code)],
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn fetch(state: &AppState, code: &str) -> ApiResult<InviteRow> {

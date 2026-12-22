@@ -388,10 +388,16 @@ async fn receive_account_deleted(
         return Ok(Json(Empty {}));
     };
     let user = sf(id);
-    hand_over_guilds(&state, user).await?;
-    crate::api::data::erase(&state, user, notice.delete_messages, false).await?;
-    crate::api::users::publish_user_update(&state, user).await?;
-    tracing::info!(user = %notice.user, "remote account deleted by its home server");
+    // Not stopped halfway by the request's timeout.
+    tokio::spawn(async move {
+        hand_over_guilds(&state, user).await?;
+        crate::api::data::erase(&state, user, notice.delete_messages, false).await?;
+        crate::api::users::publish_user_update(&state, user).await?;
+        tracing::info!(user = %notice.user, "remote account deleted by its home server");
+        ApiResult::Ok(())
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok(Json(Empty {}))
 }
 

@@ -202,7 +202,7 @@ async fn check_quota(
 
 /// Attachments of the given messages, by message id.
 pub async fn load_for_messages(
-    state: &AppState,
+    db: impl sqlx::PgExecutor<'_>,
     message_ids: &[i64],
 ) -> ApiResult<HashMap<i64, Vec<Attachment>>> {
     let mut out: HashMap<i64, Vec<Attachment>> = HashMap::new();
@@ -213,7 +213,7 @@ pub async fn load_for_messages(
         "SELECT {COLUMNS} FROM attachments WHERE message_id = ANY($1) ORDER BY id"
     )))
     .bind(message_ids)
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await?;
     for row in rows {
         if let Some(m) = row.message_id {

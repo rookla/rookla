@@ -73,7 +73,11 @@ async fn check_target(
     }
 }
 
-async fn remove_member(state: &AppState, guild_id: Snowflake, user_id: Snowflake) -> ApiResult<()> {
+async fn remove_member(
+    state: &AppState,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<RemovedOverwrites> {
     let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
         .bind(db_id(guild_id))
@@ -82,8 +86,7 @@ async fn remove_member(state: &AppState, guild_id: Snowflake, user_id: Snowflake
         .await?;
     let removed = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
     tx.commit().await?;
-    publish_removed_overwrites(state, guild_id, &removed).await;
-    Ok(())
+    Ok(removed)
 }
 
 /// Where a removed member's own overwrites were deleted.
@@ -128,6 +131,8 @@ async fn delete_member_overwrites(
     })
 }
 
+/// Publish the removal first: until then the member's connections would
+/// follow the channels that lost a deny.
 async fn publish_removed_overwrites(
     state: &AppState,
     guild_id: Snowflake,
@@ -175,8 +180,9 @@ pub async fn kick(
     if !check_target(&state, guild_id, me, &access, user_id).await? {
         return Err(ApiError::not_found("member"));
     }
-    remove_member(&state, guild_id, user_id).await?;
+    let overwritten = remove_member(&state, guild_id, user_id).await?;
     publish_removal(&state, guild_id, user_id);
+    publish_removed_overwrites(&state, guild_id, &overwritten).await;
     audit::record(
         &state,
         guild_id,
@@ -251,6 +257,9 @@ pub async fn ban(
         Vec::new()
     };
     tx.commit().await?;
+    if was_member {
+        publish_removal(&state, guild_id, user_id);
+    }
     publish_removed_overwrites(&state, guild_id, &overwritten).await;
 
     for (id, channel_id) in &purged {
@@ -261,9 +270,6 @@ pub async fn ban(
                 channel_id: sf(*channel_id),
             },
         );
-    }
-    if was_member {
-        publish_removal(&state, guild_id, user_id);
     }
     let purged_count = purged.len().to_string();
     audit::record(

@@ -416,6 +416,12 @@ export interface Invite {
   uses: number;
 }
 
+/** A usable invite as listed in the guild settings. */
+export interface GuildInvite extends Invite {
+  creator: User;
+  created_at: string;
+}
+
 export interface TokenResponse {
   access_token: string;
   refresh_token: string;

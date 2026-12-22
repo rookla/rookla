@@ -10,7 +10,7 @@ use rookla_proto::api::{
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection, PgExecutor};
 use time::OffsetDateTime;
 
 use super::{channel_access, ChannelAccess, ChannelRow, KIND_VOICE};
@@ -102,9 +102,12 @@ fn to_message(state: &AppState, row: MessageRow, nonce: Option<String>) -> Messa
 }
 
 /// Fills in the attachments of messages.
-async fn with_attachments(state: &AppState, mut messages: Vec<Message>) -> ApiResult<Vec<Message>> {
+async fn with_attachments(
+    db: impl PgExecutor<'_>,
+    mut messages: Vec<Message>,
+) -> ApiResult<Vec<Message>> {
     let ids: Vec<i64> = messages.iter().map(|m| db_id(m.id)).collect();
-    let mut found = super::attachments::load_for_messages(state, &ids).await?;
+    let mut found = super::attachments::load_for_messages(db, &ids).await?;
     for m in &mut messages {
         if let Some(list) = found.remove(&db_id(m.id)) {
             m.attachments = list;
@@ -114,8 +117,15 @@ async fn with_attachments(state: &AppState, mut messages: Vec<Message>) -> ApiRe
 }
 
 /// One message as sent to clients, with its attachments.
-async fn complete(state: &AppState, row: MessageRow, nonce: Option<String>) -> ApiResult<Message> {
-    let mut list = with_attachments(state, vec![to_message(state, row, nonce)]).await?;
+async fn load_complete(
+    state: &AppState,
+    conn: &mut PgConnection,
+    channel_id: Snowflake,
+    message_id: Snowflake,
+    nonce: Option<String>,
+) -> ApiResult<Message> {
+    let row = fetch_message(&mut *conn, channel_id, message_id).await?;
+    let mut list = with_attachments(conn, vec![to_message(state, row, nonce)]).await?;
     Ok(list.remove(0))
 }
 
@@ -125,8 +135,8 @@ pub async fn load_message(
     channel_id: Snowflake,
     message_id: Snowflake,
 ) -> ApiResult<Message> {
-    let row = fetch_message(state, channel_id, message_id).await?;
-    complete(state, row, None).await
+    let mut conn = state.db.acquire().await?;
+    load_complete(state, &mut conn, channel_id, message_id, None).await
 }
 
 /// Publishes an event to everyone who can see the channel (DM participants
@@ -154,7 +164,7 @@ fn validate_content(content: &str) -> ApiResult<String> {
 }
 
 async fn fetch_message(
-    state: &AppState,
+    db: impl PgExecutor<'_>,
     channel_id: Snowflake,
     message_id: Snowflake,
 ) -> ApiResult<MessageRow> {
@@ -163,7 +173,7 @@ async fn fetch_message(
     )))
     .bind(db_id(message_id))
     .bind(db_id(channel_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(db)
     .await?
     .ok_or_else(|| ApiError::not_found("message"))
 }
@@ -175,6 +185,20 @@ fn reject_voice(row: &ChannelRow) -> ApiResult<()> {
             "invalid_channel",
             "voice channels have no messages",
         ));
+    }
+    Ok(())
+}
+
+/// Whether the user may write in the channel now.
+async fn require_sendable(
+    state: &AppState,
+    row: &ChannelRow,
+    access: &ChannelAccess,
+) -> ApiResult<()> {
+    reject_voice(row)?;
+    access.require(Permissions::SEND_MESSAGES)?;
+    if row.kind == super::KIND_DM && super::privacy::dm_blocked(state, sf(row.id)).await? {
+        return Err(super::privacy::dm_blocked_error());
     }
     Ok(())
 }
@@ -221,7 +245,7 @@ pub async fn history(
         .into_iter()
         .map(|r| to_message(&state, r, None))
         .collect();
-    Ok(Json(with_attachments(&state, messages).await?))
+    Ok(Json(with_attachments(&state.db, messages).await?))
 }
 
 /// Splits a search query into words and `"quoted phrases"`, as escaped
@@ -341,7 +365,7 @@ pub async fn search(
         .into_iter()
         .map(|r| to_message(&state, r, None))
         .collect();
-    Ok(Json(with_attachments(&state, messages).await?))
+    Ok(Json(with_attachments(&state.db, messages).await?))
 }
 
 /// `POST /channels/{id}/typing`: tells the others in the channel that I'm
@@ -353,11 +377,7 @@ pub async fn typing(
     Path(channel_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
     let (row, access) = channel_access(&state, channel_id, me).await?;
-    reject_voice(&row)?;
-    access.require(Permissions::SEND_MESSAGES)?;
-    if row.kind == super::KIND_DM && super::privacy::dm_blocked(&state, channel_id).await? {
-        return Err(super::privacy::dm_blocked_error());
-    }
+    require_sendable(&state, &row, &access).await?;
     let rule = crate::ratelimit::Rule::new(1, 4);
     if state
         .rate_limit(&format!("typing:{me}:{channel_id}"), rule)
@@ -382,11 +402,7 @@ pub async fn send(
 ) -> ApiResult<(StatusCode, Json<Message>)> {
     state.rate_limit(&format!("msg:{me}"), state.config.limits.messages)?;
     let (row, access) = channel_access(&state, channel_id, me).await?;
-    reject_voice(&row)?;
-    access.require(Permissions::SEND_MESSAGES)?;
-    if row.kind == super::KIND_DM && super::privacy::dm_blocked(&state, channel_id).await? {
-        return Err(super::privacy::dm_blocked_error());
-    }
+    require_sendable(&state, &row, &access).await?;
     if req.nonce.as_ref().is_some_and(|n| n.len() > NONCE_MAX) {
         return Err(ApiError::bad_request("invalid_nonce", "nonce is too long"));
     }
@@ -401,6 +417,9 @@ pub async fn send(
         super::attachments::check_sendable(&state, me, channel_id, &encrypted.attachments, true)
             .await?;
         let mut tx = state.db.begin().await?;
+        if let Some(sent) = already_sent(&state, &mut tx, me, channel_id, &req.nonce).await? {
+            return Ok((StatusCode::OK, Json(sent)));
+        }
         let id = super::e2ee::store_application_message(
             &state,
             &mut tx,
@@ -412,12 +431,7 @@ pub async fn send(
         .await?;
         super::attachments::link(&mut tx, id, &encrypted.attachments).await?;
         super::read_states::mark_read(&mut *tx, me, channel_id, id).await?;
-        tx.commit().await?;
-        let row = fetch_message(&state, channel_id, id).await?;
-        let message = complete(&state, row, req.nonce).await?;
-        reveal(&state, &access, channel_id).await?;
-        publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
-        crate::push::notify::message_created(&state, &access, &message);
+        let message = finish_send(&state, tx, &access, me, channel_id, id, req.nonce).await?;
         return Ok((StatusCode::CREATED, Json(message)));
     }
     if req.encrypted.is_some() {
@@ -438,6 +452,9 @@ pub async fn send(
     // All or nothing: a failed step must not leave a message that the
     // sender sees as failed (and resends) but others find in the history.
     let mut tx = state.db.begin().await?;
+    if let Some(sent) = already_sent(&state, &mut tx, me, channel_id, &req.nonce).await? {
+        return Ok((StatusCode::OK, Json(sent)));
+    }
     sqlx::query(
         "INSERT INTO messages (id, channel_id, author_id, content) VALUES ($1, $2, $3, $4)",
     )
@@ -452,13 +469,85 @@ pub async fn send(
         .await?;
     // Writing in a channel means having read it.
     super::read_states::mark_read(&mut *tx, me, channel_id, id).await?;
-    tx.commit().await?;
-    let row = fetch_message(&state, channel_id, id).await?;
-    let message = complete(&state, row, req.nonce).await?;
-    reveal(&state, &access, channel_id).await?;
-    publish(&state, &access, ServerEvent::MessageCreate(message.clone()));
-    crate::push::notify::message_created(&state, &access, &message);
+    let message = finish_send(&state, tx, &access, me, channel_id, id, req.nonce).await?;
     Ok((StatusCode::CREATED, Json(message)))
+}
+
+/// The message an earlier request with the same nonce stored: the sender
+/// repeats a request whose answer got lost. Repeats that overlap wait for
+/// each other.
+async fn already_sent(
+    state: &AppState,
+    tx: &mut PgConnection,
+    me: Snowflake,
+    channel_id: Snowflake,
+    nonce: &Option<String>,
+) -> ApiResult<Option<Message>> {
+    let Some(nonce) = nonce.as_deref().filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("nonce:{me}:{channel_id}:{nonce}"))
+        .execute(&mut *tx)
+        .await?;
+    let sent: Option<i64> = sqlx::query_scalar(
+        "SELECT message_id FROM message_nonces
+         WHERE author_id = $1 AND channel_id = $2 AND nonce = $3",
+    )
+    .bind(db_id(me))
+    .bind(db_id(channel_id))
+    .bind(nonce)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(sent) = sent else {
+        return Ok(None);
+    };
+    load_complete(state, tx, channel_id, sf(sent), Some(nonce.to_owned()))
+        .await
+        .map(Some)
+}
+
+/// Commits a new message and tells everyone. Whatever can fail comes before
+/// the commit, so a stored message is never reported as failed.
+async fn finish_send(
+    state: &Arc<AppState>,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &ChannelAccess,
+    me: Snowflake,
+    channel_id: Snowflake,
+    id: Snowflake,
+    nonce: Option<String>,
+) -> ApiResult<Message> {
+    if let Some(nonce) = nonce.as_deref().filter(|n| !n.is_empty()) {
+        sqlx::query(
+            "INSERT INTO message_nonces (author_id, channel_id, nonce, message_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(db_id(me))
+        .bind(db_id(channel_id))
+        .bind(nonce)
+        .bind(db_id(id))
+        .execute(&mut *tx)
+        .await?;
+    }
+    let message = load_complete(state, &mut tx, channel_id, id, nonce).await?;
+    tx.commit().await?;
+    if let Err(err) = reveal(state, access, channel_id).await {
+        tracing::warn!(error = %err.message, %channel_id, "failed to reopen a closed DM");
+    }
+    publish(state, access, ServerEvent::MessageCreate(message.clone()));
+    crate::push::notify::message_created(state, access, &message);
+    Ok(message)
+}
+
+/// Forgets nonces nobody will repeat any more.
+pub async fn forget_nonces(state: &AppState) -> ApiResult<u64> {
+    Ok(
+        sqlx::query("DELETE FROM message_nonces WHERE created_at < now() - interval '1 day'")
+            .execute(&state.db)
+            .await?
+            .rows_affected(),
+    )
 }
 
 /// Posts the notice that `user` joined the guild to its system channel, if
@@ -508,8 +597,9 @@ pub async fn edit(
     Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
     Json(req): Json<EditMessageRequest>,
 ) -> ApiResult<Json<Message>> {
+    state.rate_limit(&format!("msg:{me}"), state.config.limits.messages)?;
     let (row, access) = channel_access(&state, channel_id, me).await?;
-    let existing = fetch_message(&state, channel_id, message_id).await?;
+    let existing = fetch_message(&state.db, channel_id, message_id).await?;
     if sf(existing.author_id) != me || existing.kind != KIND_DEFAULT {
         return Err(ApiError::forbidden());
     }
@@ -520,6 +610,9 @@ pub async fn edit(
             "encrypted messages are edited by sending an edit message",
         ));
     }
+    // Editing is writing: not after losing the right to, and not as a way
+    // around a block.
+    require_sendable(&state, &row, &access).await?;
     let content = validate_content(&req.content)?;
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE messages SET content = $2, edited_at = now() WHERE id = $1")
@@ -531,9 +624,8 @@ pub async fn edit(
         &state, &mut tx, &access, channel_id, message_id, me, &content,
     )
     .await?;
+    let message = load_complete(&state, &mut tx, channel_id, message_id, None).await?;
     tx.commit().await?;
-    let row = fetch_message(&state, channel_id, message_id).await?;
-    let message = complete(&state, row, None).await?;
     publish(&state, &access, ServerEvent::MessageUpdate(message.clone()));
     Ok(Json(message))
 }
@@ -544,7 +636,7 @@ pub async fn delete(
     Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
 ) -> ApiResult<StatusCode> {
     let (_, access) = channel_access(&state, channel_id, me).await?;
-    let existing = fetch_message(&state, channel_id, message_id).await?;
+    let existing = fetch_message(&state.db, channel_id, message_id).await?;
     if existing.mls_kind == Some(super::e2ee::MLS_COMMIT) {
         // Every device needs every commit to keep up with the group.
         return Err(ApiError::not_found("message"));

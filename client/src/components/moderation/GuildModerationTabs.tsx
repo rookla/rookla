@@ -6,13 +6,17 @@ import {
   escalateGuildReport,
   guildReports,
   listBans,
+  listInvites,
   resolveGuildReport,
   unban,
+  withdrawInvite,
   type AuditLogEntry,
   type Ban,
   type Report,
   type ReportStatus,
 } from "../../api/moderation";
+import { formatInvite } from "../../api/invites";
+import type { GuildInvite } from "../../api/types";
 import type { GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useEnsureMembers } from "../../store/members";
@@ -103,6 +107,57 @@ export function BansTab({ guild }: { guild: GuildEntry }) {
               }
             >
               {t("moderation.unban")}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Invite links that still work, with who created them. */
+export function InvitesTab({ guild }: { guild: GuildEntry }) {
+  const { t, i18n } = useTranslation();
+  const api = useApi();
+  const [invites, setInvites] = useState<GuildInvite[] | null>(null);
+  const { error, busy, run } = useAction();
+  const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
+
+  useEffect(() => {
+    void run(async () => setInvites(await listInvites(api, guild.id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, guild.id]);
+
+  if (invites === null) return error ? <p className="error">{error}</p> : <p className="muted">{t("common.loading")}</p>;
+  return (
+    <div className="stack">
+      {error && <p className="error">{error}</p>}
+      {invites.length === 0 && <p className="muted">{t("admin.invites.none")}</p>}
+      <ul className="member-admin">
+        {invites.map((inv) => (
+          <li key={inv.code}>
+            <div className="member-admin-body">
+              <code>{formatInvite(inv.code, guild.server)}</code>
+              <div className="muted small">
+                {inv.max_uses === null
+                  ? t("admin.invites.usedUnlimited", { uses: inv.uses })
+                  : t("admin.invites.used", { uses: inv.uses, max: inv.max_uses })}
+                {inv.expires_at && ` · ${t("admin.invites.expiresAt", { date: date.format(new Date(inv.expires_at)) })}`}
+                {` · ${t("admin.invites.by", { name: inv.creator.display_name })}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await withdrawInvite(api, inv.code);
+                  setInvites((list) => (list ?? []).filter((x) => x.code !== inv.code));
+                })
+              }
+            >
+              {t("account.invites.withdraw")}
             </button>
           </li>
         ))}

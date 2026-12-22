@@ -30,6 +30,7 @@ pub mod action {
     pub const MEMBER_ROLE_ADD: &str = "member_role_add";
     pub const MEMBER_ROLE_REMOVE: &str = "member_role_remove";
     pub const INVITE_CREATE: &str = "invite_create";
+    pub const INVITE_DELETE: &str = "invite_delete";
     pub const MEMBER_KICK: &str = "member_kick";
     pub const MEMBER_BAN: &str = "member_ban";
     pub const MEMBER_UNBAN: &str = "member_unban";

@@ -1889,3 +1889,238 @@ async fn concurrent_report_decisions(db: PgPool) {
     assert_eq!(count("report_resolve"), 1);
     assert_eq!(count("message_delete"), 1);
 }
+
+/// Moderators handle reports only for channels they moderate, and not the
+/// ones about themselves.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn reports_follow_channel_permissions(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob, &carol]).await;
+    let mods = role(&srv, &alice, &g.id, "mods", Permissions::MANAGE_MESSAGES).await;
+    assign(&srv, &alice, &g.id, &bob, &mods).await;
+    let private: Value = srv
+        .ok(
+            Method::POST,
+            &format!("/guilds/{}/channels", g.id),
+            &alice.token,
+            Some(json!({"name": "private"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let private = private["id"].as_str().unwrap().to_owned();
+
+    let report = |channel: String, message: Message| {
+        let (srv, token) = (&srv, carol.token.clone());
+        async move {
+            let path = format!("/channels/{channel}/messages/{}/report", message.id);
+            let body = json!({"category": "spam"});
+            srv.ok::<Report>(Method::POST, &path, &token, Some(body), StatusCode::CREATED)
+                .await
+        }
+    };
+    let hidden = send(&srv, &alice, &private, "secret plans").await;
+    let hidden = report(private.clone(), hidden).await;
+    let about_bob = send(&srv, &bob, &g.general, "rude").await;
+    let about_bob = report(g.general.clone(), about_bob).await;
+    let normal = send(&srv, &alice, &g.general, "spam").await;
+    let normal = report(g.general.clone(), normal).await;
+    let (s, b) = srv
+        .call(
+            Method::PUT,
+            &format!("/channels/{private}/overwrites/{}", mods.id),
+            Some(&alice.token),
+            Some(json!({"kind": "role", "allow": "0",
+                        "deny": Permissions::VIEW_CHANNELS.to_string()})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let list = format!("/guilds/{}/reports", g.id);
+    let ids = |reports: Vec<Report>| reports.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    let seen: Vec<Report> = srv
+        .ok(Method::GET, &list, &bob.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(ids(seen), [normal.id]);
+    let seen: Vec<Report> = srv
+        .ok(Method::GET, &list, &alice.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(ids(seen), [normal.id, about_bob.id, hidden.id]);
+    for (id, action) in [
+        (hidden.id, "resolve"),
+        (about_bob.id, "resolve"),
+        (about_bob.id, "escalate"),
+    ] {
+        let (s, _) = srv
+            .call(
+                Method::POST,
+                &format!("{list}/{id}/{action}"),
+                Some(&bob.token),
+                Some(json!({"status": "dismissed"})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{id} {action}");
+    }
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("{list}/{}/resolve", normal.id),
+            Some(&bob.token),
+            Some(json!({"status": "dismissed"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+/// A repeated request (same nonce) returns the stored message.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn repeated_sends_store_one_message(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let path = format!("/channels/{}/messages", g.general);
+    let post = |who: &Session, nonce: &str| {
+        let token = who.token.clone();
+        let body = json!({"content": "hi", "nonce": nonce});
+        let (srv, path) = (&srv, &path);
+        async move { srv.call(Method::POST, path, Some(&token), Some(body)).await }
+    };
+    // At the same time, as after a timeout.
+    let ((a, first), (b, second)) = tokio::join!(post(&alice, "n1"), post(&alice, "n1"));
+    let mut statuses = [a, b];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    assert_eq!(first["id"], second["id"]);
+    assert_eq!(first["nonce"], "n1");
+    for (who, nonce) in [(&alice, "n2"), (&bob, "n1")] {
+        assert_eq!(post(who, nonce).await.0, StatusCode::CREATED);
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE content = 'hi'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 3);
+}
+
+/// Editing needs the same rights as writing.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn edits_need_the_right_to_write(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let message = send(&srv, &bob, &g.general, "before").await;
+    let path = format!("/channels/{}/messages/{}", g.general, message.id);
+    let edit = json!({"content": "after"});
+    let (s, _) = srv
+        .call(Method::PATCH, &path, Some(&bob.token), Some(edit.clone()))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = srv
+        .call(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{}", g.general, g.id),
+            Some(&alice.token),
+            Some(json!({"kind": "role", "allow": "0",
+                        "deny": Permissions::SEND_MESSAGES.to_string()})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _) = srv
+        .call(Method::PATCH, &path, Some(&bob.token), Some(edit))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// Invites can be listed and withdrawn; per guild there are limits.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn guild_invites_and_limits(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob, &carol]).await;
+    let list = format!("/guilds/{}/invites", g.id);
+    let by_bob: Invite = srv
+        .ok(
+            Method::POST,
+            &list,
+            &bob.token,
+            Some(json!({"max_uses": 3})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (s, _) = srv.call(Method::GET, &list, Some(&bob.token), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let all: Vec<rookla_proto::api::GuildInvite> = srv
+        .ok(Method::GET, &list, &alice.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].invite.code, by_bob.code);
+    assert_eq!(all[0].creator.id.to_string(), bob.id);
+    // Not someone else's without MANAGE_GUILD, but one's own.
+    let withdraw = |who: &Session, code: &str| {
+        let (srv, token, path) = (&srv, who.token.clone(), format!("/invites/{code}"));
+        async move { srv.call(Method::DELETE, &path, Some(&token), None).await.0 }
+    };
+    assert_eq!(withdraw(&carol, &by_bob.code).await, StatusCode::NOT_FOUND);
+    assert_eq!(withdraw(&bob, &by_bob.code).await, StatusCode::NO_CONTENT);
+    assert_eq!(withdraw(&alice, &g.invite).await, StatusCode::NO_CONTENT);
+    let dave = srv.register("dave").await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            &format!("/invites/{}", g.invite),
+            Some(&dave.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let guild: i64 = g.id.parse().unwrap();
+    for sql in [
+        "INSERT INTO channels (id, kind, guild_id, name, position)
+         SELECT n, 0, $1, 'c', 1 FROM generate_series(1, 499) n",
+        "INSERT INTO roles (id, guild_id, name, permissions, position)
+         SELECT n, $1, 'r', 0, 1 FROM generate_series(1, 250) n",
+        "INSERT INTO invites (code, guild_id, creator_id)
+         SELECT 'code' || n, $1, (SELECT owner_id FROM guilds WHERE id = $1)
+         FROM generate_series(1, 200) n",
+    ] {
+        sqlx::query(sql).bind(guild).execute(&db).await.unwrap();
+    }
+    for (what, body) in [
+        ("channels", json!({"name": "x"})),
+        ("roles", json!({"name": "x", "permissions": "0"})),
+        ("invites", json!({})),
+    ] {
+        let path = format!("/guilds/{}/{what}", g.id);
+        let (s, b) = srv
+            .call(Method::POST, &path, Some(&alice.token), Some(body))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {b}");
+        assert_eq!(b["code"], format!("too_many_{what}"));
+    }
+}
+
+/// Requests that change something are limited per user, reads aren't.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn writes_are_rate_limited(db: PgPool) {
+    let srv = spawn_with(db, |c| c.limits.writes = Rule::new(3, 3600)).await;
+    let alice = srv.register("alice").await;
+    let rename = |n: usize| {
+        let body = json!({"display_name": format!("A{n}")});
+        srv.call(Method::PATCH, "/users/@me", Some(&alice.token), Some(body))
+    };
+    for n in 0..3 {
+        assert_eq!(rename(n).await.0, StatusCode::OK);
+    }
+    assert_eq!(rename(3).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let (s, _) = srv
+        .call(Method::GET, "/users/@me", Some(&alice.token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

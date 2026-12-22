@@ -1459,9 +1459,17 @@ export function callKey(channel: ChannelEntryLike): Promise<CallKey> {
   });
 }
 
-/** Encrypts and sends a text message or an edit. */
-export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attachments: Id[] = []): Promise<Message> {
-  const remote = viaLeader<Message>("sendEncrypted", plain(channel), payload, attachments);
+/**
+ * Encrypts and sends a text message or an edit. `nonce`: the same for a
+ * repeated attempt, so the server doesn't store the message twice.
+ */
+export function sendEncrypted(
+  channel: ChannelEntryLike,
+  payload: Payload,
+  attachments: Id[] = [],
+  nonce: string = crypto.randomUUID(),
+): Promise<Message> {
+  const remote = viaLeader<Message>("sendEncrypted", plain(channel), payload, attachments, nonce);
   if (remote) return remote;
   return enqueue(channel.key, async () => {
     const c = ctx;
@@ -1483,7 +1491,7 @@ export function sendEncrypted(channel: ChannelEntryLike, payload: Payload, attac
           channel.id,
           out.data,
           c.me.device_id,
-          crypto.randomUUID(),
+          nonce,
           payload.type === "edit",
           attachments,
           franking,

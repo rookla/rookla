@@ -5,6 +5,7 @@
 //! never handed out again, because other servers know the account by its
 //! handle and a new owner of the name would inherit its identity there.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -210,15 +211,21 @@ pub async fn delete_account(
     }
     check_owns_none(&mut *state.db.acquire().await?, me).await?;
 
-    let (avatar, queued) = erase(&state, me, req.delete_messages, true).await?;
-    if let Some(hash) = avatar {
-        let _ = state
-            .storage
-            .delete(&super::avatars::key(db_id(me), &hash))
-            .await;
-    }
-    super::users::profile_changed(&state, me, queued).await?;
-    tracing::info!(user_id = %me, "account deleted by its owner");
+    // Not stopped halfway by the request's timeout or a closed connection.
+    tokio::spawn(async move {
+        let (avatar, queued) = erase(&state, me, req.delete_messages, true).await?;
+        if let Some(hash) = avatar {
+            let _ = state
+                .storage
+                .delete(&super::avatars::key(db_id(me), &hash))
+                .await;
+        }
+        super::users::profile_changed(&state, me, queued).await?;
+        tracing::info!(user_id = %me, "account deleted by its owner");
+        ApiResult::Ok(())
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -367,41 +374,64 @@ pub async fn erase(
             },
         );
     }
-    for (message, channel) in deleted {
-        publish_message_delete(state, sf(message), sf(channel)).await;
-    }
     let cleanup = state.clone();
     tokio::spawn(async move {
+        publish_deleted_messages(&cleanup, deleted).await;
         let _ = super::attachments::cleanup_once(&cleanup).await;
     });
     Ok((avatar, queued))
 }
 
-async fn publish_message_delete(
-    state: &AppState,
-    id: rookla_proto::Snowflake,
-    channel_id: rookla_proto::Snowflake,
-) {
-    let event = ServerEvent::MessageDelete { id, channel_id };
+/// Announces the messages of a deleted account, a few at a time so that
+/// connections can keep up.
+async fn publish_deleted_messages(state: &AppState, deleted: Vec<(i64, i64)>) {
+    let mut by_channel: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (message, channel) in deleted {
+        by_channel.entry(channel).or_default().push(message);
+    }
+    for (channel, messages) in by_channel {
+        let topics = match channel_topics(state, channel).await {
+            Ok(topics) => topics,
+            Err(err) => {
+                tracing::warn!(error = %err, channel, "failed to announce deleted messages");
+                continue;
+            }
+        };
+        for chunk in messages.chunks(50) {
+            for &id in chunk {
+                for topic in &topics {
+                    state.bus.publish(
+                        *topic,
+                        ServerEvent::MessageDelete {
+                            id: sf(id),
+                            channel_id: sf(channel),
+                        },
+                    );
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Who hears about a channel's messages: its guild or the DM's participants.
+async fn channel_topics(state: &AppState, channel: i64) -> sqlx::Result<Vec<Topic>> {
     let guild: Option<Option<i64>> =
         sqlx::query_scalar("SELECT guild_id FROM channels WHERE id = $1")
-            .bind(db_id(channel_id))
+            .bind(channel)
             .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
-    match guild {
-        Some(Some(g)) => state.bus.publish(Topic::Guild(sf(g)), event),
-        Some(None) => {
-            let users: Vec<i64> =
-                sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
-                    .bind(db_id(channel_id))
-                    .fetch_all(&state.db)
-                    .await
-                    .unwrap_or_default();
-            for u in users {
-                state.bus.publish(Topic::User(sf(u)), event.clone());
-            }
-        }
-        None => {}
-    }
+            .await?;
+    Ok(match guild {
+        Some(Some(guild)) => vec![Topic::Guild(sf(guild))],
+        Some(None) => sqlx::query_scalar::<_, i64>(
+            "SELECT user_id FROM dm_participants WHERE channel_id = $1",
+        )
+        .bind(channel)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|user| Topic::User(sf(user)))
+        .collect(),
+        None => Vec::new(),
+    })
 }
