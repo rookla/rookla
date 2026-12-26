@@ -63,6 +63,7 @@ export function Setup({
       onBusy(false);
       await refresh();
     } catch (err) {
+      onBusy(false);
       setError(errorText(t, err));
       setBusy(false);
     }

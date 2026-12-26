@@ -188,7 +188,13 @@
     "openFolder": "Protokollordner öffnen",
     "empty": "Noch keine Protokollmeldungen."
   },
+  "unreadable": {
+    "title": "Die Server-App kann nicht starten",
+    "text": "Stelle eine Sicherung wieder her oder repariere die oben genannte Datei von Hand. Die unlesbaren Einstellungen bleiben beim Wiederherstellen erhalten.",
+    "logs": "Protokollordner öffnen"
+  },
   "errors": {
+    "settings_unreadable": "Die Einstellungen sind nicht lesbar: {{message}}",
     "failed": "Etwas ist schiefgegangen: {{message}}",
     "invalid_settings": "Bitte prüfe deine Eingaben: {{message}}",
     "start_failed": "Der Server konnte nicht starten: {{message}}",

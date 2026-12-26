@@ -378,6 +378,23 @@ async fn clean_up(layout: &Layout, pg: &Postgres, logs: &Logs) {
     let _ = std::fs::remove_file(layout.root.join(SETTINGS_BEFORE_RESTORE));
 }
 
+/// Removes a file or folder an earlier restore left behind. Restoring on top
+/// of it could later put that old data back, so a failure ends the restore
+/// before anything changes.
+fn remove_leftover(path: &Path) -> Result<()> {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {} of an earlier restore", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Restores an archive. The database must run and the server must be
 /// stopped. Returns the restored settings; the database password of the
 /// current installation is kept, since it belongs to this cluster.
@@ -400,7 +417,7 @@ pub async fn restore(
         manifest.format
     );
     let staging = layout.root.join(".restore");
-    let _ = std::fs::remove_dir_all(&staging);
+    remove_leftover(&staging)?;
     crate::fsutil::private_dir(&staging)?;
     let result = restore_staged(layout, pg, current, archive, &manifest, &staging, logs).await;
     let _ = std::fs::remove_dir_all(&staging);
@@ -454,8 +471,9 @@ async fn restore_staged(
     // commit point), a crash makes the next start put the previous data
     // back instead of running on half-swapped or empty data.
     let old = layout.root.join(SERVER_BEFORE_RESTORE);
-    let _ = std::fs::remove_dir_all(&old);
+    remove_leftover(&old)?;
     let settings_before = layout.root.join(SETTINGS_BEFORE_RESTORE);
+    remove_leftover(&settings_before)?;
     let before = Before {
         server_files: layout.server_data().exists(),
         settings: layout.settings().exists(),
@@ -550,6 +568,29 @@ mod tests {
         remove_unfinished(&dir);
         assert!(keep.iter().all(|n| dir.join(n).exists()));
         assert!(gone.iter().all(|n| !dir.join(n).exists()));
+    }
+
+    #[test]
+    fn leftovers_are_gone_or_end_the_restore() {
+        let l = layout("leftover");
+        let old = l.root.join(SERVER_BEFORE_RESTORE);
+        remove_leftover(&old).unwrap();
+        std::fs::create_dir_all(old.join("uploads")).unwrap();
+        std::fs::write(old.join(KEY_FILE), "older").unwrap();
+        // Windows doesn't delete a file that is open like this.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let open = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(old.join(KEY_FILE))
+                .unwrap();
+            assert!(remove_leftover(&old).is_err());
+            drop(open);
+        }
+        remove_leftover(&old).unwrap();
+        assert!(!old.exists());
     }
 
     #[test]

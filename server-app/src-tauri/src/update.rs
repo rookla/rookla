@@ -60,9 +60,12 @@ fn texts() -> Texts {
     }
 }
 
-/// Whether this build was configured for updates.
+/// Whether this build was configured for updates. Releases only offer them
+/// for Windows; Linux packages are updated by hand.
 pub fn enabled() -> bool {
-    PUBKEY.is_some_and(|k| !k.trim().is_empty()) && ENDPOINT.is_some_and(|e| !e.trim().is_empty())
+    cfg!(windows)
+        && PUBKEY.is_some_and(|k| !k.trim().is_empty())
+        && ENDPOINT.is_some_and(|e| !e.trim().is_empty())
 }
 
 /// How often a running app looks for updates on its own.
@@ -178,7 +181,21 @@ async fn check_and_offer<R: Runtime>(app: &AppHandle<R>, manual: bool) -> CheckR
         *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) = Some(update.version.clone());
         return Ok(Outcome::Offered);
     }
-    let bytes = update.download(|_, _| {}, || {}).await?;
+    let failed = |err: &dyn std::fmt::Display| {
+        app.dialog()
+            .message(t.failed.replace("{error}", &err.to_string()))
+            .title(t.title)
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+    };
+    // The user said yes and waits for something to happen.
+    let bytes = match update.download(|_, _| {}, || {}).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            failed(&err);
+            return Ok(Outcome::Offered);
+        }
+    };
     // Stop the database before the installer replaces the programs.
     app.state::<rookla_host::Host>().stop().await;
     // The installer is started from this process and so joins the job object
@@ -191,11 +208,7 @@ async fn check_and_offer<R: Runtime>(app: &AppHandle<R>, manual: bool) -> CheckR
         Err(err) => {
             rookla_host::process::tie_children_to_this_process();
             let _ = app.state::<rookla_host::Host>().start().await;
-            app.dialog()
-                .message(t.failed.replace("{error}", &err.to_string()))
-                .title(t.title)
-                .kind(MessageDialogKind::Error)
-                .blocking_show();
+            failed(&err);
             Ok(Outcome::Offered)
         }
     }

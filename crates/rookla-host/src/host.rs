@@ -47,6 +47,8 @@ struct Running {
     server: Option<Managed>,
     /// Someone is starting the server right now.
     server_starting: bool,
+    /// Since when `server` runs without answering: it wasn't ready in time.
+    unready_since: Option<tokio::time::Instant>,
     livekit: Option<Managed>,
     _edge: Edge,
     tls: watch::Receiver<TlsStatus>,
@@ -59,7 +61,8 @@ struct Running {
 struct Upnp {
     task: JoinHandle<()>,
     status: watch::Receiver<UpnpStatus>,
-    ports: Vec<Port>,
+    /// What the router forwards for us; only that is removed again.
+    mapped: Arc<Mutex<Vec<Port>>>,
     gateway: Option<std::net::IpAddr>,
 }
 
@@ -83,6 +86,9 @@ pub struct Host {
 }
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(120);
+/// After this long a restarted server that still doesn't answer is replaced.
+/// Generous: it may be working on a large database migration.
+const UNREADY_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// How often the domain's IPv6 addresses are looked up again.
 const IPV6_CHECK: Duration = Duration::from_secs(5 * 60);
 /// How often the watchdog looks at the server and LiveKit, and every how
@@ -130,16 +136,18 @@ impl Host {
         p.error = error;
     }
 
-    /// Saves new settings; a running instance is restarted.
+    /// Saves new settings; a running instance is restarted. One that is
+    /// just starting does so first, so that the new settings apply.
     pub async fn configure(&self, mut settings: Settings) -> Result<()> {
         settings.validate()?;
+        let _op = self.ops.lock().await;
         let first = self.settings()?.is_none();
         if first {
             self.adopt_cluster(&mut settings)?;
         }
         let was_running = self.running.lock().await.is_some();
         if was_running {
-            self.stop().await;
+            self.stop_locked().await;
         }
         settings.save(&self.layout.settings())?;
         if first {
@@ -147,9 +155,17 @@ impl Host {
         }
         self.logs.push("host", "settings saved");
         if was_running {
-            self.start().await?;
+            self.start_locked().await?;
         }
         Ok(())
+    }
+
+    /// Changes the stored settings without restarting anything.
+    pub async fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let _op = self.ops.lock().await;
+        let mut settings = self.settings()?.context("not set up")?;
+        change(&mut settings);
+        settings.save(&self.layout.settings())
     }
 
     pub async fn status(&self) -> Status {
@@ -244,6 +260,11 @@ impl Host {
     /// Starts everything. Errors are also kept in the status.
     pub async fn start(&self) -> Result<()> {
         let _op = self.ops.lock().await;
+        self.start_locked().await
+    }
+
+    /// [`Self::start`] while holding `ops`.
+    async fn start_locked(&self) -> Result<()> {
         if self.running.lock().await.is_some() {
             return Ok(());
         }
@@ -281,10 +302,12 @@ impl Host {
             let _ = pg.stop(&self.logs).await;
             return Err(e);
         }
-        // Undoing a restore may have put the previous settings back.
-        let settings = self.settings()?.context("the server is not set up yet")?;
-
-        let result = self.start_services(&settings, pg.clone()).await;
+        let result = async {
+            // Undoing a restore may have put the previous settings back.
+            let settings = self.settings()?.context("the server is not set up yet")?;
+            self.start_services(&settings, pg.clone()).await
+        }
+        .await;
         if result.is_err() {
             let _ = pg.stop(&self.logs).await;
         }
@@ -386,11 +409,13 @@ impl Host {
                 }
             }));
             let gateway = settings.upnp_gateway;
-            let (task, status) = upnp::spawn(ports.clone(), gateway, rx, self.logs.clone());
+            let mapped = Arc::default();
+            let (task, status) =
+                upnp::spawn(ports, gateway, rx, Arc::clone(&mapped), self.logs.clone());
             Some(Upnp {
                 task,
                 status,
-                ports,
+                mapped,
                 gateway,
             })
         } else {
@@ -401,6 +426,7 @@ impl Host {
             pg,
             server: Some(server),
             server_starting: false,
+            unready_since: None,
             livekit,
             tls: edge.tls.clone(),
             _edge: edge,
@@ -536,22 +562,16 @@ impl Host {
     }
 
     async fn wait_for_server(&self, settings: &Settings, server: &mut Managed) -> Result<()> {
-        let url = format!("http://127.0.0.1:{}/health", settings.ports.server);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
+        let client = health_client()?;
         let deadline = tokio::time::Instant::now() + SERVER_START_TIMEOUT;
         loop {
             if let Some(status) = server.exited() {
                 let tail = self.logs.tail("server", 6).join(" / ");
                 anyhow::bail!("the Rookla server stopped ({status}): {tail}");
             }
-            if client
-                .get(&url)
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
+            // The one that answers must be the one just started: it ends if
+            // another program has the port.
+            if answers(&client, settings).await && server.exited().is_none() {
                 return Ok(());
             }
             anyhow::ensure!(
@@ -590,6 +610,7 @@ impl Host {
                 if round % DATABASE_ROUNDS == 0 {
                     host.watch_database().await;
                 }
+                host.watch_unready(&settings, &mut restarts).await;
                 let mut guard = host.running.lock().await;
                 // Not there yet while the instance is still starting.
                 let Some(running) = guard.as_mut() else {
@@ -627,11 +648,15 @@ impl Host {
                 let pg = running.pg.clone();
                 drop(guard);
                 tokio::time::sleep(restart_pause(restarts)).await;
+                let mut unready_since = None;
                 let started = match host.spawn_server(&settings, &pg) {
                     Ok(mut server) => {
                         match host.wait_for_server(&settings, &mut server).await {
                             Ok(()) => restarts = 0,
-                            Err(e) => host.logs.push("host", format!("restart: {e:#}")),
+                            Err(e) => {
+                                unready_since = Some(tokio::time::Instant::now());
+                                host.logs.push("host", format!("restart: {e:#}"));
+                            }
                         }
                         Some(server)
                     }
@@ -644,6 +669,7 @@ impl Host {
                     Some(r) => {
                         r.server = started;
                         r.server_starting = false;
+                        r.unready_since = unready_since;
                     }
                     None => {
                         if let Some(server) = started {
@@ -654,6 +680,44 @@ impl Host {
                 }
             }
         })
+    }
+
+    /// Looks after a server that wasn't ready in time: once it answers all
+    /// is well, and if it never does, it is stopped for the watchdog to
+    /// start a new one.
+    async fn watch_unready(&self, settings: &Settings, restarts: &mut u32) {
+        let since = match self.running.lock().await.as_ref() {
+            Some(r) if !r.server_starting => r.unready_since,
+            _ => None,
+        };
+        let Some(since) = since else {
+            return;
+        };
+        // Without holding the lock.
+        let ready = match health_client() {
+            Ok(client) => answers(&client, settings).await,
+            Err(_) => false,
+        };
+        let mut guard = self.running.lock().await;
+        // Restarted by somebody else meanwhile?
+        let Some(running) = guard
+            .as_mut()
+            .filter(|r| !r.server_starting && r.unready_since == Some(since))
+        else {
+            return;
+        };
+        if ready {
+            running.unready_since = None;
+            *restarts = 0;
+            self.logs.push("host", "the Rookla server is ready");
+        } else if since.elapsed() >= UNREADY_LIMIT {
+            running.unready_since = None;
+            if let Some(server) = running.server.take() {
+                self.logs
+                    .push("host", "the Rookla server doesn't answer, stopping it");
+                server.stop().await;
+            }
+        }
     }
 
     /// Starts the database again if it stopped; the server reconnects by
@@ -728,10 +792,19 @@ impl Host {
     /// that was running runs again.
     pub async fn restore(&self, archive: &Path) -> Result<()> {
         backup::manifest(archive)?;
-        let current = self.settings()?;
-        let was_running = self.running.lock().await.is_some();
-        self.stop().await;
         let _op = self.ops.lock().await;
+        let was_running = self.running.lock().await.is_some();
+        // Settings that can't be read don't stand in the way: they are set
+        // aside, and only their database password is still needed.
+        let (current, broken) = match self.settings() {
+            Ok(current) => (current, None),
+            Err(e) => {
+                self.logs.push("host", format!("{e:#}"));
+                let password = Settings::salvage_db_password(&self.layout.settings());
+                (None, Some((self.set_aside_settings()?, password)))
+            }
+        };
+        self.stop_locked().await;
         self.set_phase("starting", None);
         let result = async {
             // A fresh installation restores into a new cluster. Its
@@ -749,7 +822,10 @@ impl Host {
                         "admin",
                     )?;
                     s.voice = false;
-                    self.adopt_cluster(&mut s)?;
+                    match &broken {
+                        Some((_, Some(password))) => s.secrets.db_password = password.clone(),
+                        _ => self.adopt_cluster(&mut s)?,
+                    }
                     crate::fsutil::write_private(
                         &self.layout.pg_password(),
                         s.secrets.db_password.as_bytes(),
@@ -777,24 +853,48 @@ impl Host {
         }
         .await;
         self.set_phase("stopped", None);
-        drop(_op);
+        if let (Err(_), Some((aside, _))) = (&result, &broken) {
+            // As it was, for a repair by hand.
+            let _ = crate::fsutil::rename(aside, self.layout.settings());
+        }
         match result {
-            Ok(_) => self.start().await,
+            Ok(_) => self.start_locked().await,
             Err(e) => {
                 let msg = format!("{e:#}");
                 self.logs.push("host", format!("restore failed: {msg}"));
                 self.set_phase("error", Some(msg));
                 if was_running {
                     // Its own error, if any, is in the status.
-                    let _ = self.start().await;
+                    let _ = self.start_locked().await;
                 }
                 Err(e)
             }
         }
     }
 
+    /// Renames a settings file that can't be read.
+    fn set_aside_settings(&self) -> Result<PathBuf> {
+        let secs = time::OffsetDateTime::now_utc().unix_timestamp();
+        let aside = self
+            .layout
+            .root
+            .join(format!("settings-unreadable-{secs}.json"));
+        crate::fsutil::rename(self.layout.settings(), &aside)
+            .context("moving the unreadable settings aside")?;
+        self.logs.push(
+            "host",
+            format!("moved the unreadable settings to {}", aside.display()),
+        );
+        Ok(aside)
+    }
+
     pub async fn stop(&self) {
         let _op = self.ops.lock().await;
+        self.stop_locked().await;
+    }
+
+    /// [`Self::stop`] while holding `ops`.
+    async fn stop_locked(&self) {
         let Some(mut running) = self.running.lock().await.take() else {
             return;
         };
@@ -804,7 +904,8 @@ impl Host {
         }
         if let Some(u) = running.upnp.take() {
             u.task.abort();
-            upnp::remove(&u.ports, u.gateway).await;
+            let mapped = u.mapped.lock().expect("ports lock").clone();
+            upnp::remove(&mapped, u.gateway).await;
         }
         drop(running._edge);
         if let Some(server) = running.server.take() {
@@ -871,7 +972,7 @@ impl Host {
     /// configured registration mode.
     pub async fn ensure_admin(&self, password: &str) -> Result<(), AdminError> {
         let other = |e: anyhow::Error| AdminError::Other(format!("{e:#}"));
-        let mut settings = self
+        let settings = self
             .settings()
             .map_err(other)?
             .ok_or_else(|| AdminError::Other("not set up".into()))?;
@@ -879,8 +980,10 @@ impl Host {
             return Ok(());
         }
         self.create_admin(&settings, password).await?;
-        settings.admin_created = Some(settings.admin.clone());
-        settings.save(&self.layout.settings()).map_err(other)?;
+        let created = settings.admin.clone();
+        self.update_settings(|s| s.admin_created = Some(created))
+            .await
+            .map_err(other)?;
         self.restart_server().await.map_err(other)
     }
 
@@ -949,6 +1052,7 @@ impl Host {
             Some(r) => {
                 r.server = server;
                 r.server_starting = false;
+                r.unready_since = ready.is_err().then(tokio::time::Instant::now);
             }
             None => {
                 if let Some(server) = server {
@@ -979,6 +1083,29 @@ impl std::fmt::Display for AdminError {
 }
 
 impl std::error::Error for AdminError {}
+
+fn health_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?)
+}
+
+/// Whether this instance's server answers. Another program on its port
+/// doesn't know the server name.
+async fn answers(client: &reqwest::Client, settings: &Settings) -> bool {
+    let url = format!(
+        "http://127.0.0.1:{}/.well-known/rookla",
+        settings.ports.server
+    );
+    let Ok(res) = client.get(url).send().await else {
+        return false;
+    };
+    let ok = res.status().is_success();
+    let body: serde_json::Value = res.json().await.unwrap_or_default();
+    ok && body["server_name"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(&settings.server_name()))
+}
 
 /// Pause before the `restarts`-th restart in a row.
 fn restart_pause(restarts: u32) -> Duration {

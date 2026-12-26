@@ -264,6 +264,17 @@ impl Settings {
         }
     }
 
+    /// The database password in a settings file that can't be read as a
+    /// whole, so that a restore can still open the database.
+    pub fn salvage_db_password(path: &Path) -> Option<String> {
+        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+        let rest = text.split_once("\"db_password\"")?.1.trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let (password, _) = rest.split_once('"')?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        (!password.is_empty() && password.chars().all(plain)).then(|| password.to_owned())
+    }
+
     /// Writes atomically (temporary file, then rename).
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
@@ -400,6 +411,30 @@ pub fn is_domain(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_password_in_damaged_settings() {
+        let path = std::env::temp_dir().join(format!("rookla-broken-{}.json", std::process::id()));
+        let s = Settings::new(
+            Mode::Lan {
+                host: "localhost".into(),
+            },
+            "admin",
+        )
+        .unwrap();
+        s.save(&path).unwrap();
+        let whole = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{whole} trailing")).unwrap();
+        assert!(Settings::load(&path).is_err());
+        assert_eq!(
+            Settings::salvage_db_password(&path),
+            Some(s.secrets.db_password)
+        );
+        std::fs::write(&path, "{\"db_password\": \"half").unwrap();
+        assert_eq!(Settings::salvage_db_password(&path), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Settings::salvage_db_password(&path), None);
+    }
 
     #[test]
     fn urls_and_names() {

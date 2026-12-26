@@ -219,7 +219,8 @@ jobs:
           PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
           ENDPOINT: ${{ vars.SERVER_APP_UPDATER_ENDPOINT || format('https://github.com/{0}/releases/latest/download/latest-server.json', github.repository) }}
         run: |
-          if [ -n "$SIGNING_KEY" ] && [ -n "$PUBKEY" ]; then
+          # Only Windows gets updates (latest-server.json below).
+          if [ "$RUNNER_OS" = Windows ] && [ -n "$SIGNING_KEY" ] && [ -n "$PUBKEY" ]; then
             node scripts/updater-config.mjs server-app/src-tauri/tauri.updater.conf.json
             echo "args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
             echo "ROOKLA_UPDATER_PUBKEY=$PUBKEY" >> "$GITHUB_ENV"

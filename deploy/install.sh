@@ -63,6 +63,12 @@ secret() { # random URL-safe string of $1 bytes
   head -c "$1" /dev/urandom | base64 | tr -d '\n=' | tr '+/' '-_'
 }
 
+# Whether a Docker volume exists. Docker not answering is not a "no".
+volume_exists() { # name
+  volumes=$(docker volume ls -q) || die "Docker couldn't list its volumes; nothing was changed."
+  printf '%s\n' "$volumes" | grep -qxF "$1"
+}
+
 # ------------------------------------------------------------- checks
 
 command -v docker > /dev/null 2>&1 || die "Docker is not installed. See https://docs.docker.com/engine/install/ (on a Raspberry Pi: curl -fsSL https://get.docker.com | sh)."
@@ -136,7 +142,14 @@ case "$ROOKLA_PUSH_GATEWAY" in "" | off | https://* | http://*) ;; *) die "ROOKL
 ROOKLA_PUSH_UNIFIEDPUSH="${ROOKLA_PUSH_UNIFIEDPUSH:-on}"
 case "$ROOKLA_PUSH_UNIFIEDPUSH" in on | off) ;; *) die "ROOKLA_PUSH_UNIFIEDPUSH must be on or off." ;; esac
 
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(secret 24)}"
+if [ -z "${POSTGRES_PASSWORD:-}" ]; then
+  # The database keeps the password it was created with: a new one here
+  # would lock the server out.
+  if volume_exists rookla_pgdata || volume_exists rookla_postgres; then
+    die "There is a database, but no POSTGRES_PASSWORD in $DIR/.env. Put that file back from a backup or run again with POSTGRES_PASSWORD=<password>."
+  fi
+  POSTGRES_PASSWORD=$(secret 24)
+fi
 LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-rookla}"
 LIVEKIT_API_SECRET="${LIVEKIT_API_SECRET:-$(secret 36)}"
 if [ "$ROOKLA_VOICE" = yes ]; then
@@ -147,8 +160,11 @@ else
   COMPOSE_PROFILES=""
 fi
 
+# Written beside and moved into place: a full disk or an abort must not cost
+# the secrets.
 umask 077
-cat > .env <<EOF
+rm -f .env.new
+cat > .env.new <<EOF || die "Couldn't write $DIR/.env.new; the settings are unchanged."
 # Rookla settings, written by install.sh. Edit, then: docker compose up -d
 ROOKLA_DOMAIN=$ROOKLA_DOMAIN
 ROOKLA_SERVER_NAME=$ROOKLA_SERVER_NAME
@@ -168,6 +184,8 @@ COMPOSE_PROFILES=$COMPOSE_PROFILES
 ROOKLA_PUSH_GATEWAY=$ROOKLA_PUSH_GATEWAY
 ROOKLA_PUSH_UNIFIEDPUSH=$ROOKLA_PUSH_UNIFIEDPUSH
 EOF
+sync .env.new 2> /dev/null || true
+mv -f .env.new .env
 umask 022
 
 # ------------------------------------------------------- PostgreSQL 17
@@ -252,11 +270,10 @@ pg17_dump() {
   : > "$PG_MIGRATION"
 }
 
-if docker volume inspect rookla_postgres > /dev/null 2>&1 \
-  && [ ! -f "$PG_MIGRATION" ] && [ ! -f "$PG_CHECKED" ]; then
+if [ ! -f "$PG_MIGRATION" ] && [ ! -f "$PG_CHECKED" ] && volume_exists rookla_postgres; then
   # Nothing may write to the database while it is copied.
   [ -f docker-compose.yml ] && { docker compose stop rookla > /dev/null 2>&1 || true; }
-  if ! docker volume inspect rookla_pgdata > /dev/null 2>&1; then
+  if ! volume_exists rookla_pgdata; then
     [ -f docker-compose.yml ] && { docker compose stop postgres > /dev/null 2>&1 || true; }
     pg17_start
     pg17_dump

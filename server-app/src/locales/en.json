@@ -188,7 +188,13 @@
     "openFolder": "Open log folder",
     "empty": "No log messages yet."
   },
+  "unreadable": {
+    "title": "The server app can't start",
+    "text": "Restore a backup, or repair the file named above by hand. The unreadable settings are kept when you restore.",
+    "logs": "Open log folder"
+  },
   "errors": {
+    "settings_unreadable": "The settings can't be read: {{message}}",
     "failed": "Something went wrong: {{message}}",
     "invalid_settings": "Please check your input: {{message}}",
     "start_failed": "The server could not start: {{message}}",

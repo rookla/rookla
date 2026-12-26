@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use igd_next::aio::tokio::{search_gateway, Tokio};
@@ -103,11 +104,13 @@ impl UpnpStatus {
 }
 
 /// Keeps the ports forwarded until the task is aborted; then call
-/// [`remove`]. `gateway` is the router address the operator configured.
+/// [`remove`] with the ports in `mapped`. `gateway` is the router address
+/// the operator configured.
 pub fn spawn(
     ports: Vec<Port>,
     gateway: Option<IpAddr>,
     mut ipv6_targets: watch::Receiver<Vec<Ipv6Addr>>,
+    mapped: Arc<Mutex<Vec<Port>>>,
     logs: Logs,
 ) -> (JoinHandle<()>, watch::Receiver<UpnpStatus>) {
     let (tx, rx) = watch::channel(UpnpStatus {
@@ -117,7 +120,7 @@ pub fn spawn(
     let task = tokio::spawn(async move {
         loop {
             let targets = ipv6_targets.borrow_and_update().clone();
-            let status = forward_once(&ports, gateway, &targets, &logs).await;
+            let status = forward_once(&ports, gateway, &targets, &mapped, &logs).await;
             let wait = if status.state == "failed" {
                 RETRY
             } else {
@@ -188,6 +191,7 @@ async fn forward_once(
     ports: &[Port],
     configured: Option<IpAddr>,
     ipv6_targets: &[Ipv6Addr],
+    mapped: &Mutex<Vec<Port>>,
     logs: &Logs,
 ) -> UpnpStatus {
     let gateway = match find_gateway(configured).await {
@@ -233,6 +237,14 @@ async fn forward_once(
                 "udp"
             }
         );
+        {
+            // Refused: it may be somebody else's (ours would expire).
+            let mut mapped = mapped.lock().unwrap_or_else(|e| e.into_inner());
+            mapped.retain(|m| m != p);
+            if result.is_ok() {
+                mapped.push(*p);
+            }
+        }
         match result {
             Ok(()) => status.mapped.push(name),
             Err(e) => errors.push(format!("{name}: {e}")),
@@ -279,6 +291,9 @@ async fn forward_once(
 
 /// Removes the port mappings (best effort; pinholes expire by themselves).
 pub async fn remove(ports: &[Port], configured: Option<IpAddr>) {
+    if ports.is_empty() {
+        return;
+    }
     let Ok(Ok(gateway)) =
         tokio::time::timeout(Duration::from_secs(12), find_gateway(configured)).await
     else {

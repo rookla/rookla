@@ -30,12 +30,44 @@ jobs:
             echo "$TAG is not the latest release ($latest is): :latest stays."
             exit 0
           fi
-          for name in rookla-server rookla-web; do
-            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name"
-            # A release of the Windows server app only has no images.
-            if ! docker buildx imagetools inspect "$image:${TAG#v}" > /dev/null; then
-              echo "::notice::no image $image:${TAG#v}, :latest stays"
-              continue
-            fi
-            docker buildx imagetools create -t "$image:latest" "$image:${TAG#v}"
-          done
+          # Prints an image's digest, or nothing if there is no such image.
+          digest() {
+            local out
+            for try in 1 2 3; do
+              if out=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1" 2>&1); then
+                echo "$out"
+                return
+              fi
+              if [[ "$out" == *"not found"* ]]; then return; fi
+              sleep $((try * 10))
+            done
+            echo "$1: $out" >&2
+            return 1
+          }
+          tag() { # image source
+            for try in 1 2 3; do
+              if docker buildx imagetools create -t "$1:latest" "$2"; then return; fi
+              sleep $((try * 10))
+            done
+            return 1
+          }
+          # Both images move together: a server and a web client of different
+          # versions may not work with each other.
+          base="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          server=$(digest "$base/rookla-server:${TAG#v}")
+          web=$(digest "$base/rookla-web:${TAG#v}")
+          if [ -z "$server" ] && [ -z "$web" ]; then
+            echo "::notice::no images for $TAG (a release of the server app only), :latest stays"
+            exit 0
+          fi
+          if [ -z "$server" ] || [ -z "$web" ]; then
+            echo "::error::only one of the two images exists for $TAG, :latest stays"
+            exit 1
+          fi
+          before=$(digest "$base/rookla-server:latest")
+          tag "$base/rookla-server" "$base/rookla-server@$server"
+          if ! tag "$base/rookla-web" "$base/rookla-web@$web"; then
+            if [ -n "$before" ]; then tag "$base/rookla-server" "$base/rookla-server@$before"; fi
+            echo "::error::rookla-web:latest couldn't be moved, both stay on the previous version"
+            exit 1
+          fi

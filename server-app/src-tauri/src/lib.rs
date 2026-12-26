@@ -119,7 +119,9 @@ struct AppInfo {
 
 #[tauri::command]
 async fn info(app: AppHandle, host: State<'_, Host>) -> CmdResult<AppInfo> {
-    let settings = host.settings()?;
+    let settings = host
+        .settings()
+        .map_err(|e| CmdError::new("settings_unreadable", format!("{e:#}")))?;
     Ok(AppInfo {
         settings: settings.as_ref().map(SettingsView::from),
         status: host.status().await,
@@ -212,10 +214,7 @@ async fn setup(app: AppHandle, host: State<'_, Host>, req: SetupRequest) -> CmdR
             rookla_host::host::AdminError::Other(msg) => CmdError::new("failed", msg),
         });
     }
-    if let Some(mut settings) = host.settings()? {
-        settings.setup_done = true;
-        settings.save(&host.layout().settings())?;
-    }
+    host.update_settings(|s| s.setup_done = true).await?;
     // Start with Windows by default: a server should stay up.
     let _ = app.autolaunch().enable();
     update_tray(&app).await;
