@@ -31,17 +31,25 @@ impl IdGenerator {
         }
     }
 
+    /// Continues after `id`, even if the clock has gone back since it was
+    /// made (before a restart).
+    pub fn start_after(&self, id: Snowflake) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if id.timestamp_ms() >= state.last_ms {
+            state.last_ms = id.timestamp_ms();
+            state.sequence = MAX_SEQUENCE;
+        }
+    }
+
     pub fn next(&self) -> Snowflake {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Never go backwards, even if the system clock does.
         let mut now = now_ms().max(state.last_ms);
         if now == state.last_ms {
             if state.sequence == MAX_SEQUENCE {
-                // Sequence exhausted for this millisecond: wait for the next.
-                while now <= state.last_ms {
-                    std::hint::spin_loop();
-                    now = now_ms().max(state.last_ms);
-                }
+                // Sequence exhausted for this millisecond: use the next
+                // one. Waiting for it could take long if the clock is behind.
+                now = state.last_ms + 1;
                 state.sequence = 0;
             } else {
                 state.sequence += 1;
@@ -71,5 +79,19 @@ mod tests {
         let ids: Vec<_> = (0..20_000).map(|_| generator.next()).collect();
         assert!(ids.windows(2).all(|w| w[0] < w[1]));
         assert!(ids.iter().all(|id| id.worker_id() == 3));
+    }
+
+    #[test]
+    fn continues_after_the_last_id() {
+        let generator = IdGenerator::new(3);
+        // The clock was an hour ahead before the restart.
+        let last = Snowflake::from_parts(now_ms() + 3_600_000, 3, 7);
+        generator.start_after(last);
+        let next = generator.next();
+        assert!(next > last);
+        assert!(generator.next() > next);
+        // An older one changes nothing.
+        generator.start_after(Snowflake(1));
+        assert!(generator.next() > next);
     }
 }

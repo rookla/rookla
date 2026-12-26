@@ -1007,6 +1007,11 @@ pub async fn cleanup_once(state: &AppState) -> anyhow::Result<usize> {
         purged(state, id, message_id.is_some()).await?;
         removed += 1;
     }
+    // Rows kept for a message that has been deleted since.
+    sqlx::query("DELETE FROM attachments WHERE deleted AND purged AND message_id IS NULL")
+        .execute(&state.db)
+        .await?;
+    super::unused_files::delete_queued(state).await?;
     Ok(removed)
 }
 

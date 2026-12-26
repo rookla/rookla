@@ -321,6 +321,9 @@ export const memberInviteSettings = (api: ApiClient) => api.request<MemberInvite
 export const setMemberInviteSettings = (api: ApiClient, settings: MemberInviteSettings) =>
   api.request<MemberInviteSettings>("PUT", "/admin/member-invites", settings);
 export const inviteTree = (api: ApiClient) => api.request<InviteTreeEntry[]>("GET", "/admin/invite-tree");
+/** How many accounts suspendBranch would suspend. */
+export const branchSize = async (api: ApiClient, userId: Id) =>
+  (await api.request<{ suspended: number }>("GET", `/admin/users/${userId}/branch-suspension`)).suspended;
 export const suspendBranch = (api: ApiClient, userId: Id, reason?: string) =>
   api.request<{ suspended: number }>("PUT", `/admin/users/${userId}/branch-suspension`, { reason: reason || null });
 export const myRegistrationInvites = (api: ApiClient) => api.request<MyRegistrationInvites>("GET", "/registration-invites");

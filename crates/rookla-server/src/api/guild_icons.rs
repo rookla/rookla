@@ -18,14 +18,14 @@ use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
-use super::avatars::{cached_image, prepare_image, valid_hash};
+use super::avatars::{cached_image, prepare_image, unreadable, valid_hash};
 use super::{guild_access, GuildRow, GUILD_COLUMNS};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::events::Topic;
 use crate::state::{db_id, AppState};
 
-fn key(guild_id: Snowflake, hash: &str) -> String {
+pub(super) fn key(guild_id: Snowflake, hash: &str) -> String {
     format!("guildicons/{}/{hash}", db_id(guild_id))
 }
 
@@ -34,7 +34,7 @@ fn no_icon() -> ApiError {
 }
 
 /// Removes a stored icon; failures only leave an orphaned blob behind.
-pub async fn delete_blob(state: &AppState, guild_id: Snowflake, hash: &str) {
+async fn delete_blob(state: &AppState, guild_id: Snowflake, hash: &str) {
     if let Err(e) = state.storage.delete(&key(guild_id, hash)).await {
         tracing::warn!(error = %e, %guild_id, "deleting guild icon failed");
     }
@@ -91,14 +91,15 @@ async fn set_hash(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    if let Some(old) = old {
-        drop_replaced(state, guild_id, &old).await;
-    }
     let guild = Guild::from(row);
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::GuildUpdate(guild.clone()),
     );
+    // After the event: by then somebody may have changed the guild again.
+    if let Some(old) = old {
+        drop_replaced(state, guild_id, &old).await;
+    }
     crate::audit::record(
         state,
         guild_id,
@@ -176,6 +177,6 @@ pub async fn get(
             state.config.uploads.avatar_max_bytes as usize,
         )
         .await
-        .map_err(|_| no_icon())?;
+        .map_err(|e| unreadable(e, no_icon()))?;
     cached_image(bytes, "private, max-age=31536000, immutable").ok_or_else(no_icon)
 }

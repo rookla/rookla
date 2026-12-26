@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ApiError } from "../../api/client";
 import {
+  branchSize,
   inviteTree,
   memberInviteSettings,
   setMemberInviteSettings,
@@ -148,7 +150,11 @@ export function InviteTree() {
 
   const suspend = (node: Node) =>
     void run(async () => {
-      const count = branchTargets(node);
+      // The tree may not list everyone, so the server counts (older ones can't).
+      const count = await branchSize(api, node.entry.user.id).catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 405) return branchTargets(node);
+        throw e;
+      });
       const ok = await confirmDialog({
         title: t("admin.inviteTree.confirmTitle"),
         message: t("admin.inviteTree.confirm", { name: node.entry.user.display_name, count }),

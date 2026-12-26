@@ -139,18 +139,16 @@ pub async fn register(
         // Counted in the same transaction: a taken username doesn't use it up.
         // A member's invite only works while member invites are on and its
         // creator is neither suspended nor deleted.
-        let used: Option<(Option<i64>,)> = sqlx::query_as(
+        let used: Option<(Option<i64>,)> = sqlx::query_as(AssertSqlSafe(format!(
             "UPDATE registration_invites r SET uses = uses + 1
              WHERE code = $1
                AND (NOT $2 OR (created_by IS NULL AND NOT by_member))
                AND (expires_at IS NULL OR expires_at > now())
                AND (max_uses IS NULL OR uses < max_uses)
-               AND (NOT by_member OR (
-                   (SELECT member_invites FROM server_settings)
-                   AND EXISTS (SELECT 1 FROM users u WHERE u.id = r.created_by
-                               AND u.suspended_at IS NULL AND u.deleted_at IS NULL)))
+               AND {}
              RETURNING created_by",
-        )
+            super::member_invites::ACTIVE
+        )))
         .bind(code)
         .bind(operator)
         .fetch_optional(&mut *tx)

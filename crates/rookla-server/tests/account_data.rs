@@ -310,3 +310,104 @@ async fn invites_and_reports_go_with_the_account(db: PgPool) {
         .unwrap();
     assert_eq!(reports, 0);
 }
+
+/// The name goes from guilds the user had left too, and the avatar's file is
+/// deleted once the storage works again.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deletion_reaches_old_guilds_and_retries_files(db: PgPool) {
+    use rookla_proto::gateway::ServerEvent;
+    use rookla_server::api::unused_files::delete_queued;
+    use rookla_server::storage::StorageConfig;
+
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let guild: GuildDetail = srv
+        .ok(
+            Method::POST,
+            "/guilds",
+            &alice.token,
+            Some(json!({"name":"G"})),
+            StatusCode::CREATED,
+        )
+        .await;
+    let gid = guild.guild.id.to_string();
+    join(&srv, &alice, &gid, &bob).await;
+    send(&srv, &bob, &guild.channels[0].id.to_string(), "hi").await;
+    let export: Value = srv
+        .ok(
+            Method::GET,
+            "/users/@me/export",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(export["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(export["join_notices"].as_array().unwrap().len(), 1);
+    assert_eq!(export["sessions"].as_array().unwrap().len(), 1);
+    let year = &export["sessions"][0]["signed_in_at"].as_str().unwrap()[..4];
+    assert_eq!(
+        year,
+        &export["account"]["exported_at"].as_str().unwrap()[..4]
+    );
+
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{gid}/members/@me"),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+
+    // Can't be deleted: a directory where the file should be.
+    let hash = "0123456789abcdef";
+    let StorageConfig::Local { dir } = &srv.state.config.storage else {
+        panic!("local storage expected");
+    };
+    let file = dir.join(format!("avatars/{}/{hash}", bob.id));
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    sqlx::query("UPDATE users SET avatar_hash = $1 WHERE username = 'bob'")
+        .bind(hash)
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+
+    let mut events = srv.state.bus.subscribe_all();
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            "/users/@me",
+            Some(&bob.token),
+            Some(json!({"password": "hunter2hunter2"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    loop {
+        let envelope = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .expect("the guild hears about the new name")
+            .unwrap();
+        let topic = rookla_server::events::Topic::Guild(guild.guild.id);
+        if let (ServerEvent::UserUpdate(user), true) = (&envelope.event, envelope.topic == topic) {
+            assert_eq!(user.display_name, "Deleted user");
+            break;
+        }
+    }
+
+    delete_queued(&srv.state).await.unwrap();
+    let waiting = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM unused_files")
+            .fetch_one(&srv.state.db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(waiting().await, 1);
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::write(&file, b"image").unwrap();
+    delete_queued(&srv.state).await.unwrap();
+    assert_eq!(waiting().await, 0);
+    assert!(!file.exists());
+}

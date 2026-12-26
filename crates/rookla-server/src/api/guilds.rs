@@ -336,25 +336,26 @@ pub async fn delete(
 /// name, or `None` if it didn't exist (or isn't owned by `owner`, if given).
 /// Callers publish `GUILD_DELETE`.
 pub async fn remove(
-    state: &AppState,
+    state: &Arc<AppState>,
     guild_id: Snowflake,
     owner: Option<Snowflake>,
 ) -> ApiResult<Option<String>> {
+    let mut tx = state.db.begin().await?;
     let row: Option<(String, Option<String>)> = sqlx::query_as(
         "DELETE FROM guilds WHERE id = $1 AND ($2::BIGINT IS NULL OR owner_id = $2)
          RETURNING name, icon_hash",
     )
     .bind(db_id(guild_id))
     .bind(owner.map(db_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    removed(state, guild_id, row).await
+    removed(state, tx, guild_id, row).await
 }
 
 /// Like [`remove`], but only while no active member besides `owner` is left.
 /// Returns whether the guild is gone.
 pub async fn remove_abandoned(
-    state: &AppState,
+    state: &Arc<AppState>,
     guild_id: Snowflake,
     owner: Snowflake,
 ) -> ApiResult<bool> {
@@ -376,13 +377,14 @@ pub async fn remove_abandoned(
     .bind(db_id(owner))
     .fetch_optional(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(removed(state, guild_id, row).await?.is_some())
+    Ok(removed(state, tx, guild_id, row).await?.is_some())
 }
 
-/// Finishes the deletion of a guild (its name and icon).
+/// Commits the deletion of a guild (its name and icon). The icon's file goes
+/// in the background: the storage may be slow or fail.
 async fn removed(
-    state: &AppState,
+    state: &Arc<AppState>,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     guild_id: Snowflake,
     row: Option<(String, Option<String>)>,
 ) -> ApiResult<Option<String>> {
@@ -390,8 +392,10 @@ async fn removed(
         return Ok(None);
     };
     if let Some(hash) = icon {
-        super::guild_icons::delete_blob(state, guild_id, &hash).await;
+        super::unused_files::queue(&mut tx, &super::guild_icons::key(guild_id, &hash)).await?;
     }
+    tx.commit().await?;
+    super::unused_files::delete_soon(state);
     Ok(Some(name))
 }
 

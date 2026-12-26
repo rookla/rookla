@@ -996,8 +996,9 @@ pub async fn registration_invites(
     let rows: Vec<RegistrationInviteRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REGISTRATION_INVITE_SELECT}
          WHERE (r.expires_at IS NULL OR r.expires_at > now())
-           AND (r.max_uses IS NULL OR r.uses < r.max_uses)
-         ORDER BY r.created_at DESC LIMIT 200"
+           AND (r.max_uses IS NULL OR r.uses < r.max_uses) AND {}
+         ORDER BY r.created_at DESC LIMIT 200",
+        super::member_invites::ACTIVE
     )))
     .fetch_all(&state.db)
     .await?;

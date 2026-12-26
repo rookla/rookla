@@ -24,6 +24,7 @@ pub mod read_states;
 pub mod reports;
 mod roles;
 pub mod two_factor;
+pub mod unused_files;
 pub mod users;
 
 use std::sync::Arc;
@@ -197,7 +198,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/admin/invite-tree", get(member_invites::tree))
         .route(
             "/admin/users/{user_id}/branch-suspension",
-            put(member_invites::suspend_branch),
+            get(member_invites::count_branch).put(member_invites::suspend_branch),
         )
         .route(
             "/registration-invites",

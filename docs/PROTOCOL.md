@@ -540,7 +540,7 @@ clients render it without interpreting HTML and only link http(s) URLs.
 | POST   | `/users/@me/two-factor/disable` `{password, code}` | TOTP or recovery code → 204 |
 | POST   | `/users/@me/two-factor/recovery-codes` `{password, code}` | replaces all recovery codes → `{codes}` |
 | GET    | `/users/@me/reports` | the caller's reports and their status |
-| GET    | `/users/@me/export` | everything the server stores about the caller (for a federated user: about their copy there) as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
+| GET    | `/users/@me/export` | everything the server stores about the caller (for a federated user: about their copy there) as JSON (`format: "rookla-export/1"`: account, guilds, DMs, own messages — encrypted ones without content —, join notices, attachments, devices, blocks, settings, read states, filed reports, sessions); ids as strings; 3 per hour |
 | DELETE | `/users/@me` `{password, delete_messages?}` | local accounts only; 409 `owns_guilds` while the caller owns guilds. Leaves every guild (`MEMBER_REMOVE`), deletes devices, key backups, sessions, settings, invites and blocks, expires all uploads and removes the avatar; with `delete_messages` also every message (`MESSAGE_DELETE`). The row stays as a tombstone (`deleted_at`, suspended, display name "Deleted user", no password) so the username is never reused; the new profile is forwarded to other servers like any profile change, and they are told to erase the account (`/s2s/account-deleted`). Reports stay until their retention ends |
 
 Access tokens carry the session (refresh token family) in the `sid`
@@ -684,6 +684,7 @@ Operators are the local users listed in `ROOKLA_ADMINS`.
 | GET/PUT | `/admin/member-invites` | `{enabled, max_open}` (1–100 open invites per member) |
 | GET/PUT | `/admin/public-directory` | `{enabled}`: the directory of public guilds (default on) |
 | GET    | `/admin/invite-tree` | local accounts with an inviter or invitees: `[{user, invited_by?, created_at, is_admin, suspended, deleted}]`, oldest first |
+| GET    | `/admin/users/{u}/branch-suspension` | how many accounts the next one would suspend → `{suspended}` |
 | PUT    | `/admin/users/{u}/branch-suspension` `{reason?}` | suspends the user and everyone invited below them, skipping operators → `{suspended}` |
 | GET    | `/admin/overview` | totals: users (local/remote/suspended), guilds, channels, messages, storage |
 | GET    | `/admin/users?q=&filter=&offset=` | newest first, 50 per page; `q` = username prefix or part of the display name; `filter` = `all`/`local`/`remote`/`suspended` |

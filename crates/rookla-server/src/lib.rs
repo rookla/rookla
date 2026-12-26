@@ -51,6 +51,16 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .context("connecting to database")?;
     MIGRATOR.run(&db).await.context("running migrations")?;
     let state = build_state(config, key, db)?;
+    let last: Option<i64> = sqlx::query_scalar(
+        "SELECT GREATEST((SELECT max(id) FROM attachments), (SELECT max(id) FROM messages),
+                         (SELECT max(id) FROM users), (SELECT max(id) FROM channels))",
+    )
+    .fetch_one(&state.db)
+    .await
+    .context("looking up the last id")?;
+    if let Some(last) = last {
+        state.ids.start_after(state::sf(last));
+    }
     let ended = federation::end_denied_sessions(&state)
         .await
         .map_err(|e| anyhow::anyhow!("ending denied sessions: {}", e.message))?;

@@ -70,6 +70,14 @@ async fn allowed(state: &AppState, user: Snowflake) -> ApiResult<MemberInviteSet
 const USABLE: &str = "(r.expires_at IS NULL OR r.expires_at > now())
      AND (r.max_uses IS NULL OR r.uses < r.max_uses)";
 
+/// Whether the invite `r` works now, besides [`USABLE`]: a member's only
+/// does while member invites are on and its creator is neither suspended
+/// nor deleted.
+pub const ACTIVE: &str = "(NOT r.by_member OR (
+         (SELECT member_invites FROM server_settings)
+         AND EXISTS (SELECT 1 FROM users c WHERE c.id = r.created_by
+                     AND c.suspended_at IS NULL AND c.deleted_at IS NULL)))";
+
 async fn my_invites(state: &AppState, me: Snowflake) -> ApiResult<Vec<RegistrationInvite>> {
     let rows: Vec<RegistrationInviteRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{REGISTRATION_INVITE_SELECT}
@@ -286,6 +294,45 @@ pub async fn tree(
     ))
 }
 
+/// The accounts [`suspend_branch`] would suspend.
+async fn branch_targets(
+    state: &AppState,
+    me: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Vec<Snowflake>> {
+    // UNION (not UNION ALL) also ends the walk if a cycle ever existed.
+    let branch: Vec<(i64, String)> = sqlx::query_as(
+        "WITH RECURSIVE branch (id) AS (
+             SELECT id FROM users WHERE id = $1
+             UNION
+             SELECT u.id FROM users u JOIN branch b ON u.invited_by = b.id
+         )
+         SELECT u.id, u.username FROM users u JOIN branch USING (id)
+         WHERE u.home_server IS NULL AND u.suspended_at IS NULL AND u.deleted_at IS NULL",
+    )
+    .bind(db_id(user_id))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(branch
+        .into_iter()
+        .filter(|(id, username)| sf(*id) != me && !state.is_admin_username(username, None))
+        .map(|(id, _)| sf(id))
+        .collect())
+}
+
+/// `GET /admin/users/{user}/branch-suspension`: how many accounts it would
+/// suspend (on a large server the tree lists only the first ones).
+pub async fn count_branch(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(user_id): Path<Snowflake>,
+) -> ApiResult<Json<BranchSuspension>> {
+    require_admin(&state, me).await?;
+    Ok(Json(BranchSuspension {
+        suspended: branch_targets(&state, me, user_id).await?.len() as u32,
+    }))
+}
+
 /// `PUT /admin/users/{user}/branch-suspension`: suspends the user and
 /// every account invited below them (directly or further down). Operators
 /// in the branch are skipped, the accounts they invited are not; already
@@ -308,24 +355,7 @@ pub async fn suspend_branch(
         Some(r) if !r.trim().is_empty() => Some(validate_text(&r, 512, "reason")?),
         _ => None,
     };
-    // UNION (not UNION ALL) also ends the walk if a cycle ever existed.
-    let branch: Vec<(i64, String)> = sqlx::query_as(
-        "WITH RECURSIVE branch (id) AS (
-             SELECT id FROM users WHERE id = $1
-             UNION
-             SELECT u.id FROM users u JOIN branch b ON u.invited_by = b.id
-         )
-         SELECT u.id, u.username FROM users u JOIN branch USING (id)
-         WHERE u.home_server IS NULL AND u.suspended_at IS NULL AND u.deleted_at IS NULL",
-    )
-    .bind(db_id(user_id))
-    .fetch_all(&state.db)
-    .await?;
-    let targets: Vec<Snowflake> = branch
-        .into_iter()
-        .filter(|(id, username)| sf(*id) != me && !state.is_admin_username(username, None))
-        .map(|(id, _)| sf(id))
-        .collect();
+    let targets = branch_targets(&state, me, user_id).await?;
     suspend_accounts(&state, &targets, reason.as_deref()).await?;
     tracing::warn!(%user_id, operator = %me, count = targets.len(), "invite branch suspended");
     record_operator(

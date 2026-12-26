@@ -1745,6 +1745,27 @@ async fn member_invites_and_branch_suspension(db: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let works = |list: Value| list.to_string().contains(&pending);
+    let listed: Value = server
+        .ok(
+            Method::GET,
+            "/admin/registration-invites",
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(works(listed));
+    let count: Value = server
+        .ok(
+            Method::GET,
+            &format!("/admin/users/{alice_id}/branch-suspension"),
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(count["suspended"], 4);
     let result: Value = server
         .ok(
             Method::PUT,
@@ -1769,7 +1790,17 @@ async fn member_invites_and_branch_suspension(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "account_suspended");
-    // A suspended member's open invite doesn't work either.
+    // A suspended member's open invite doesn't work either, nor is it listed.
+    let listed: Value = server
+        .ok(
+            Method::GET,
+            "/admin/registration-invites",
+            &admin,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(!works(listed));
     let (status, _) = register_invited(&server, "erin", &pending)
         .await
         .unwrap_err();

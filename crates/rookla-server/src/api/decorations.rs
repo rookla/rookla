@@ -34,7 +34,7 @@ use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::account::require_local;
 use super::admin::require_admin;
-use super::avatars::{cache_key, cached_image, prepare_image, valid_hash};
+use super::avatars::{cache_key, cached_image, prepare_image, unreadable, valid_hash};
 use super::{load_user, USER_COLUMNS};
 use crate::audit::{operator, record_operator_in};
 use crate::auth::AuthUser;
@@ -140,17 +140,23 @@ async fn in_use(conn: &mut PgConnection, hash: &str) -> ApiResult<bool> {
 }
 
 /// Deletes the files (and reports) of those images nothing refers to
-/// anymore. Call it after the change is committed; failures only leave an
-/// unused file behind.
+/// anymore. Call it after the change is committed; the cleanup task tries
+/// again what fails.
 pub async fn delete_unused(state: &AppState, hashes: Vec<String>) {
     for hash in hashes {
-        if let Err(e) = delete_if_unused(state, &hash).await {
+        if let Err(e) = try_delete_unused(state, &hash).await {
             tracing::warn!(hash, error = %e.message, "deleting unused decoration failed");
+            let queued = async {
+                super::unused_files::queue(&mut *state.db.acquire().await?, &key(&hash)).await
+            };
+            if let Err(e) = queued.await {
+                tracing::warn!(hash, error = %e, "queueing unused decoration failed");
+            }
         }
     }
 }
 
-async fn delete_if_unused(state: &AppState, hash: &str) -> ApiResult<()> {
+pub(super) async fn try_delete_unused(state: &AppState, hash: &str) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
     lock_hash(&mut tx, hash).await?;
     if !in_use(&mut tx, hash).await? {
@@ -168,22 +174,27 @@ async fn delete_if_unused(state: &AppState, hash: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Locks every image the user made or wears, before erasing the account
-/// locks its row.
-pub async fn lock_images_of(conn: &mut PgConnection, user: i64) -> ApiResult<()> {
-    let hashes: Vec<String> = sqlx::query_scalar(
+/// Every image the user made or wears, sorted.
+pub async fn images_of(conn: &mut PgConnection, user: i64) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
         "SELECT hash FROM decorations WHERE creator_id = $1
          UNION SELECT h FROM users u, unnest(ARRAY[u.frame_hash, u.nameplate_hash, u.banner_hash]) h
                WHERE u.id = $1 AND h IS NOT NULL
          ORDER BY 1",
     )
     .bind(user)
-    .fetch_all(&mut *conn)
-    .await?;
-    for hash in hashes {
-        lock_hash(conn, &hash).await?;
+    .fetch_all(conn)
+    .await
+}
+
+/// Locks every image the user made or wears and returns them. Before
+/// locking the user's row, like everywhere else.
+pub async fn lock_images_of(conn: &mut PgConnection, user: i64) -> ApiResult<Vec<String>> {
+    let hashes = images_of(conn, user).await?;
+    for hash in &hashes {
+        lock_hash(conn, hash).await?;
     }
-    Ok(())
+    Ok(hashes)
 }
 
 /// Part of erasing an account: its decorations go (who wears them keeps
@@ -216,7 +227,7 @@ async fn local_image(state: &AppState, hash: &str) -> ApiResult<Response> {
         .storage
         .get_bytes(&key(hash), DecorationKind::Banner.max_bytes())
         .await
-        .map_err(|_| not_found())?;
+        .map_err(|e| unreadable(e, not_found()))?;
     cached_image(bytes, CACHE_CONTROL).ok_or_else(not_found)
 }
 
@@ -860,6 +871,11 @@ async fn remove_image(
     if removed.is_empty() && wearers.is_empty() {
         return Err(not_found());
     }
+    // Here and not only with the file, whose deletion can fail.
+    sqlx::query("DELETE FROM decoration_reports WHERE hash = $1")
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
     let (creator, name) = removed.into_iter().next().unwrap_or((None, String::new()));
     record_operator_in(
         &mut tx,

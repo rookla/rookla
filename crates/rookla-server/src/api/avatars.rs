@@ -27,6 +27,7 @@ use super::load_user;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{db_id, AppState};
+use crate::storage::StorageError;
 
 const HASH_LEN: usize = 16;
 
@@ -49,6 +50,18 @@ pub(crate) fn cache_key(handle: &str, hash: &str) -> String {
 
 fn no_avatar() -> ApiError {
     ApiError::not_found("avatar")
+}
+
+/// The answer when an image can't be read: `missing`, unless the storage
+/// failed (then clients may try again).
+pub(crate) fn unreadable(e: StorageError, missing: ApiError) -> ApiError {
+    match e {
+        StorageError::NotFound => missing,
+        other => {
+            tracing::error!(error = %other, "reading an image failed");
+            ApiError::internal()
+        }
+    }
 }
 
 /// Reads an uploaded avatar-sized image (PNG, JPEG, GIF or WebP, at most
@@ -225,7 +238,7 @@ async fn local_avatar(state: &AppState, username: &str, hash: &str) -> ApiResult
             state.config.uploads.avatar_max_bytes as usize,
         )
         .await
-        .map_err(|_| no_avatar())
+        .map_err(|e| unreadable(e, no_avatar()))
 }
 
 /// `GET /avatars/{username}/{hash}` (public): an avatar of a local user.

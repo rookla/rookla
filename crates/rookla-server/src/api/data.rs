@@ -15,7 +15,7 @@ use axum::Json;
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::DeleteAccountRequest;
 use serde_json::{json, Value};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::account::require_local;
 use crate::auth::{password, AuthUser};
@@ -29,12 +29,12 @@ pub const DELETED_NAME: &str = "Deleted user";
 /// Runs `sql` (with the user id as `$1`) and returns its rows as a JSON
 /// array. Ids must be selected as text: JSON numbers lose precision above
 /// 2^53 in JavaScript.
-async fn rows(state: &AppState, user: i64, sql: &str) -> ApiResult<Value> {
+async fn rows(conn: &mut PgConnection, user: i64, sql: &str) -> ApiResult<Value> {
     let text: String = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb)::text FROM ({sql}) x"
     )))
     .bind(user)
-    .fetch_one(&state.db)
+    .fetch_one(conn)
     .await?;
     serde_json::from_str(&text).map_err(|_| ApiError::internal())
 }
@@ -51,8 +51,13 @@ pub async fn export(
         crate::ratelimit::Rule::new(3, 3600),
     )?;
     let id = db_id(me);
+    // Everything as of the same moment.
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let account = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT id::text, username, home_server, display_name, avatar_hash, created_at,
                 bio, accent_color, banner_color, frame_hash, nameplate_hash, banner_hash, dm_policy, storage_quota, now() AS exported_at
@@ -61,7 +66,7 @@ pub async fn export(
     .await?;
     let account = account.get(0).cloned().unwrap_or(Value::Null);
     let guilds = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT g.id::text, g.name, m.joined_at, g.owner_id = $1 AS owner,
                 COALESCE(array_agg(r.name ORDER BY r.position) FILTER (WHERE r.name IS NOT NULL), '{}') AS roles
@@ -75,7 +80,7 @@ pub async fn export(
     )
     .await?;
     let direct_messages = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT c.id::text, c.encrypted,
                 ARRAY(SELECT u.username || COALESCE(':' || u.home_server, '')
@@ -86,7 +91,7 @@ pub async fn export(
     )
     .await?;
     let messages = rows(
-        &state,
+        &mut tx,
         id,
         &format!(
             "SELECT m.id::text, m.channel_id::text, c.guild_id::text, c.name AS channel,
@@ -94,14 +99,23 @@ pub async fn export(
                     CASE WHEN m.mls_kind IS NULL THEN m.content END AS content,
                     m.mls_kind IS NOT NULL AS encrypted
              FROM messages m JOIN channels c ON c.id = m.channel_id
-             WHERE m.author_id = $1 AND m.mls_kind IS DISTINCT FROM {}
+             WHERE m.author_id = $1 AND m.kind = 0 AND m.mls_kind IS DISTINCT FROM {}
              ORDER BY m.id",
             super::e2ee::MLS_COMMIT
         ),
     )
     .await?;
+    // Written by the server when the user joined.
+    let join_notices = rows(
+        &mut tx,
+        id,
+        "SELECT m.id::text, m.channel_id::text, c.guild_id::text, m.created_at
+         FROM messages m JOIN channels c ON c.id = m.channel_id
+         WHERE m.author_id = $1 AND m.kind <> 0 ORDER BY m.id",
+    )
+    .await?;
     let attachments = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT id::text, message_id::text, channel_id::text, filename, size, content_type,
                 encrypted, created_at, expires_at, deleted
@@ -109,78 +123,85 @@ pub async fn export(
     )
     .await?;
     let devices = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT id::text, name, created_at FROM devices WHERE user_id = $1 ORDER BY id",
     )
     .await?;
     let blocks = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT blocked_handle, created_at FROM user_blocks WHERE user_id = $1",
     )
     .await?;
     let notification_settings = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT target_id::text, level, muted FROM notification_settings WHERE user_id = $1",
     )
     .await?;
     let read_states = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT channel_id::text, last_read_id::text FROM read_states WHERE user_id = $1",
     )
     .await?;
     let reports = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT id::text, guild_id::text, message_id::text, category, reason, created_at
          FROM reports WHERE reporter_id = $1 ORDER BY id",
     )
     .await?;
     let decorations = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT id::text, kind, name, hash, status, review_note, created_at
          FROM decorations WHERE creator_id = $1 ORDER BY id",
     )
     .await?;
     let decoration_reports = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT hash, reason, created_at FROM decoration_reports
          WHERE reporter_id = $1 ORDER BY created_at",
     )
     .await?;
     let guild_invites = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT code, guild_id::text, created_at, expires_at, max_uses, uses
          FROM invites WHERE creator_id = $1 ORDER BY created_at",
     )
     .await?;
     let registration_invites = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT code, created_at, expires_at, max_uses, uses
          FROM registration_invites WHERE created_by = $1 ORDER BY created_at",
     )
     .await?;
     let invited_accounts = rows(
-        &state,
+        &mut tx,
         id,
         "SELECT username FROM users WHERE invited_by = $1 AND deleted_at IS NULL ORDER BY id",
     )
     .await?;
     let sessions = rows(
-        &state,
+        &mut tx,
         id,
-        "SELECT min(created_at) AS signed_in_at, max(expires_at) AS expires_at
-         FROM refresh_tokens WHERE user_id = $1 AND used_at IS NULL
-         GROUP BY family_id ORDER BY 1",
+        // A session's id is made when signing in; its tokens are newer.
+        &format!(
+            "SELECT to_timestamp(((family_id >> 22) + {}) / 1000.0) AS signed_in_at,
+                    max(expires_at) AS expires_at
+             FROM refresh_tokens
+             WHERE user_id = $1 AND used_at IS NULL AND expires_at > now()
+             GROUP BY family_id ORDER BY 1",
+            rookla_proto::id::EPOCH_MS
+        ),
     )
     .await?;
+    tx.commit().await?;
     let body = json!({
         "format": "rookla-export/1",
         "server": state.config.server_name,
@@ -188,6 +209,7 @@ pub async fn export(
         "guilds": guilds,
         "direct_messages": direct_messages,
         "messages": messages,
+        "join_notices": join_notices,
         "attachments": attachments,
         "encryption_devices": devices,
         "blocked_users": blocks,
@@ -236,14 +258,11 @@ pub async fn delete_account(
 
     // Not stopped halfway by the request's timeout or a closed connection.
     tokio::spawn(async move {
-        let (avatar, queued) = erase(&state, me, req.delete_messages, true).await?;
-        if let Some(hash) = avatar {
-            let _ = state
-                .storage
-                .delete(&super::avatars::key(db_id(me), &hash))
-                .await;
+        let queued = erase(&state, me, req.delete_messages, true).await?;
+        // The account is gone, whatever happens now.
+        if let Err(e) = super::users::profile_changed(&state, me, queued).await {
+            tracing::warn!(user_id = %me, error = %e.message, "announcing a deleted account failed");
         }
-        super::users::profile_changed(&state, me, queued).await?;
         tracing::info!(user_id = %me, "account deleted by its owner");
         ApiResult::Ok(())
     })
@@ -279,7 +298,7 @@ async fn check_owns_none(
 /// and leaves an anonymous tombstone (`deleted_at`, suspended). Messages in
 /// channels stay unless `delete_messages`. Works for local accounts and for
 /// copies of remote ones (after their home server announced the deletion).
-/// Returns the old avatar hash. The caller handles owned guilds first.
+/// The caller handles owned guilds first.
 ///
 /// With `announce` (a local account), the profile change and the deletion
 /// are queued for every server that knows the user in the same transaction,
@@ -290,12 +309,26 @@ pub async fn erase(
     me: rookla_proto::Snowflake,
     delete_messages: bool,
     announce: bool,
-) -> ApiResult<(Option<String>, Vec<i64>)> {
+) -> ApiResult<Vec<i64>> {
     let id = db_id(me);
     crate::voice::disconnect_everywhere(state, me).await;
-    let mut tx = state.db.begin().await?;
-    super::account::lock_sessions(&mut tx, me).await?;
-    super::decorations::lock_images_of(&mut tx, id).await?;
+    let mut attempts = 0;
+    let mut tx = loop {
+        let mut tx = state.db.begin().await?;
+        // Images before the user's row, like everywhere else: the other way
+        // round two changes could wait for each other.
+        let locked = super::decorations::lock_images_of(&mut tx, id).await?;
+        super::account::lock_sessions(&mut tx, me).await?;
+        // One added between the two isn't locked: start over.
+        let images = super::decorations::images_of(&mut tx, id).await?;
+        if images.iter().all(|hash| locked.contains(hash)) {
+            break tx;
+        }
+        attempts += 1;
+        if attempts >= 10 {
+            return Err(ApiError::internal());
+        }
+    };
     // Blocks guild creation and ownership transfers to this user (their
     // foreign key check locks the row), then checks again: one that
     // committed since the caller's check would be left without an owner.
@@ -385,6 +418,9 @@ pub async fn erase(
         .execute(&mut *tx)
         .await?;
     }
+    if let Some(hash) = avatar {
+        super::unused_files::queue(&mut tx, &super::avatars::key(id, &hash)).await?;
+    }
     let mut queued = Vec::new();
     if announce {
         queued = crate::federation::queue_profile(&mut tx, state, me).await?;
@@ -398,6 +434,9 @@ pub async fn erase(
 
     // Rejects every token and closes gateway connections.
     state.guard.set_suspended(me, true);
+    if let Err(e) = rename_in_guilds(state, me).await {
+        tracing::warn!(user_id = %me, error = %e.message, "a deleted account keeps its name in open clients");
+    }
     for guild in guilds {
         state.bus.publish(
             Topic::Guild(sf(guild)),
@@ -412,7 +451,27 @@ pub async fn erase(
         publish_deleted_messages(&cleanup, deleted).await;
         let _ = super::attachments::cleanup_once(&cleanup).await;
     });
-    Ok((avatar, queued))
+    Ok(queued)
+}
+
+/// Tells every guild with messages of a deleted account its new name, also
+/// those it had left before: clients show it at the messages.
+async fn rename_in_guilds(state: &AppState, me: rookla_proto::Snowflake) -> ApiResult<()> {
+    let user = super::load_user(state, me).await?;
+    let guilds: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT c.guild_id FROM messages m JOIN channels c ON c.id = m.channel_id
+         WHERE m.author_id = $1 AND c.guild_id IS NOT NULL",
+    )
+    .bind(db_id(me))
+    .fetch_all(&state.db)
+    .await?;
+    for guild in guilds {
+        state.bus.publish(
+            Topic::Guild(sf(guild)),
+            ServerEvent::UserUpdate(user.clone()),
+        );
+    }
+    Ok(())
 }
 
 /// Announces the messages of a deleted account, a few at a time so that

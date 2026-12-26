@@ -478,7 +478,10 @@ async fn receive_account_deleted(
     tokio::spawn(async move {
         hand_over_guilds(&state, user).await?;
         crate::api::data::erase(&state, user, notice.delete_messages, false).await?;
-        crate::api::users::publish_user_update(&state, user).await?;
+        // The account is gone, whatever happens now.
+        if let Err(e) = crate::api::users::publish_user_update(&state, user).await {
+            tracing::warn!(user = %notice.user, error = %e.message, "announcing a deleted account failed");
+        }
         tracing::info!(user = %notice.user, "remote account deleted by its home server");
         ApiResult::Ok(())
     })
