@@ -4,8 +4,11 @@
 // Everything is stored in IndexedDB, encrypted with an AES-GCM key that
 // is itself stored as a non-extractable CryptoKey: the raw key material
 // never exists in JavaScript, so a copy of the database files alone does
-// not reveal anything. Without IndexedDB (private mode, tests) a
-// per-tab in-memory store is used.
+// not reveal anything. Without IndexedDB encryption can't run: a device
+// that forgets its keys would lose every message.
+
+/** The browser doesn't let us store anything. */
+export class StorageUnavailable extends Error {}
 
 const DB_NAME = "rookla-e2ee";
 const STORE = "kv";
@@ -24,18 +27,6 @@ interface Backend {
   prefix(prefix: string): Promise<[string, unknown][]>;
   /** Deletes entries whose key starts with `prefix`. */
   deletePrefix(prefix: string): Promise<void>;
-}
-
-class MemoryBackend implements Backend {
-  private map = new Map<string, unknown>();
-  get = async (key: string) => this.map.get(key);
-  put = async (key: string, value: unknown) => void this.map.set(key, value);
-  delete = async (key: string) => void this.map.delete(key);
-  prefix = async (prefix: string) =>
-    [...this.map.entries()].filter(([k]) => k.startsWith(prefix));
-  deletePrefix = async (prefix: string) => {
-    for (const k of [...this.map.keys()]) if (k.startsWith(prefix)) this.map.delete(k);
-  };
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -85,13 +76,13 @@ class IdbBackend implements Backend {
 }
 
 async function openBackend(): Promise<Backend> {
-  if (typeof indexedDB === "undefined") return new MemoryBackend();
+  if (typeof indexedDB === "undefined") throw new StorageUnavailable("no IndexedDB");
   try {
     const open = indexedDB.open(DB_NAME, 1);
     open.onupgradeneeded = () => open.result.createObjectStore(STORE);
     return new IdbBackend(await request(open));
-  } catch {
-    return new MemoryBackend();
+  } catch (err) {
+    throw new StorageUnavailable(`IndexedDB can't be opened: ${String(err)}`);
   }
 }
 

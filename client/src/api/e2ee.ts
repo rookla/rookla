@@ -141,6 +141,10 @@ export const commitsAfter = (api: ApiClient, channelId: Id, after: Id, limit = 1
     `/channels/${channelId}/mls/commits?${new URLSearchParams({ after, limit: String(limit) })}`,
   );
 
+/** The commit that ended an epoch, if there is one. */
+export const commitOfEpoch = async (api: ApiClient, channelId: Id, epoch: number) =>
+  (await api.request<Message[]>("GET", `/channels/${channelId}/mls/commits?epoch=${epoch}&limit=1`))[0];
+
 /** A device's welcomes, oldest first. */
 export async function listWelcomes(api: ApiClient, deviceId: Id, channelId?: Id): Promise<PendingWelcome[]> {
   const limit = 20;

@@ -9,7 +9,7 @@ import { useChat, type ChannelEntry } from "./chat";
 /** Survives `stopE2ee` + `startE2ee`, like IndexedDB across reloads. */
 const disk = new Map<string, unknown>();
 /** Entries (by name, without the account) whose writes fail. */
-const broken = vi.hoisted(() => ({ writes: null as RegExp | null, servers: new Set<string>() }));
+const broken = vi.hoisted(() => ({ writes: null as RegExp | null, servers: new Set<string>(), storage: false }));
 const failWrite = (name: string) => {
   if (broken.writes?.test(name)) throw new DOMException("disk full", "QuotaExceededError");
 };
@@ -18,6 +18,7 @@ vi.mock("../e2ee/storage", () => {
   class SecureStore {
     constructor(private readonly scope: string) {}
     static async open(account: string) {
+      if (broken.storage) throw new StorageUnavailable("no storage");
       return new SecureStore(`${account}:`);
     }
     async getBytes(name: string) {
@@ -46,7 +47,8 @@ vi.mock("../e2ee/storage", () => {
       for (const k of [...disk.keys()]) if (k.startsWith(this.scope)) disk.delete(k);
     }
   }
-  return { SecureStore };
+  class StorageUnavailable extends Error {}
+  return { SecureStore, StorageUnavailable };
 });
 
 vi.mock("../api/discovery", () => ({
@@ -70,6 +72,9 @@ vi.mock("../api/e2ee", () => ({
   submitCommit: vi.fn(),
   messagesAfter: vi.fn(),
   commitsAfter: vi.fn(),
+  commitOfEpoch: vi.fn(),
+  deleteWelcome: vi.fn(async () => {}),
+  deleteBackupEntries: vi.fn(async () => {}),
   sendEncrypted: vi.fn(),
   deletedMessages: vi.fn(async () => []),
   channelDevices: vi.fn(async () => []),
@@ -160,7 +165,7 @@ class FakeDevice {
   }
   private commit(wire: Partial<Wire>) {
     this.group!.pending = { op: "commit", from: this.mine, epoch: this.group!.epoch, ...wire };
-    return JSON.stringify({ commit: JSON.stringify(this.group!.pending) });
+    return JSON.stringify({ epoch: this.group!.epoch, commit: JSON.stringify(this.group!.pending) });
   }
   hasGroup() {
     return this.group !== null;
@@ -180,6 +185,13 @@ class FakeDevice {
     const { epoch, members } = JSON.parse(info) as { epoch: number; members: Ref[] };
     this.group = { epoch, members: members.filter((m) => !sameRef(m, this.mine)), pending: null, used: [] };
     return this.commit({ add: [this.mine] });
+  }
+  createGroup() {
+    this.group = { epoch: 0, members: [this.mine], pending: null, used: [] };
+    return this.commit({});
+  }
+  joinWelcome(_gid: string, welcome: string) {
+    this.group = JSON.parse(welcome) as FakeGroup;
   }
   removeMembers(_gid: string, devices: string) {
     return this.commit({ remove: JSON.parse(devices) as Ref[] });
@@ -243,7 +255,7 @@ const wasm = {
     if (!data.startsWith("sealed:")) throw new Error("bad entry");
     return data.slice(data.indexOf(":", 7) + 1);
   },
-  frankingTag: () => undefined,
+  frankingTag: (key: string) => `tag:${key}`,
   groupId: (server: string, id: string) => `${server}/${id}`,
 };
 
@@ -293,6 +305,7 @@ beforeEach(() => {
   joins = 0;
   broken.writes = null;
   broken.servers.clear();
+  broken.storage = false;
   vi.clearAllMocks();
   e2ee.setWasmLoader(async () => wasm as never);
   vi.mocked(rest.listDevices).mockImplementation(async () => [...server]);
@@ -358,6 +371,14 @@ describe("device registration", () => {
     }
   });
 
+  it("doesn't register a device it can't store", async () => {
+    vi.spyOn(console, "warn").mockImplementationOnce(() => {});
+    broken.storage = true;
+    await e2ee.startE2ee(home, ACCOUNT);
+    expect(e2ee.useE2ee.getState()).toMatchObject({ status: "error", error: "storage_unavailable" });
+    expect(rest.registerDevice).not.toHaveBeenCalled();
+  });
+
   it("starts over when the device was removed", async () => {
     await e2ee.startE2ee(home, ACCOUNT);
     await e2ee.stopE2ee(false);
@@ -400,6 +421,52 @@ describe("key backup", () => {
     expect(uploadsOf("9")[1]![2]).toEqual(uploadsOf("9")[0]![2]);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(uploadsOf("9")).toHaveLength(2);
+  });
+
+  it("continues an upload the app was closed during", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    disk.set(`${ACCOUNT}:msg:${channelKey}|9`, {
+      sender: { user: "bob:chat.test", device_id: "3" },
+      payload: { v: 1, type: "text", body: "hi" },
+    });
+    vi.mocked(rest.uploadBackup).mockRejectedValue(new TypeError("network error"));
+    await startWithBackup();
+    await vi.waitFor(() => expect(uploadsOf("9")).toHaveLength(1));
+    await e2ee.stopE2ee(false);
+
+    vi.mocked(rest.uploadBackup).mockReset().mockResolvedValue(undefined as never);
+    vi.mocked(rest.getBackup).mockResolvedValue({ version: "7", key_check: "check:recovery", created_at: "" } as never);
+    await e2ee.startE2ee(home, ACCOUNT);
+    await vi.waitFor(() => expect(uploadsOf("9")).toHaveLength(1));
+    await vi.waitFor(() => expect(disk.has(`${ACCOUNT}:backfilling`)).toBe(false));
+  });
+
+  it("deletes a message from the backup that was deleted during its upload", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    disk.set(`${ACCOUNT}:msg:${channelKey}|9`, {
+      sender: { user: "bob:chat.test", device_id: "3" },
+      payload: { v: 1, type: "text", body: "hi" },
+    });
+    let fail: (err: Error) => void = () => {};
+    vi.mocked(rest.uploadBackup).mockImplementation((_api, _version, entries) =>
+      entries.some((e) => e.message_id === "9") ? new Promise((_, reject) => (fail = reject)) : Promise.resolve(),
+    );
+    vi.mocked(rest.deleteBackupEntries).mockRejectedValueOnce(new TypeError("network error"));
+    useChat.setState({
+      dms: { [channelKey]: { key: channelKey, server: "chat.test", id: "5", kind: "dm", encrypted: true } as ChannelEntry },
+    });
+    await startWithBackup();
+    await vi.waitFor(() => expect(uploadsOf("9")).toHaveLength(1));
+    e2ee.handleE2eeEvent("chat.test", { t: "MESSAGE_DELETE", d: { id: "9", channel_id: "5" } } as ServerEvent);
+    await vi.waitFor(() => expect(disk.has(`${ACCOUNT}:forget:msg:${channelKey}|9`)).toBe(true));
+    expect(rest.deleteBackupEntries).not.toHaveBeenCalled();
+    fail(new TypeError("network error"));
+    await vi.waitFor(() => expect(rest.deleteBackupEntries).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(uploadsOf("9")).toHaveLength(1);
+    expect(rest.deleteBackupEntries).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(disk.has(`${ACCOUNT}:forget:msg:${channelKey}|9`)).toBe(false));
+    useChat.setState({ dms: {} });
   });
 
   it("doesn't retry an upload the server refused", async () => {
@@ -565,12 +632,17 @@ describe("following a channel", () => {
   let log: Message[];
   let group: { epoch: number; members: Ref[] };
 
-  const append = (w: Wire) => {
+  const append = (w: Wire, tag?: string) => {
     const message = {
       id: `${100 + log.length}`,
       channel_id: "5",
       author: { id: "1", handle: w.from.user },
-      encrypted: { kind: w.op === "commit" ? "commit" : "application", data: JSON.stringify(w) },
+      encrypted: {
+        kind: w.op === "commit" ? "commit" : "application",
+        epoch: w.epoch,
+        data: JSON.stringify(w),
+        franking_tag: tag,
+      },
     } as unknown as Message;
     log.push(message);
     if (w.op === "commit") {
@@ -611,7 +683,10 @@ describe("following a channel", () => {
       log.filter((m) => BigInt(m.id) > BigInt(after)).slice(0, 100),
     );
     vi.mocked(rest.channelDeviceQuery).mockResolvedValue({ devices: [], answered: [] });
-    vi.mocked(rest.sendEncrypted).mockImplementation(async (_api, _id, data) => append(JSON.parse(data) as Wire));
+    vi.mocked(rest.sendEncrypted).mockImplementation(async (...args) => deliver(...args));
+    vi.mocked(rest.commitOfEpoch).mockImplementation(async (_api, _id, epoch) =>
+      log.find((m) => m.encrypted?.kind === "commit" && m.encrypted.epoch === epoch),
+    );
   });
 
   afterEach(() => {
@@ -620,6 +695,14 @@ describe("following a channel", () => {
     vi.mocked(console.warn).mockRestore();
     vi.mocked(console.error).mockRestore();
   });
+
+  /** Stores a message once per nonce, like the server. */
+  const nonces = new Map<string, Message>();
+  const deliver = (...[, , data, , nonce, , , tag]: Parameters<typeof rest.sendEncrypted>) => {
+    const message = nonces.get(nonce) ?? append(JSON.parse(data) as Wire, tag);
+    nonces.set(nonce, message);
+    return message;
+  };
 
   const open = async () => {
     await e2ee.startE2ee(home, ACCOUNT);
@@ -636,6 +719,82 @@ describe("following a channel", () => {
     const m = says(BOB, "hi");
     receive(m);
     await vi.waitFor(() => expect(textOf(m)).toBe("hi"));
+  });
+
+  it("keeps a sent message whose answer got lost", async () => {
+    await open();
+    vi.mocked(rest.sendEncrypted).mockImplementationOnce(async (...args) => {
+      deliver(...args);
+      throw new TypeError("network error");
+    });
+    await expect(e2ee.sendEncrypted(channel, text, [], "n1")).rejects.toThrow("network error");
+    await e2ee.stopE2ee(false);
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    expect(textOf(log.at(-1)!)).toBe("hello");
+    await vi.waitFor(() => expect([...disk.keys()].filter((k) => k.includes(":outbox:"))).toEqual([]));
+  });
+
+  it("repeats a message with the same franking key", async () => {
+    await open();
+    vi.mocked(rest.sendEncrypted).mockImplementationOnce(async (...args) => {
+      deliver(...args);
+      throw new TypeError("network error");
+    });
+    await expect(e2ee.sendEncrypted(channel, text, [], "n2")).rejects.toThrow("network error");
+    const sent = await e2ee.sendEncrypted(channel, text, [], "n2");
+    expect(e2ee.useE2ee.getState().decrypted[`chat.test|${sent.id}`]?.franking).toBe(sent.encrypted!.franking_tag);
+  });
+
+  it("refuses a text recipients would drop", async () => {
+    await open();
+    await expect(e2ee.sendEncrypted(channel, { v: 1, type: "text", body: "x".repeat(4001) })).rejects.toMatchObject({
+      code: "invalid_content",
+    });
+    expect(rest.sendEncrypted).not.toHaveBeenCalled();
+  });
+
+  it("stays in the group when the answer to its join got lost", async () => {
+    vi.mocked(rest.submitCommit).mockImplementationOnce((async (...args: Parameters<typeof accept>) => {
+      await accept(...args);
+      throw new TypeError("network error");
+    }) as never);
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    expect(statusOf()).toBe("error");
+    const m = says(BOB, "welcome");
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(textOf(m)).toBe("welcome"));
+    expect(joins).toBe(1);
+  });
+
+  it("uses the winner's welcome after losing the race to create the group", async () => {
+    vi.mocked(rest.groupState).mockResolvedValueOnce({ group_id: "", epoch: null, group_info: null } as never);
+    let m: Message | null = null;
+    vi.mocked(rest.submitCommit).mockImplementationOnce(async () => {
+      group = { epoch: 0, members: [BOB] };
+      const commit = commits(BOB, { add: [{ user: ACCOUNT, device_id: "1" }] });
+      const welcome = JSON.stringify({ ...group, pending: null, used: [] });
+      vi.mocked(rest.listWelcomes).mockResolvedValueOnce([
+        { id: "1", channel_id: "5", commit_message_id: commit.id, welcome },
+      ] as never);
+      m = says(BOB, "first");
+      throw new ApiError(409, "stale_epoch", "stale");
+    });
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    expect(textOf(m!)).toBe("first");
+    expect(joins).toBe(0);
+  });
+
+  it("catches up on a commit whose event never came", async () => {
+    await open();
+    commits(BOB, {});
+    const m = says(BOB, "after the commit");
+    receive(m);
+    await vi.waitFor(() => expect(textOf(m)).toBe("after the commit"));
+    expect(storedDevice().group.epoch).toBe(group.epoch);
+    expect(joins).toBe(1);
   });
 
   it("follows the group without READ_HISTORY", async () => {

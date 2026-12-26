@@ -251,6 +251,7 @@ export function EncryptionSettings() {
   const e2eeError = useE2ee((s) => s.error);
   if (status === "locked") return <p className="muted">{t("e2ee.lockedTab")}</p>;
   if (status === "unsupported") return <p className="error">{t("e2ee.unsupported")}</p>;
+  if (status === "error" && e2eeError === "storage_unavailable") return <p className="error">{t("e2ee.noStorage")}</p>;
   if (status === "error") return <p className="error">{t("e2ee.startFailed", { error: e2eeError })}</p>;
   if (status !== "ready") return <p className="muted">{t("common.loading")}</p>;
   return (

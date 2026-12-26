@@ -930,6 +930,7 @@
     "backupLockedBanner": "Older messages are in your key backup. Enter your recovery key to read them on this device.",
     "lockedTab": "Encryption is active in another tab. Close it to use encrypted messages here.",
     "unsupported": "This browser can't coordinate encryption between tabs (no Web Locks), so encrypted messages are off here. Use a current browser or the desktop app.",
+    "noStorage": "This browser doesn't allow storing data (for example in a private window), so encrypted messages are off here.",
     "startFailed": "Encryption could not be started: {{error}}",
     "unavailable": "Encryption is not available right now.",
     "settingUp": "Setting up encryption…",

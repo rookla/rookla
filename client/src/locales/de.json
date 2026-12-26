@@ -930,6 +930,7 @@
     "backupLockedBanner": "Ältere Nachrichten liegen in deinem Schlüssel-Backup. Gib deinen Wiederherstellungsschlüssel ein, um sie auf diesem Gerät zu lesen.",
     "lockedTab": "Die Verschlüsselung ist in einem anderen Tab aktiv. Schließe ihn, um verschlüsselte Nachrichten hier zu nutzen.",
     "unsupported": "Dieser Browser kann die Verschlüsselung nicht zwischen Tabs abstimmen (keine Web Locks), deshalb sind verschlüsselte Nachrichten hier aus. Nutze einen aktuellen Browser oder die Desktop-App.",
+    "noStorage": "Dieser Browser erlaubt kein Speichern von Daten (zum Beispiel in einem privaten Fenster), deshalb sind verschlüsselte Nachrichten hier aus.",
     "startFailed": "Die Verschlüsselung konnte nicht gestartet werden: {{error}}",
     "unavailable": "Die Verschlüsselung ist gerade nicht verfügbar.",
     "settingUp": "Verschlüsselung wird eingerichtet …",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "../api/types";
-import { decodePayload, encodePayload, resolveMessages, type Decrypted } from "./payload";
+import { decodePayload, fitPayload, encodePayload, resolveMessages, type Decrypted } from "./payload";
 
 function msg(id: string, author: string, kind?: "application" | "commit"): Message {
   return {
@@ -96,5 +96,24 @@ describe("resolveMessages", () => {
       ["2", null, "franking_mismatch", undefined],
       ["3", "old", undefined, undefined],
     ]);
+  });
+});
+
+describe("fitPayload", () => {
+  const file = { id: "1", name: "a.png", type: "image/png", size: 1, key: "k".repeat(43), iv: "i".repeat(16) };
+
+  it("shortens what recipients would refuse", () => {
+    const fitted = fitPayload({ v: 1, type: "text", body: "", files: [{ ...file, name: "n".repeat(250) + ".png", type: "t".repeat(101), w: 0, h: 5 }] });
+    const ref = fitted?.type === "text" ? fitted.files![0]! : null;
+    expect(ref?.name).toHaveLength(200);
+    expect(ref?.name.endsWith("….png")).toBe(true);
+    expect(ref).toMatchObject({ type: "", id: "1" });
+    expect(ref).not.toHaveProperty("w");
+  });
+
+  it("leaves the rest alone and refuses long text", () => {
+    const payload = { v: 1 as const, type: "text" as const, body: "hi", files: [file] };
+    expect(fitPayload(payload)).toEqual(payload);
+    expect(fitPayload({ v: 1, type: "text", body: "x".repeat(4001) })).toBeNull();
   });
 });

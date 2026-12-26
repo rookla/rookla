@@ -41,9 +41,32 @@ export function encodePayload(payload: Payload): string {
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const FILES_MAX = 10;
+const NAME_MAX = 200;
+const TYPE_MAX = 100;
 
 function dimension(v: unknown): boolean {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v <= 100_000;
+}
+
+/** A file name within the limit, keeping its extension. */
+function shortName(name: string): string {
+  if (name.length <= NAME_MAX) return name;
+  const extension = /\.[^.]{1,20}$/.exec(name)?.[0] ?? "";
+  return name.slice(0, NAME_MAX - extension.length - 1) + "…" + extension;
+}
+
+/**
+ * The payload as recipients accept it: they drop a whole message that breaks
+ * a limit. Null if it can't be made to fit (the text is too long).
+ */
+export function fitPayload(payload: Payload): Payload | null {
+  if (payload.type !== "text" || !payload.files) return decodePayload(encodePayload(payload));
+  const files = payload.files.map((f) => {
+    const { w, h, ...file } = f;
+    const size = dimension(w) && dimension(h) ? { w, h } : {};
+    return { ...file, name: shortName(f.name), type: f.type.length <= TYPE_MAX ? f.type : "", ...size };
+  });
+  return decodePayload(encodePayload({ ...payload, files }));
 }
 
 /** Validates file references; null if invalid, [] if absent. */
@@ -58,9 +81,9 @@ function decodeFiles(value: unknown): FileRef[] | null {
       typeof f.id === "string" &&
       /^\d{1,20}$/.test(f.id) &&
       typeof f.name === "string" &&
-      f.name.length <= 200 &&
+      f.name.length <= NAME_MAX &&
       typeof f.type === "string" &&
-      f.type.length <= 100 &&
+      f.type.length <= TYPE_MAX &&
       typeof f.size === "number" &&
       Number.isSafeInteger(f.size) &&
       f.size >= 0 &&

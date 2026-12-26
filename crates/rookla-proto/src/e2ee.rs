@@ -265,6 +265,16 @@ pub struct PendingWelcome {
     pub commit_message_id: Snowflake,
 }
 
+/// `GET /channels/{id}/mls/commits`, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommitsQuery {
+    /// Only commits with a larger message id.
+    pub after: Option<Snowflake>,
+    /// Only the commit that ended this epoch.
+    pub epoch: Option<u64>,
+    pub limit: Option<u32>,
+}
+
 /// `GET /users/@me/mls/welcomes`, oldest first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WelcomeQuery {

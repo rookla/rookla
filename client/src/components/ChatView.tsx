@@ -527,6 +527,7 @@ export function ChatView() {
   const peerBlocked = useIsBlocked(peer?.handle);
   const encrypted = !!channel?.encrypted;
   const e2eeStatus = useE2ee((s) => s.status);
+  const e2eeError = useE2ee((s) => s.error);
   const channelStatus = useE2ee((s) => (channel ? s.channels[channel.key] : undefined));
   const decrypted = useE2ee((s) => s.decrypted);
   const backupLocked = useE2ee((s) => !!s.backup.info && !s.backup.hasKey);
@@ -854,7 +855,7 @@ export function ChatView() {
       : e2eeStatus === "unsupported"
       ? t("e2ee.unsupported")
       : e2eeStatus === "error"
-        ? t("e2ee.unavailable")
+        ? t(e2eeError === "storage_unavailable" ? "e2ee.noStorage" : "e2ee.unavailable")
         : channelStatus?.status === "error"
           ? t("e2ee.channelFailed")
           : !e2eeReady

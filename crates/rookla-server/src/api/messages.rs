@@ -256,7 +256,7 @@ pub async fn commits(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
     Path(channel_id): Path<Snowflake>,
-    Query(query): Query<HistoryQuery>,
+    Query(query): Query<rookla_proto::e2ee::CommitsQuery>,
 ) -> ApiResult<Json<Vec<Message>>> {
     channel_access(&state, channel_id, me).await?;
     let limit = query
@@ -265,12 +265,14 @@ pub async fn commits(
         .clamp(1, limits::HISTORY_LIMIT_MAX);
     let rows: Vec<MessageRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id > $2 AND m.mls_kind = $3
+           AND ($5::BIGINT IS NULL OR m.mls_epoch = $5)
          ORDER BY m.id ASC LIMIT $4"
     )))
     .bind(db_id(channel_id))
     .bind(query.after.map(db_id).unwrap_or(0))
     .bind(super::e2ee::MLS_COMMIT)
     .bind(i64::from(limit))
+    .bind(query.epoch.map(|e| e as i64))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(

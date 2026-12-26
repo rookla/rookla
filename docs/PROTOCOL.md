@@ -852,7 +852,7 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 | POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
 | GET  | `/channels/{id}/messages?after=<id>` | log oldest first, for catching up |
 | GET/DELETE | `/users/@me/mls/welcomes[/{id}]` | welcomes waiting for my devices, oldest first; `GET` takes `?device_id=&channel_id=&after=&limit=` (at most 200) |
-| GET  | `/channels/{id}/mls/commits?after=&limit=` | the channel's commits as messages, oldest first; needs only access to the channel, so members without READ_HISTORY can follow the group |
+| GET  | `/channels/{id}/mls/commits?after=&epoch=&limit=` | the channel's commits as messages, oldest first (`epoch`: only the commit that ended it); needs only access to the channel, so members without READ_HISTORY can follow the group |
 | GET  | `/channels/{id}/mls/deleted?after=&limit=` | `[{id, message_id}]`: deleted encrypted messages, oldest first (`id` is the cursor) |
 
 - **Commits are totally ordered**: the server accepts a commit only if its

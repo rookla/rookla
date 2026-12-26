@@ -1927,6 +1927,18 @@ async fn commits_need_no_history_permission(db: PgPool) {
         commits[0].encrypted.as_ref().unwrap().kind,
         EncryptedKind::Commit
     );
+    for (epoch, count) in [(0, 1), (1, 0)] {
+        let found: Vec<Message> = srv
+            .ok(
+                Method::GET,
+                &format!("{path}&epoch={epoch}"),
+                &bob.token,
+                None,
+                StatusCode::OK,
+            )
+            .await;
+        assert_eq!(found.len(), count);
+    }
     // Hidden like the channel itself.
     set_view(&srv, &alice, &channel, &gid, "role", false).await;
     let (s, _) = srv.call(Method::GET, &path, Some(&bob.token), None).await;

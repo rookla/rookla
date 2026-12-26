@@ -16,7 +16,7 @@ import { ApiError, type ApiClient } from "../api/client";
 import { fetchWellKnown } from "../api/discovery";
 import * as rest from "../api/e2ee";
 import type { BackupEntry, BackupInfo, Device, DeviceRef, Id, Message, PublicDevice, ServerEvent, User } from "../api/types";
-import { decodePayload, encodePayload, type Decrypted, type Payload } from "../e2ee/payload";
+import { decodePayload, encodePayload, fitPayload, type Decrypted, type Payload } from "../e2ee/payload";
 import { verificationStatus } from "../e2ee/safety";
 import {
   emptyTrust,
@@ -27,7 +27,7 @@ import {
   verifiedKeys,
   type TrustDoc,
 } from "../e2ee/trust";
-import { SecureStore } from "../e2ee/storage";
+import { SecureStore, StorageUnavailable } from "../e2ee/storage";
 import { keyOf, useChat, type ChannelEntry, type Key } from "./chat";
 import { applyPatch, diffState, TabLink, type StatePatch } from "./e2eeTabs";
 
@@ -325,17 +325,23 @@ async function purge(channel: ChannelEntryLike, ids: Id[]): Promise<void> {
     const p = pendingBackup[i]!;
     if (p.channel.key === channel.key && gone.has(p.id)) pendingBackup.splice(i, 1);
   }
-  for (const id of gone) unsaved.delete(msgName(channel.key, id));
-  await write(async () => {
-    for (const id of gone) await c.store.delete(msgName(channel.key, id));
-  });
-  if (!useE2ee.getState().backup.info) return;
-  const list = [...gone];
-  for (let i = 0; i < list.length; i += 100) {
-    await rest
-      .deleteBackupEntries(c.home, channel.server, channel.id, list.slice(i, i + 100))
-      .catch((err) => console.warn("[e2ee] backup delete failed", err));
+  const names = [...gone].map((id) => msgName(channel.key, id));
+  for (const name of names) {
+    unsaved.delete(name);
+    // On its way into the backup right now: don't queue it again.
+    if (backupWork.size) purged.add(name);
   }
+  const backedUp = !!useE2ee.getState().backup.info;
+  await write(async () => {
+    for (const name of names) {
+      // Noted first, so the backup's copy goes even if the app closes now.
+      if (backedUp) await c.store.put(forgetMark(name), 1);
+      await c.store.delete(backupMark(name));
+      await c.store.delete(name);
+    }
+  });
+  // Not awaited: an upload under way would hold up the channel.
+  if (backedUp) void forgetBackedUp().catch((err) => console.warn("[e2ee] backup delete failed", err));
 }
 
 const tombstoneName = (key: Key) => `deleted:${key}`;
@@ -834,6 +840,12 @@ async function start(home: ApiClient, account: string) {
       verified: verifiedKeys(trust),
     });
     void initTrust(storedTrust === null, devices);
+    const started = ctx;
+    void (async () => {
+      await dropOldOutgoing(started);
+      await resumeBackup(started);
+      if (info && ctx === started) await forgetBackedUp();
+    })().catch((err) => console.warn("[e2ee] resuming the backup failed", err));
     for (const server of Object.keys(sessionClients())) void processWelcomes(server);
     for (const key of reopen) {
       const channel = findChannelByKey(key);
@@ -847,6 +859,11 @@ async function start(home: ApiClient, account: string) {
     if (err instanceof NoWebLocks) {
       console.warn("[e2ee] this browser has no Web Locks; encryption is disabled");
       useE2ee.setState({ status: "unsupported", error: null });
+      return;
+    }
+    if (err instanceof StorageUnavailable) {
+      console.warn("[e2ee] encryption needs storage", err);
+      useE2ee.setState({ status: "error", error: "storage_unavailable" });
       return;
     }
     console.error("[e2ee] start failed", err);
@@ -987,14 +1004,18 @@ const refused = (err: unknown) =>
  *
  * Without a clear answer the server may have taken the commit. Dropping it
  * then would leave this device in an epoch everyone else has left, so it
- * stays pending until the log tells (`settlePending`). Only a `join` is
- * dropped: the device simply joins again.
+ * stays pending until the log tells (`settlePending`, for a `join`
+ * `settleJoin`).
  */
 async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson, join = false): Promise<Id | null> {
   const c = ctx!;
   let api: ApiClient;
   try {
     api = clientFor(channel.server);
+    if (join) {
+      const joining: Joining = { epoch: out.epoch, commit: out.commit };
+      await c.store.put(joiningName(channel.key), joining);
+    }
     await persist();
   } catch (err) {
     // Never sent.
@@ -1005,13 +1026,14 @@ async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson, j
   try {
     id = (await rest.submitCommit(api, channel.id, out, c.me.device_id)).message_id;
   } catch (err) {
-    if (!join && !refused(err)) {
+    if (!refused(err)) {
       live.delete(channel.key);
       reopenLater(channel);
       throw err;
     }
     c.device.discardPending(gid);
     await persist();
+    if (join) await c.store.delete(joiningName(channel.key));
     if (isConflict(err)) return null;
     throw err;
   }
@@ -1019,6 +1041,41 @@ async function submit(channel: ChannelEntryLike, gid: string, out: CommitJson, j
   await persist();
   noteEpoch(channel, gid);
   return id;
+}
+
+/** A commit that creates or joins a group, kept until its outcome is known. */
+interface Joining {
+  epoch: number;
+  commit: string;
+}
+
+const joiningName = (key: Key) => `joining:${key}`;
+
+/**
+ * Finds out what became of a join whose answer never arrived. Returns the
+ * id of the commit if the server took it (the device is in the group then).
+ */
+async function settleJoin(channel: ChannelEntryLike, gid: string): Promise<Id | null> {
+  const c = ctx!;
+  const joining = await c.store.get<Joining>(joiningName(channel.key));
+  if (!joining) return null;
+  if (c.device.hasGroup(gid)) {
+    const taken = await rest.commitOfEpoch(clientFor(channel.server), channel.id, joining.epoch).catch((err: unknown) => {
+      // Older servers can't tell: join again.
+      if (err instanceof ApiError && err.status === 404) return undefined;
+      throw err;
+    });
+    if (taken?.encrypted?.data === joining.commit) {
+      if (c.device.hasPendingCommit(gid)) c.device.mergePending(gid);
+      await persist();
+      noteEpoch(channel, gid);
+      return taken.id;
+    }
+    c.device.deleteGroup(gid);
+    await persist();
+  }
+  await c.store.delete(joiningName(channel.key));
+  return null;
 }
 
 /** Makes sure this device is in the channel's MLS group. */
@@ -1033,29 +1090,16 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
     reconciled.delete(channel.key);
     await setCursor(channel.key, id);
     await setJoined(channel.key, id);
+    await c.store.delete(joiningName(channel.key));
   };
+  const earlier = await settleJoin(channel, gid);
+  if (earlier) return joined(earlier);
   // Fresh keys: a welcome that fails to verify is deleted.
   const trust = await trustFor(channel, 0);
 
-  // Someone may already have added us.
-  const welcomes = await rest.listWelcomes(api, c.me.device_id, channel.id);
-  for (const w of welcomes) {
-    try {
-      await withKeys(channel, trust, (t) => c.device.joinWelcome(gid, w.welcome, t));
-    } catch (err) {
-      if (err instanceof ApiError || retryable(err)) throw err;
-      console.warn("[e2ee] unusable welcome", wasmCode(err));
-      await rest.deleteWelcome(api, w.id).catch(() => {});
-      continue;
-    }
-    await persist();
-    noteEpoch(channel, gid);
-    await joined(w.commit_message_id);
-    await rest.deleteWelcome(api, w.id).catch(() => {});
-    return;
-  }
-
   for (let attempt = 0; attempt < 5; attempt++) {
+    // Someone may already have added us, also while we tried ourselves.
+    if (await joinByWelcome(channel, gid, api, trust, joined)) return;
     const state = await rest.groupState(api, channel.id);
     let out: CommitJson;
     if (state.epoch === null) {
@@ -1072,6 +1116,35 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
     if (id) return joined(id);
   }
   throw new Error("could not join the encrypted conversation");
+}
+
+/** Joins with a welcome addressed to this device, if there is a usable one. */
+async function joinByWelcome(
+  channel: ChannelEntryLike,
+  gid: string,
+  api: ApiClient,
+  trust: Trust,
+  joined: (id: Id) => Promise<void>,
+): Promise<boolean> {
+  const c = ctx!;
+  for (const w of await rest.listWelcomes(api, c.me.device_id, channel.id)) {
+    try {
+      await withKeys(channel, trust, (t) => c.device.joinWelcome(gid, w.welcome, t));
+    } catch (err) {
+      if (err instanceof ApiError || retryable(err)) throw err;
+      console.warn("[e2ee] unusable welcome", wasmCode(err));
+      await rest.deleteWelcome(api, w.id).catch(() => {});
+      continue;
+    }
+    // The position first: a welcome can't be used again once the state is
+    // stored, but without the state the position means nothing.
+    await joined(w.commit_message_id);
+    await persist();
+    noteEpoch(channel, gid);
+    await rest.deleteWelcome(api, w.id).catch(() => {});
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1155,8 +1228,17 @@ async function processOne(channel: ChannelEntryLike, message: Message, trust: Tr
       tabs?.emit("decrypted", { channel: plain(channel), message, payload });
     }
   } else if (result.kind === "own") {
-    // Sent by this device, but the local copy is gone.
-    setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" }, batch);
+    const sent = await findOutgoing(channel, enc.franking_tag);
+    if (sent) {
+      // The server took it, but the answer never arrived.
+      const value: Decrypted = { sender: c.me, payload: sent.payload, ...franked(c.wasm, sent.payload) };
+      setDecrypted(channel.key, channel.server, message.id, value, batch);
+      backupLater(channel, message.id, value);
+      settleOutgoing(sent.name);
+    } else {
+      // Sent by this device, but the local copy is gone.
+      setDecrypted(channel.key, channel.server, message.id, { error: "unavailable" }, batch);
+    }
   } else if (result.kind === "commit" && result.self_removed) {
     throw await broken(channel);
   } else if (result.kind === "commit") {
@@ -1435,6 +1517,52 @@ function franked(wasm: Wasm, payload: Payload): { franking?: string } {
   return tag ? { franking: tag } : {};
 }
 
+// ---------------------------------------------------------------- outbox
+
+/**
+ * What this device sends, kept until the server's answer is stored: MLS
+ * can't decrypt a device's own messages, so without it a message whose
+ * answer got lost would be unreadable here. A repeated attempt also has to
+ * use the same franking key, as the server keeps the first one's tag.
+ */
+interface Outgoing {
+  payload: Payload;
+  at: number;
+}
+
+const outboxPrefix = (channelKey: Key) => `outbox:${channelKey}|`;
+/** Entries that never turned up are dropped after this long. */
+const OUTBOX_KEEP_MS = 30 * 24 * 60 * 60_000;
+
+async function findOutgoing(channel: ChannelEntryLike, tag: string | undefined | null) {
+  const c = ctx;
+  if (!c || !tag) return null;
+  for (const [name, { payload }] of await c.store.list<Outgoing>(outboxPrefix(channel.key))) {
+    if (franked(c.wasm, payload).franking === tag) return { name, payload };
+  }
+  return null;
+}
+
+/** Drops an entry once the message itself is stored. */
+function settleOutgoing(name: string) {
+  const c = ctx;
+  if (!c) return;
+  const values = [...unsaved];
+  void write(async () => {
+    await saveMessages(c.store, values);
+    await c.store.delete(name);
+  }).catch((err) => console.warn("[e2ee] storing messages failed", err));
+}
+
+async function dropOldOutgoing(c: Context) {
+  for (const [name, { at }] of await c.store.list<Outgoing>("outbox:")) {
+    if (Date.now() - at > OUTBOX_KEEP_MS) await c.store.delete(name);
+  }
+}
+
+const sameContent = (a: Payload, b: Payload) =>
+  encodePayload({ ...a, fk: undefined }) === encodePayload({ ...b, fk: undefined });
+
 function randomB64url(bytes: number): string {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1484,9 +1612,16 @@ export function sendEncrypted(
     await ensureMembership(channel);
     const gid = groupIdOf(c.wasm, channel);
     const api = clientFor(channel.server);
-    // A fresh franking key per message (see `e2ee/payload.ts`).
-    const sealed: Payload = { ...payload, fk: randomB64url(32) };
+    const fitting = fitPayload(payload);
+    if (!fitting) throw new ApiError(0, "invalid_content", "the message is too long");
+    // A fresh franking key per message (see `e2ee/payload.ts`), the same for
+    // a repeated attempt.
+    const entry = outboxPrefix(channel.key) + nonce;
+    const kept = (await c.store.get<Outgoing>(entry))?.payload;
+    const sealed: Payload = kept && sameContent(kept, fitting) ? kept : { ...fitting, fk: randomB64url(32) };
     const { franking } = franked(c.wasm, sealed);
+    const outgoing: Outgoing = { payload: sealed, at: Date.now() };
+    await write(() => c.store.put(entry, outgoing));
     for (let attempt = 0; ; attempt++) {
       const out = JSON.parse(c.device.encrypt(gid, encodePayload(sealed))) as { data: string };
       // The ratchet moved: persist before the ciphertext leaves.
@@ -1502,10 +1637,14 @@ export function sendEncrypted(
           attachments,
           franking,
         );
-        const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload: sealed, franking };
-        setDecrypted(channel.key, channel.server, message.id, value);
+        // A repeated attempt may be here already, from the channel's log.
+        if (!useE2ee.getState().decrypted[keyOf(channel.server, message.id)]?.payload) {
+          const value: Decrypted = { sender: { user: c.account, device_id: c.me.device_id }, payload: sealed, franking };
+          setDecrypted(channel.key, channel.server, message.id, value);
+          backupLater(channel, message.id, value);
+        }
         await saveDecrypted();
-        backupLater(channel, message.id, value);
+        settleOutgoing(entry);
         return message;
       } catch (err) {
         if (attempt === 0 && isConflict(err)) {
@@ -1513,6 +1652,8 @@ export function sendEncrypted(
           await ensureMembership(channel);
           continue;
         }
+        // An earlier attempt may have arrived: then its entry stays.
+        if (!kept && attempt === 0 && refused(err)) await c.store.delete(entry).catch(() => {});
         throw err;
       }
     }
@@ -1595,6 +1736,13 @@ export function handleE2eeEvent(server: string, event: ServerEvent): void {
     void enqueue(channel.key, async () => {
       if (!ctx || !live.has(channel.key)) return;
       try {
+        const gid = groupIdOf(ctx.wasm, channel);
+        // Commits in between never arrived here: get them from the log.
+        if (message.encrypted!.epoch > ctx.device.epoch(gid)) {
+          await prepare(channel);
+          const at = await getCursor(channel.key);
+          if (at && !later(message.id, at)) return;
+        }
         await processOne(channel, message, await trustFor(channel));
         await persist();
         const cursor = await getCursor(channel.key);
@@ -1645,10 +1793,106 @@ const BACKUP_ENTRY_BYTES_MAX = 24 * 1024;
 const BACKUP_BATCH_BYTES = 1024 * 1024;
 let backupBatchBytes = BACKUP_BATCH_BYTES;
 
+/** Marks a stored message (by entry name) that isn't in the backup yet. */
+const backupMark = (name: string) => `unbacked:${name}`;
+/** Set while the messages from before the backup are uploaded. */
+const BACKFILLING = "backfilling";
+/** Marks a deleted message whose backup copy has to go. */
+const forgetMark = (name: string) => `forget:${name}`;
+
+/** Uploads under way (or being put together), and what was deleted meanwhile. */
+const backupWork = new Set<Promise<unknown>>();
+const purged = new Set<string>();
+
+function trackBackup<T>(work: Promise<T>): Promise<T> {
+  const entry: Promise<unknown> = work
+    .catch(() => {})
+    .then(() => {
+      backupWork.delete(entry);
+      if (!backupWork.size) purged.clear();
+    });
+  backupWork.add(entry);
+  return work;
+}
+
 function backupLater(channel: ChannelEntryLike, id: Id, value: Decrypted) {
-  if (!ctx?.recoveryKey) return;
+  const c = ctx;
+  if (!c?.recoveryKey) return;
   pendingBackup.push({ channel, id, value });
+  // Written before the message itself, so none is forgotten.
+  void write(() => c.store.put(backupMark(msgName(channel.key, id)), 1)).catch(() => {});
   scheduleBackup(2000);
+}
+
+/** Drops the marks of messages that are in the backup or never will be. */
+function backedUp(c: Context, items: { channel: ChannelEntryLike; id: Id }[]) {
+  void write(async () => {
+    for (const { channel, id } of items) await c.store.delete(backupMark(msgName(channel.key, id)));
+  }).catch(() => {});
+}
+
+/** Splits `msg:<server>|<channel>|<message>`. */
+function parseMsgName(name: string): { channel: ChannelEntryLike; id: Id } {
+  const key = name.slice(4, name.lastIndexOf("|"));
+  const at = key.lastIndexOf("|");
+  return {
+    channel: { key, server: key.slice(0, at), id: key.slice(at + 1) },
+    id: name.slice(name.lastIndexOf("|") + 1),
+  };
+}
+
+/** Queues what an earlier run decrypted but didn't get into the backup. */
+async function resumeBackup(c: Context) {
+  if (!c.recoveryKey) return;
+  if (await c.store.get(BACKFILLING)) return backfill();
+  await trackBackup(
+    (async () => {
+      for (const [mark] of await c.store.list<unknown>("unbacked:")) {
+        const name = mark.slice("unbacked:".length);
+        const value = await c.store.get<Decrypted>(name);
+        if (ctx !== c) return;
+        const item = parseMsgName(name);
+        if (value?.payload && value.sender && !purged.has(name)) pendingBackup.push({ ...item, value });
+        else backedUp(c, [item]);
+      }
+    })(),
+  );
+  if (pendingBackup.length) scheduleBackup(2000);
+}
+
+let forgetTimer: ReturnType<typeof setTimeout> | null = null;
+const FORGET_RETRY_MS = 60_000;
+
+/** Deletes the backup's copies of deleted messages; repeated until it works. */
+async function forgetBackedUp(): Promise<void> {
+  const c = ctx;
+  if (!c) return;
+  // An upload under way could bring them back.
+  await Promise.all(backupWork);
+  const channels = new Map<Key, { channel: ChannelEntryLike; ids: Id[] }>();
+  for (const [mark] of await c.store.list<unknown>("forget:")) {
+    const { channel, id } = parseMsgName(mark.slice("forget:".length));
+    const entry = channels.get(channel.key) ?? { channel, ids: [] };
+    entry.ids.push(id);
+    channels.set(channel.key, entry);
+  }
+  try {
+    for (const { channel, ids } of channels.values()) {
+      for (let i = 0; i < ids.length; i += 100) {
+        const batch = ids.slice(i, i + 100);
+        if (ctx !== c) return;
+        await rest.deleteBackupEntries(c.home, channel.server, channel.id, batch);
+        for (const id of batch) await c.store.delete(forgetMark(msgName(channel.key, id)));
+      }
+    }
+  } catch (err) {
+    console.warn("[e2ee] backup delete failed, retrying", err);
+    if (ctx !== c) return;
+    forgetTimer ??= setTimeout(() => {
+      forgetTimer = null;
+      if (ctx === c) void forgetBackedUp().catch((e) => console.warn("[e2ee] backup delete failed", e));
+    }, FORGET_RETRY_MS);
+  }
 }
 
 function scheduleBackup(ms: number) {
@@ -1659,8 +1903,15 @@ function clearBackupQueue() {
   pendingBackup.length = 0;
   if (backupTimer) clearTimeout(backupTimer);
   backupTimer = null;
+  if (forgetTimer) clearTimeout(forgetTimer);
+  forgetTimer = null;
   backupFailures = 0;
   backupBatchBytes = BACKUP_BATCH_BYTES;
+}
+
+/** Puts a failed batch back, without what was deleted meanwhile. */
+function requeue(batch: typeof pendingBackup) {
+  pendingBackup.unshift(...batch.filter((p) => !purged.has(msgName(p.channel.key, p.id))));
 }
 
 /**
@@ -1669,8 +1920,12 @@ function clearBackupQueue() {
  * hole in the backup. Only a refusal that a retry can't fix drops it (a
  * replaced backup is backfilled from the local store once unlocked again).
  */
-async function flushBackup(): Promise<boolean> {
+function flushBackup(): Promise<boolean> {
   backupTimer = null;
+  return trackBackup(uploadBatch());
+}
+
+async function uploadBatch(): Promise<boolean> {
   const c = ctx;
   const info = useE2ee.getState().backup.info;
   if (!c?.recoveryKey || !info || !pendingBackup.length) return true;
@@ -1686,13 +1941,13 @@ async function flushBackup(): Promise<boolean> {
       data = c.device.backupSeal(c.recoveryKey, channel.server, channel.id, id, JSON.stringify(value));
     } catch (err) {
       console.warn("[e2ee] backup seal failed", err);
-      pendingBackup.shift();
+      backedUp(c, [pendingBackup.shift()!]);
       continue;
     }
     if (data.length > BACKUP_ENTRY_BYTES_MAX) {
       // The server refuses it, and with it the rest of the batch.
       console.warn("[e2ee] message too large for the backup", id);
-      pendingBackup.shift();
+      backedUp(c, [pendingBackup.shift()!]);
       continue;
     }
     if (entries.length && bytes + data.length > backupBatchBytes) break;
@@ -1703,13 +1958,14 @@ async function flushBackup(): Promise<boolean> {
   try {
     if (entries.length) {
       await rest.uploadBackup(c.home, info.version, entries);
+      backedUp(c, batch);
       if (ctx === c) setBackupFull(false);
     }
   } catch (err) {
     if (ctx !== c) return false;
     if (err instanceof ApiError && err.status === 413 && batch.length > 1) {
       // An older server with a smaller body limit: send smaller batches.
-      pendingBackup.unshift(...batch);
+      requeue(batch);
       backupBatchBytes = Math.max(1, Math.floor(bytes / 2));
       console.warn("[e2ee] backup batch too large, splitting it");
       scheduleBackup(0);
@@ -1725,7 +1981,7 @@ async function flushBackup(): Promise<boolean> {
         setBackupFull(true);
       }
     } else {
-      pendingBackup.unshift(...batch);
+      requeue(batch);
       backupFailures++;
       console.warn("[e2ee] backup upload failed, retrying", err);
       scheduleBackup(Math.min(BACKUP_RETRY_MAX_MS, 1000 * 2 ** backupFailures));
@@ -1734,6 +1990,7 @@ async function flushBackup(): Promise<boolean> {
   }
   backupFailures = 0;
   if (pendingBackup.length) scheduleBackup(500);
+  else void write(() => c.store.delete(BACKFILLING)).catch(() => {});
   return true;
 }
 
@@ -1746,17 +2003,15 @@ function setBackupFull(full: boolean) {
 async function backfill() {
   const c = ctx;
   if (!c?.recoveryKey) return;
-  const rows = await c.store.list<Decrypted>("msg:");
-  for (const [name, value] of rows) {
-    if (!value.payload || !value.sender) continue;
-    // name = msg:<server>|<channel>|<message>
-    const rest_ = name.slice(4);
-    const id = rest_.slice(rest_.lastIndexOf("|") + 1);
-    const channelKey = rest_.slice(0, rest_.lastIndexOf("|"));
-    const server = channelKey.slice(0, channelKey.lastIndexOf("|"));
-    const channelId = channelKey.slice(channelKey.lastIndexOf("|") + 1);
-    pendingBackup.push({ channel: { key: channelKey, server, id: channelId }, id, value });
-  }
+  await write(() => c.store.put(BACKFILLING, 1)).catch(() => {});
+  await trackBackup(
+    (async () => {
+      for (const [name, value] of await c.store.list<Decrypted>("msg:")) {
+        if (!value.payload || !value.sender || purged.has(name)) continue;
+        pendingBackup.push({ ...parseMsgName(name), value });
+      }
+    })(),
+  );
   // Uploads batch by batch; after a failure the retry timer takes over.
   if (backupTimer) clearTimeout(backupTimer);
   backupTimer = null;
