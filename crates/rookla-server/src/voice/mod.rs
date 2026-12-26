@@ -248,12 +248,23 @@ async fn is_muted(state: &AppState, guild_id: Snowflake, user_id: Snowflake) -> 
 }
 
 /// What a user may publish in a voice channel, or `None` if they may not
-/// be connected to it at all (no access, not a voice channel, no CONNECT).
+/// be connected to it at all (no access, not a voice channel, no CONNECT,
+/// suspended).
 async fn rights_for(
     state: &AppState,
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Option<(Option<Snowflake>, PublishRights)>> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users
+             WHERE id = $1 AND suspended_at IS NULL AND deleted_at IS NULL)",
+    )
+    .bind(db_id(user_id))
+    .fetch_one(&state.db)
+    .await?;
+    if !active {
+        return Ok(None);
+    }
     let (row, access) = match channel_access(state, channel_id, user_id).await {
         Ok(v) => v,
         Err(e) if e.status == StatusCode::NOT_FOUND => return Ok(None),
@@ -324,20 +335,23 @@ pub async fn join(
     Ok(Json(grant))
 }
 
-/// Whether a voice channel has reached its user limit, not counting `me`
-/// (who may already be connected, e.g. when reconnecting).
+/// Whether a user is in a channel, and how many others are.
+const PRESENT_AND_OTHERS: &str =
+    "SELECT bool_or(user_id = $2) IS TRUE, count(*) FILTER (WHERE user_id <> $2)
+     FROM voice_states WHERE channel_id = $1";
+
+/// Whether a voice channel has no place for `me`. Whoever is connected
+/// already may reconnect, also after the limit was lowered.
 async fn is_full(state: &AppState, row: &ChannelRow, me: Snowflake) -> ApiResult<bool> {
     let Some(limit) = row.user_limit else {
         return Ok(false);
     };
-    let others: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM voice_states WHERE channel_id = $1 AND user_id <> $2",
-    )
-    .bind(row.id)
-    .bind(db_id(me))
-    .fetch_one(&state.db)
-    .await?;
-    Ok(others >= i64::from(limit))
+    let (present, others): (bool, i64) = sqlx::query_as(PRESENT_AND_OTHERS)
+        .bind(row.id)
+        .bind(db_id(me))
+        .fetch_one(&state.db)
+        .await?;
+    Ok(!present && others >= i64::from(limit))
 }
 
 /// A LiveKit token for `user_id` to join the channel's room, or `None` if
@@ -761,7 +775,41 @@ async fn on_join(
     for (other, other_guild) in others {
         remove(state, other_guild.map(sf), sf(other), user_id).await;
     }
+    // The token may be older than a mute or a change of roles. After the
+    // state exists, so that later changes find it.
+    apply_rights(state, channel_id, user_id).await?;
     Ok(starts_call.then_some(user_id))
+}
+
+/// Tells LiveKit what a connected user may publish now, or removes them if
+/// they may not be there any more.
+async fn apply_rights(
+    state: &AppState,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<()> {
+    let Some(voice) = &state.voice else {
+        return Ok(());
+    };
+    let Some((_, rights)) = rights_for(state, channel_id, user_id).await? else {
+        let guild_id: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT guild_id FROM voice_states WHERE channel_id = $1 AND user_id = $2",
+        )
+        .bind(db_id(channel_id))
+        .bind(db_id(user_id))
+        .fetch_optional(&state.db)
+        .await?;
+        remove(state, guild_id.flatten().map(sf), channel_id, user_id).await;
+        return Ok(());
+    };
+    if let Err(err) = voice
+        .rooms
+        .update_rights(&room_name(state, channel_id), &identity(user_id), rights)
+        .await
+    {
+        tracing::warn!(error = %err, %channel_id, %user_id, "failed to update voice permissions");
+    }
+    Ok(())
 }
 
 /// Removes a participant that joined without a place (limit reached,
@@ -848,14 +896,11 @@ async fn over_limit(
         .bind(db_id(channel_id))
         .execute(&mut **tx)
         .await?;
-    let (present, others): (bool, i64) = sqlx::query_as(
-        "SELECT bool_or(user_id = $2) IS TRUE, count(*) FILTER (WHERE user_id <> $2)
-         FROM voice_states WHERE channel_id = $1",
-    )
-    .bind(db_id(channel_id))
-    .bind(db_id(user_id))
-    .fetch_one(&mut **tx)
-    .await?;
+    let (present, others): (bool, i64) = sqlx::query_as(PRESENT_AND_OTHERS)
+        .bind(db_id(channel_id))
+        .bind(db_id(user_id))
+        .fetch_one(&mut **tx)
+        .await?;
     Ok(!present && others >= i64::from(limit))
 }
 
@@ -1029,18 +1074,7 @@ async fn try_enforce(state: &AppState, guild_id: Snowflake, scope: Scope) -> Api
             remove(state, Some(guild_id), channel_id, user_id).await;
             continue;
         }
-        match rights_for(state, channel_id, user_id).await? {
-            None => remove(state, Some(guild_id), channel_id, user_id).await,
-            Some((_, rights)) => {
-                if let Err(err) = voice
-                    .rooms
-                    .update_rights(&room_name(state, channel_id), &identity(user_id), rights)
-                    .await
-                {
-                    tracing::warn!(error = %err, "failed to update voice permissions");
-                }
-            }
-        }
+        apply_rights(state, channel_id, user_id).await?;
     }
     Ok(())
 }
@@ -1137,6 +1171,9 @@ async fn listen(state: Arc<AppState>) {
                 }
             }
             Err(RecvError::Lagged) => {
+                // That subscription is dead. The new one comes first, so
+                // nothing is missed between it and the checks.
+                events = state.bus.subscribe_all();
                 let guilds: Vec<i64> = sqlx::query_scalar(
                     "SELECT DISTINCT guild_id FROM voice_states WHERE guild_id IS NOT NULL",
                 )
@@ -1175,11 +1212,21 @@ fn check_for(envelope: &Envelope) -> Option<(Snowflake, Scope)> {
 }
 
 /// Brings `voice_states` in line with the participants LiveKit reports.
+///
+/// People come and go while the rooms are listed, so nothing is done on the
+/// word of that list alone: a state is only deleted if its connection (SID)
+/// is still the one from before, and a missing one is only added if the
+/// participant is still there when asked again.
 pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
     let Some(voice) = &state.voice else {
         return Ok(());
     };
     let started = time::OffsetDateTime::now_utc();
+    // Before asking LiveKit: whoever is recorded here was connected already.
+    let before: Vec<(i64, i64, Option<i64>, String)> =
+        sqlx::query_as("SELECT channel_id, user_id, guild_id, participant_sid FROM voice_states")
+            .fetch_all(&state.db)
+            .await?;
     let mut live: HashMap<(i64, i64), ParticipantInfo> = HashMap::new();
     for room in voice.rooms.list_rooms().await? {
         let Some(channel_id) = parse_room(state, &room) else {
@@ -1191,32 +1238,83 @@ pub async fn reconcile(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    let rows: Vec<(i64, i64, Option<i64>, time::OffsetDateTime)> =
-        sqlx::query_as("SELECT channel_id, user_id, guild_id, joined_at FROM voice_states")
-            .fetch_all(&state.db)
-            .await?;
-    let known: HashSet<(i64, i64)> = rows.iter().map(|(c, u, _, _)| (*c, *u)).collect();
-    for (channel_id, user_id, guild_id, joined_at) in rows {
-        if !live.contains_key(&(channel_id, user_id)) && joined_at < started {
-            let deleted = sqlx::query(
-                "DELETE FROM voice_states WHERE channel_id = $1 AND user_id = $2 AND joined_at < $3",
-            )
-            .bind(channel_id)
-            .bind(user_id)
-            .bind(started)
-            .execute(&state.db)
-            .await?;
-            if deleted.rows_affected() > 0 {
-                publish_remove(state, guild_id.map(sf), sf(channel_id), sf(user_id)).await;
-            }
+    for (channel_id, user_id, guild_id, sid) in &before {
+        if live.contains_key(&(*channel_id, *user_id)) {
+            continue;
+        }
+        let deleted = sqlx::query(
+            "DELETE FROM voice_states
+             WHERE channel_id = $1 AND user_id = $2 AND participant_sid = $3",
+        )
+        .bind(channel_id)
+        .bind(user_id)
+        .bind(sid)
+        .execute(&state.db)
+        .await?;
+        if deleted.rows_affected() > 0 {
+            publish_remove(state, guild_id.map(sf), sf(*channel_id), sf(*user_id)).await;
         }
     }
+    let known: HashMap<(i64, i64), &str> = before
+        .iter()
+        .map(|(c, u, _, sid)| ((*c, *u), sid.as_str()))
+        .collect();
     for ((channel_id, user_id), p) in live {
-        if !known.contains(&(channel_id, user_id)) {
-            on_join(state, sf(channel_id), &p)
-                .await
-                .map_err(|e| anyhow::anyhow!(e.message))?;
+        let recorded = known.get(&(channel_id, user_id)).copied();
+        let result = if recorded == Some(p.sid.as_str()) {
+            // In case an earlier update didn't reach LiveKit.
+            apply_rights(state, sf(channel_id), sf(user_id)).await
+        } else {
+            add_missed(state, voice, sf(channel_id), sf(user_id), &p, started).await
+        };
+        // One failure mustn't keep the others from being checked.
+        if let Err(err) = result {
+            tracing::warn!(error = %err.message, channel_id, user_id, "a voice participant was not checked");
         }
+    }
+    Ok(())
+}
+
+/// Records a participant whose webhook got lost.
+async fn add_missed(
+    state: &AppState,
+    voice: &Voice,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+    p: &ParticipantInfo,
+    started: time::OffsetDateTime,
+) -> ApiResult<()> {
+    let still_there = match voice
+        .rooms
+        .list_participants(&room_name(state, channel_id))
+        .await
+    {
+        Ok(list) => list
+            .iter()
+            .any(|x| x.identity == p.identity && x.sid == p.sid),
+        Err(err) => {
+            tracing::warn!(error = %err, %channel_id, "listing voice participants failed");
+            false
+        }
+    };
+    if !still_there {
+        return Ok(());
+    }
+    // Recorded meanwhile, here or in a channel they switched to (joining
+    // would take them out of that one).
+    let newer: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM voice_states WHERE user_id = $1
+             AND ((channel_id = $2 AND participant_sid = $3)
+                  OR (channel_id <> $2 AND joined_at >= $4)))",
+    )
+    .bind(db_id(user_id))
+    .bind(db_id(channel_id))
+    .bind(&p.sid)
+    .bind(started)
+    .fetch_one(&state.db)
+    .await?;
+    if !newer {
+        on_join(state, channel_id, p).await?;
     }
     Ok(())
 }

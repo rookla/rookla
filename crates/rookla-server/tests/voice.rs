@@ -29,13 +29,25 @@ const SECRET: &str = "a-test-secret-that-is-long-enough-for-livekit";
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+type Answers = std::collections::HashMap<(String, String), Vec<Value>>;
+
 /// Records every RoomService call as (method, body).
 #[derive(Clone, Default)]
 struct Mock {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Answers to list calls other than "nobody", by method and room; each
+    /// is used once, the last one for good.
+    lists: Arc<Mutex<Answers>>,
 }
 
 impl Mock {
+    fn answer(&self, method: &str, room: &str, answers: &[Value]) {
+        self.lists
+            .lock()
+            .unwrap()
+            .insert((method.to_owned(), room.to_owned()), answers.to_vec());
+    }
+
     async fn spawn() -> (Self, String) {
         let mock = Self::default();
         let app = Router::new()
@@ -74,7 +86,15 @@ async fn handle(
     let auth = headers["authorization"].to_str().unwrap();
     let claims = verify(SECRET, auth.strip_prefix("Bearer ").unwrap()).expect("valid admin token");
     assert_eq!(claims["iss"], KEY);
+    let room = body["room"].as_str().unwrap_or_default().to_owned();
     mock.calls.lock().unwrap().push((method.clone(), body));
+    if let Some(answers) = mock.lists.lock().unwrap().get_mut(&(method.clone(), room)) {
+        return Json(if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        });
+    }
     Json(match method.as_str() {
         "ListRooms" => json!({ "rooms": [] }),
         "ListParticipants" => json!({ "participants": [] }),
@@ -404,10 +424,11 @@ async fn permission_changes_are_enforced(db: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let update = mock
-        .wait_for("UpdateParticipant", |b| b["identity"] == bob.id.as_str())
-        .await;
-    assert_eq!(update["permission"]["canPublishSources"], json!(["CAMERA"]));
+    mock.wait_for("UpdateParticipant", |b| {
+        b["identity"] == bob.id.as_str()
+            && b["permission"]["canPublishSources"] == json!(["CAMERA"])
+    })
+    .await;
     let join: VoiceJoinResponse = srv
         .ok(
             Method::POST,
@@ -786,6 +807,14 @@ async fn user_limit(db: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK);
 
+    // Even above a limit that was lowered meanwhile.
+    joined(&srv, &small.id.to_string(), &owner.id, "PA_o").await;
+    let (status, _) = srv.call(Method::POST, &join, Some(&bob.token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let left = json!({"event":"participant_left","room":{"name":room(&srv, &small.id.to_string())},
+                      "participant":{"sid":"PA_o","identity":owner.id}});
+    assert_eq!(webhook(&srv, SECRET, left).await, StatusCode::NO_CONTENT);
+
     // Carol got her token before Bob's join was recorded: her join is the
     // one too many and leaves again.
     joined(&srv, &small.id.to_string(), &carol.id, "PA_c").await;
@@ -1072,4 +1101,114 @@ async fn dm_calls_ring_phones(db: PgPool) {
             .is_err(),
         "rang twice"
     );
+}
+
+/// The rights count from when somebody joins, not from when their token was
+/// issued.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn joining_applies_the_current_rights(db: PgPool) {
+    let (srv, mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+    let (status, body) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/voice", s.voice),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["can_speak"], true);
+    let (status, _) = srv
+        .call(
+            Method::PATCH,
+            &format!("/guilds/{}/members/{}/voice", s.guild, bob.id),
+            Some(&owner.token),
+            Some(json!({"muted": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    joined(&srv, &s.voice, &bob.id, "PA_b").await;
+    let update = mock
+        .wait_for("UpdateParticipant", |b| b["identity"] == bob.id.as_str())
+        .await;
+    assert_eq!(update["permission"]["canPublishSources"], json!(["CAMERA"]));
+}
+
+/// The permission checks go on after the listener missed events.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn checks_go_on_after_an_overflow(db: PgPool) {
+    use rookla_proto::gateway::ServerEvent;
+    use rookla_proto::Snowflake;
+    use rookla_server::events::Topic;
+
+    let (srv, _mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+    joined(&srv, &s.voice, &bob.id, "PA_b").await;
+    // Without giving the listener a chance to run.
+    for _ in 0..100_000 {
+        srv.state.bus.publish(
+            Topic::User(Snowflake(1)),
+            ServerEvent::GuildDelete { id: Snowflake(1) },
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (status, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/{}", s.guild, bob.id),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert!(status.is_success());
+    wait_voice_empty(&srv, &owner, &s.guild).await;
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn reconcile_follows_livekit(db: PgPool) {
+    use rookla_server::voice::reconcile;
+
+    let (srv, mock) = spawn_voice(db).await;
+    let owner = srv.register("owner").await;
+    let bob = srv.register("bob").await;
+    let s = setup(&srv, &owner, &[&bob]).await;
+    let here = room(&srv, &s.voice);
+    let bob_as = |sid: &str| json!({"participants": [{"sid": sid, "identity": bob.id}]});
+    let nobody = json!({"participants": []});
+    joined(&srv, &s.voice, &bob.id, "PA_1").await;
+
+    // An answer that can't be read changes nothing.
+    mock.answer("ListRooms", "", &[json!({"rooms": "?"})]);
+    assert!(reconcile(&srv.state).await.is_err());
+    assert_eq!(voice_states(&srv, &owner, &s.guild).await.len(), 1);
+
+    // Bob reconnected and the webhook got lost: his new connection counts.
+    mock.answer("ListRooms", "", &[json!({"rooms": [{"name": here}]})]);
+    mock.answer("ListParticipants", &here, &[bob_as("PA_2")]);
+    reconcile(&srv.state).await.unwrap();
+    let sid: String = sqlx::query_scalar("SELECT participant_sid FROM voice_states")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(sid, "PA_2");
+
+    // Gone.
+    mock.answer("ListParticipants", &here, std::slice::from_ref(&nobody));
+    reconcile(&srv.state).await.unwrap();
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+
+    // Seen in the list, but gone when asked again: not added.
+    mock.answer("ListParticipants", &here, &[bob_as("PA_3"), nobody]);
+    reconcile(&srv.state).await.unwrap();
+    assert!(voice_states(&srv, &owner, &s.guild).await.is_empty());
+
+    // A lost join is made up for.
+    mock.answer("ListParticipants", &here, &[bob_as("PA_4")]);
+    reconcile(&srv.state).await.unwrap();
+    assert_eq!(voice_states(&srv, &owner, &s.guild).await.len(), 1);
 }

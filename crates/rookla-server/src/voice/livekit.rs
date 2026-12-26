@@ -240,6 +240,8 @@ pub enum ApiError {
     Http(#[from] reqwest::Error),
     #[error("livekit returned {0}")]
     Status(reqwest::StatusCode),
+    #[error("livekit sent an answer that can't be read: {0}")]
+    Answer(#[from] serde_json::Error),
 }
 
 /// Client for the LiveKit RoomService API.
@@ -295,7 +297,16 @@ impl RoomService {
             .await?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            // A wrong address or a proxy answers 404 too.
+            let gone = response
+                .json::<Value>()
+                .await
+                .is_ok_and(|body| body["code"] == "not_found");
+            return if gone {
+                Ok(None)
+            } else {
+                Err(ApiError::Status(status))
+            };
         }
         if !status.is_success() {
             return Err(ApiError::Status(status));
@@ -307,7 +318,7 @@ impl RoomService {
         let Some(value) = self.call("ListRooms", None, json!({})).await? else {
             return Ok(Vec::new());
         };
-        let list: RoomList = serde_json::from_value(value).unwrap_or(RoomList { rooms: vec![] });
+        let list: RoomList = serde_json::from_value(value)?;
         Ok(list.rooms.into_iter().map(|r| r.name).collect())
     }
 
@@ -318,9 +329,7 @@ impl RoomService {
         else {
             return Ok(Vec::new());
         };
-        let list: ParticipantList = serde_json::from_value(value).unwrap_or(ParticipantList {
-            participants: vec![],
-        });
+        let list: ParticipantList = serde_json::from_value(value)?;
         Ok(list.participants)
     }
 
