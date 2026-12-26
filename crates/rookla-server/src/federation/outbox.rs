@@ -14,11 +14,12 @@
 //! claim holder is done. A row is deleted only if its body is still the one
 //! that was sent.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use futures_util::StreamExt;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -33,7 +34,12 @@ use crate::state::{db_id, AppState};
 pub const MAX_ATTEMPTS: i32 = 16;
 const PARKED_RETRY_SECS: i64 = 24 * 3600;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
-const BATCH: i64 = 50;
+/// Notifications taken per run, and of those for one server.
+const BATCH: i64 = 400;
+const BATCH_PER_SERVER: i64 = 50;
+/// Servers written to at the same time, so those that don't answer hardly
+/// delay the others.
+const PARALLEL_SERVERS: usize = 16;
 /// How long a worker owns claimed rows before others may retry them.
 const CLAIM_SECS: i64 = 300;
 /// A worker stops sending after this long and releases the rest of its
@@ -58,9 +64,11 @@ fn retry_delay_secs(attempts: i32) -> i64 {
     }
 }
 
-/// Whether a failure is permanent (retrying won't help).
-fn permanent(status: StatusCode) -> bool {
-    status == StatusCode::NOT_FOUND
+/// Whether a failure is permanent (retrying won't help). The news of a
+/// deleted account is never given up: receivers accept it for unknown users
+/// too, so a 404 only means that something went wrong there.
+fn permanent(status: StatusCode, path: &str) -> bool {
+    status == StatusCode::NOT_FOUND && path != "/s2s/account-deleted"
 }
 
 /// Posts a stored JSON body.
@@ -129,7 +137,7 @@ pub async fn send(state: &AppState, id: i64) -> ApiResult<()> {
     for _ in 0..DIRECT_ROUNDS {
         match post(state, &destination, &path, &body).await {
             Ok(_) => wake(state, &destination).await?,
-            Err(err) if permanent(err.status) => {
+            Err(err) if permanent(err.status, &path) => {
                 tracing::info!(%destination, path, code = err.code, "S2S notification refused");
             }
             Err(err) => {
@@ -213,26 +221,70 @@ pub async fn flush(state: &AppState) -> ApiResult<usize> {
     // Claim due rows, so parallel workers don't send them twice.
     let rows: Vec<(i64, String, String, String, i32)> = sqlx::query_as(
         "UPDATE federation_outbox SET claimed_until = now() + make_interval(secs => $2)
-         WHERE id IN (SELECT id FROM federation_outbox
-                      WHERE next_attempt_at <= now()
-                        AND (claimed_until IS NULL OR claimed_until <= now())
-                      ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+         WHERE (claimed_until IS NULL OR claimed_until <= now())
+           AND id IN (SELECT id FROM (
+                          SELECT id, attempts, next_attempt_at,
+                                 row_number() OVER (PARTITION BY destination
+                                                    ORDER BY next_attempt_at, id) AS place
+                          FROM federation_outbox
+                          WHERE next_attempt_at <= now()
+                            AND (claimed_until IS NULL OR claimed_until <= now())) due
+                      WHERE place <= $3
+                      ORDER BY attempts, next_attempt_at LIMIT $1)
          RETURNING id, destination, path, body, attempts",
     )
     .bind(BATCH)
     .bind(CLAIM_SECS as f64)
+    .bind(BATCH_PER_SERVER)
     .fetch_all(&state.db)
     .await?;
     let started = Instant::now();
-    let mut unreachable = HashSet::new();
-    let mut delivered = 0;
+    let mut by_server: HashMap<String, Vec<Due>> = HashMap::new();
     for (id, destination, path, body, attempts) in rows {
+        by_server.entry(destination).or_default().push(Due {
+            id,
+            path,
+            body,
+            attempts,
+        });
+    }
+    let results: Vec<ApiResult<usize>> = futures_util::stream::iter(by_server)
+        .map(|(server, due)| flush_server(state, server, due, started))
+        .buffer_unordered(PARALLEL_SERVERS)
+        .collect()
+        .await;
+    results.into_iter().sum()
+}
+
+struct Due {
+    id: i64,
+    path: String,
+    body: String,
+    attempts: i32,
+}
+
+/// Sends the claimed notifications for one server, one after the other.
+async fn flush_server(
+    state: &AppState,
+    destination: String,
+    due: Vec<Due>,
+    started: Instant,
+) -> ApiResult<usize> {
+    let mut unreachable = false;
+    let mut delivered = 0;
+    for Due {
+        id,
+        path,
+        body,
+        attempts,
+    } in due
+    {
         if started.elapsed() > BATCH_DEADLINE {
             // Leave the rest due for the next run.
             release(state, id).await?;
             continue;
         }
-        if unreachable.contains(&destination) {
+        if unreachable {
             // Don't wait for the same dead server again in this run.
             sqlx::query(
                 "UPDATE federation_outbox SET next_attempt_at = now() + make_interval(secs => $3)
@@ -254,10 +306,9 @@ pub async fn flush(state: &AppState) -> ApiResult<usize> {
                 true
             }
             Err(err) => {
-                if !permanent(err.status) {
-                    unreachable.insert(destination.clone());
-                }
-                permanent(err.status)
+                let done = permanent(err.status, &path);
+                unreachable = !done;
+                done
             }
         };
         // Only touch the row if no newer body replaced it meanwhile; a

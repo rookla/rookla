@@ -1206,17 +1206,23 @@ clients reconnect there after a fresh login.
 adds it again.
 
 When Bob blocks or unblocks Alice, B tells A with the signed
-`POST /s2s/dm/block {channel_id, user: "@bob:B", blocked}`; A checks that
+`POST /s2s/dm/block {channel_id, user: "@bob:B", blocked, revision?}`; A checks that
 `user` belongs to B and is a participant of that DM and sets or clears the
 block (sending then fails with `dm_blocked`).
 
 Profile changes: home servers remember which servers know a local user
-(federation tokens issued for them, DMs in either direction). When the
+(federation tokens issued for them if that server answered, DMs in either
+direction). A user can connect to at most 200 other servers themselves (400
+`too_many_servers`). When the
 user changes their display name, avatar or decorations, the home server sends the
-signed `POST /s2s/profile {user, display_name, avatar, frame?, nameplate?}` to each of them
+signed `POST /s2s/profile {user, display_name, avatar, frame?, nameplate?, revision?}` to each of them
 (retried via the outbox; the newest profile wins). The receiver checks
 that `user` belongs to the origin, updates only users it already knows and
-sends `USER_UPDATE` to everyone who sees them. Federated sessions also
+sends `USER_UPDATE` to everyone who sees them. For users it only knows from
+DMs hosted on the origin it updates the name there and sends
+`REMOTE_DM_CREATE` again. `revision` (a snowflake) grows with each such
+notification; the receiver ignores one older than what it applied, as a
+request the sender gave up on may still arrive. Federated sessions also
 update the stored profile from the federation token.
 
 Account deletion: after `DELETE /users/@me` the home server also sends the
@@ -1227,7 +1233,9 @@ settings, blocks, invites, uploads and, with `delete_messages`, their
 messages; the row stays as a "Deleted user" tombstone that later profile
 updates don't revive. Guilds the user owned there go to the remaining
 member with the highest role (earliest joined on ties) or are deleted when
-nobody else is left. DMs stay for the other participants.
+nobody else is left. DMs stay for the other participants. For a while the
+receiver refuses federation tokens of that user, also if it didn't know them.
+The sender retries until the receiver confirms.
 
 Push notifications: when users of B should be notified about something
 in a channel hosted on A, A sends the signed

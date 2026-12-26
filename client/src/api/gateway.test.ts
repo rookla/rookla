@@ -149,8 +149,9 @@ describe("Gateway with a late close event", () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const { gateway } = setup(() => Promise.resolve("token"));
     gateway.start();
-    // The first one never answers and is given up.
-    await vi.advanceTimersByTimeAsync(120_000);
+    // The first one never answers and is given up; the pause until the next
+    // one is random.
+    for (let i = 0; i < 1200 && sockets.length < 2; i++) await vi.advanceTimersByTimeAsync(100);
     const old = sockets[0]!;
     const current = sockets.at(-1)!;
     expect(current).not.toBe(old);

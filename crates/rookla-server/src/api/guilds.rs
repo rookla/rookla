@@ -348,6 +348,44 @@ pub async fn remove(
     .bind(owner.map(db_id))
     .fetch_optional(&state.db)
     .await?;
+    removed(state, guild_id, row).await
+}
+
+/// Like [`remove`], but only while no active member besides `owner` is left.
+/// Returns whether the guild is gone.
+pub async fn remove_abandoned(
+    state: &AppState,
+    guild_id: Snowflake,
+    owner: Snowflake,
+) -> ApiResult<bool> {
+    let mut tx = state.db.begin().await?;
+    // Whoever joins right now waits (their foreign key locks the row) or is
+    // seen by the next statement.
+    sqlx::query("SELECT 1 FROM guilds WHERE id = $1 FOR UPDATE")
+        .bind(db_id(guild_id))
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "DELETE FROM guilds g WHERE g.id = $1 AND g.owner_id = $2
+           AND NOT EXISTS (SELECT 1 FROM members m JOIN users u ON u.id = m.user_id
+                           WHERE m.guild_id = g.id AND m.user_id <> $2
+                             AND u.suspended_at IS NULL AND u.deleted_at IS NULL)
+         RETURNING name, icon_hash",
+    )
+    .bind(db_id(guild_id))
+    .bind(db_id(owner))
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(removed(state, guild_id, row).await?.is_some())
+}
+
+/// Finishes the deletion of a guild (its name and icon).
+async fn removed(
+    state: &AppState,
+    guild_id: Snowflake,
+    row: Option<(String, Option<String>)>,
+) -> ApiResult<Option<String>> {
     let Some((name, icon)) = row else {
         return Ok(None);
     };

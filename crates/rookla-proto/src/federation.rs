@@ -105,6 +105,10 @@ pub struct DmBlockNotification {
     pub channel_id: Snowflake,
     pub user: UserId,
     pub blocked: bool,
+    /// Grows with every notification about the same thing: the receiver
+    /// ignores one older than what it applied. Missing from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Snowflake>,
 }
 
 /// `POST /s2s/profile`: a user of the origin server changed their public
@@ -120,6 +124,10 @@ pub struct ProfileUpdate {
     pub frame: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nameplate: Option<String>,
+    /// Grows with every notification about the same thing: the receiver
+    /// ignores one older than what it applied. Missing from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Snowflake>,
 }
 
 /// `POST /s2s/profile/query`: asks a user's home server for their

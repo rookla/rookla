@@ -44,6 +44,9 @@ use crate::state::{db_id, sf, AppState, UserRow};
 #[derive(Default)]
 pub struct Federation {
     pub discovery: DiscoveryCache,
+    /// Profile updates from other servers are applied one at a time, so
+    /// their revisions can be compared.
+    profiles: tokio::sync::Mutex<()>,
 }
 
 impl Federation {
@@ -239,6 +242,7 @@ pub async fn queue_profile(
         avatar: user.avatar,
         frame: user.frame,
         nameplate: user.nameplate,
+        revision: Some(state.ids.next()),
     })
     .map_err(anyhow::Error::from)?;
     let dedupe = format!("profile:{}", user.handle);
@@ -299,7 +303,22 @@ async fn receive_profile(
         .bind(&origin)
             .fetch_optional(&state.db)
             .await?;
-    if known.is_some() {
+    let _turn = state.federation.profiles.lock().await;
+    let revision = update.revision.map(db_id);
+    let Some(id) = known else {
+        return rename_in_remote_dms(&state, &origin, &update).await;
+    };
+    let newest = sqlx::query(
+        "UPDATE users SET profile_revision = COALESCE($2, profile_revision)
+         WHERE id = $1 AND ($2 IS NULL OR profile_revision IS NULL OR profile_revision < $2)",
+    )
+    .bind(id)
+    .bind(revision)
+    .execute(&state.db)
+    .await?
+    .rows_affected()
+        == 1;
+    if newest {
         upsert_remote_user(
             &state,
             &update.user,
@@ -311,6 +330,46 @@ async fn receive_profile(
             }),
         )
         .await?;
+    }
+    Ok(Json(Empty {}))
+}
+
+/// A new name of someone who has no record here, only DMs with local users
+/// on their own server.
+async fn rename_in_remote_dms(
+    state: &AppState,
+    origin: &str,
+    update: &ProfileUpdate,
+) -> ApiResult<Json<Empty>> {
+    let name = validate_text(
+        &update.display_name,
+        limits::DISPLAY_NAME_MAX,
+        "display_name",
+    )
+    .unwrap_or_else(|_| update.user.localpart().to_owned());
+    let renamed: Vec<(i64, i64)> = sqlx::query_as(
+        "UPDATE remote_dms SET with_display_name = $3,
+                name_revision = COALESCE($4, name_revision)
+         WHERE server = $1 AND with_handle = $2 AND with_display_name <> $3
+           AND ($4::BIGINT IS NULL OR name_revision IS NULL OR name_revision < $4)
+         RETURNING user_id, channel_id",
+    )
+    .bind(origin)
+    .bind(update.user.to_string())
+    .bind(&name)
+    .bind(update.revision.map(db_id))
+    .fetch_all(&state.db)
+    .await?;
+    for (user, channel) in renamed {
+        state.bus.publish(
+            Topic::User(sf(user)),
+            ServerEvent::RemoteDmCreate(RemoteDm {
+                server: origin.to_owned(),
+                channel_id: sf(channel),
+                with: update.user.clone(),
+                with_display_name: name.clone(),
+            }),
+        );
     }
     Ok(Json(Empty {}))
 }
@@ -353,6 +412,23 @@ pub async fn queue_account_deleted(
     Ok(ids)
 }
 
+/// Kept a little longer than any token issued before the deletion is valid.
+const DELETED_MARK_EXTRA: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Marks a deleted user of another server among the one-time identifiers.
+fn deleted_mark(user: &UserId) -> String {
+    format!("deleted:{user}")
+}
+
+async fn deleted_at_home(state: &AppState, user: &UserId) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM federation_nonces WHERE nonce = $1 AND expires_at > now())",
+    )
+    .bind(deleted_mark(user))
+    .fetch_one(&state.db)
+    .await?)
+}
+
 /// `POST /s2s/account-deleted` (signed): a user of the origin server
 /// deleted their account. Their copy here is erased like a local account;
 /// guilds they own here go to the member with the highest role (or are
@@ -377,6 +453,16 @@ async fn receive_account_deleted(
             "user does not belong to the origin server",
         ));
     }
+    // Before looking for a record: a token issued before the deletion could
+    // still create one (see `open_session`).
+    sqlx::query(
+        "INSERT INTO federation_nonces (nonce, expires_at) VALUES ($1, $2)
+         ON CONFLICT (nonce) DO UPDATE SET expires_at = EXCLUDED.expires_at",
+    )
+    .bind(deleted_mark(&notice.user))
+    .bind(OffsetDateTime::now_utc() + 2 * tokens::TOKEN_TTL + DELETED_MARK_EXTRA)
+    .execute(&state.db)
+    .await?;
     let known: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM users WHERE username = $1 AND home_server = $2 AND deleted_at IS NULL",
     )
@@ -401,6 +487,9 @@ async fn receive_account_deleted(
     Ok(Json(Empty {}))
 }
 
+/// How often a guild's successor is looked for again when they just left.
+const HAND_OVER_ATTEMPTS: usize = 5;
+
 /// Gives each guild `owner` owns to the remaining member with the highest
 /// role (earliest joined on ties), or deletes it if nobody else is left.
 async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<()> {
@@ -408,9 +497,29 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
         .bind(db_id(owner))
         .fetch_all(&state.db)
         .await?;
+    // Members come and go meanwhile: then the same guild is tried again.
     for guild in guilds {
-        let successor: Option<i64> = sqlx::query_scalar(
-            "SELECT m.user_id FROM members m JOIN users u ON u.id = m.user_id
+        for attempt in 1.. {
+            match hand_over(state, owner, guild).await {
+                Ok(true) => break,
+                Ok(false) if attempt < HAND_OVER_ATTEMPTS => {}
+                Ok(false) => {
+                    return Err(ApiError::conflict(
+                        "owns_guilds",
+                        "the guild's members are changing; try again",
+                    ))
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Hands one guild over; false if its members changed meanwhile.
+async fn hand_over(state: &Arc<AppState>, owner: Snowflake, guild: i64) -> ApiResult<bool> {
+    let successor: Option<i64> = sqlx::query_scalar(
+        "SELECT m.user_id FROM members m JOIN users u ON u.id = m.user_id
              LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
              LEFT JOIN roles r ON r.id = mr.role_id
              WHERE m.guild_id = $1 AND m.user_id <> $2
@@ -418,26 +527,46 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
              GROUP BY m.user_id, m.joined_at
              ORDER BY max(r.position) DESC NULLS LAST, m.joined_at, m.user_id
              LIMIT 1",
-        )
-        .bind(guild)
-        .bind(db_id(owner))
-        .fetch_optional(&state.db)
-        .await?;
-        let guild_id = sf(guild);
-        match successor {
-            Some(new_owner) => {
-                crate::api::guilds::set_owner(state, guild_id, owner, sf(new_owner)).await?;
-            }
-            None => {
-                crate::api::guilds::remove(state, guild_id, Some(owner)).await?;
-                state.bus.publish(
-                    crate::events::Topic::Guild(guild_id),
-                    rookla_proto::gateway::ServerEvent::GuildDelete { id: guild_id },
-                );
+    )
+    .bind(guild)
+    .bind(db_id(owner))
+    .fetch_optional(&state.db)
+    .await?;
+    let guild_id = sf(guild);
+    match successor {
+        Some(new_owner) => {
+            match crate::api::guilds::set_owner(state, guild_id, owner, sf(new_owner)).await {
+                Ok(_) => {}
+                Err(e) if e.status == StatusCode::NOT_FOUND => {
+                    // The guild is gone, or the successor left.
+                    return Ok(!owns(state, owner, guild).await?);
+                }
+                // Not the owner any more.
+                Err(e) if e.status == StatusCode::FORBIDDEN => {}
+                Err(e) => return Err(e),
             }
         }
+        None => {
+            if !crate::api::guilds::remove_abandoned(state, guild_id, owner).await? {
+                return Ok(!owns(state, owner, guild).await?);
+            }
+            state.bus.publish(
+                crate::events::Topic::Guild(guild_id),
+                rookla_proto::gateway::ServerEvent::GuildDelete { id: guild_id },
+            );
+        }
     }
-    Ok(())
+    Ok(true)
+}
+
+async fn owns(state: &AppState, owner: Snowflake, guild: i64) -> ApiResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM guilds WHERE id = $1 AND owner_id = $2)")
+            .bind(guild)
+            .bind(db_id(owner))
+            .fetch_one(&state.db)
+            .await?,
+    )
 }
 
 async fn local_user_row(conn: &mut PgConnection, user_id: Snowflake) -> ApiResult<UserRow> {
@@ -456,6 +585,58 @@ async fn local_user_row(conn: &mut PgConnection, user_id: Snowflake) -> ApiResul
         ));
     }
     Ok(row)
+}
+
+/// Most other servers a user can connect to.
+const PEERS_MAX: i64 = 200;
+
+/// Remembers a server the user connects to themselves, once it answered: a
+/// name nobody answers to would only collect notifications.
+async fn remember_own_peer(state: &AppState, me: Snowflake, server: &str) -> ApiResult<()> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM federation_peers WHERE user_id = $1 AND server = $2)",
+    )
+    .bind(db_id(me))
+    .bind(server)
+    .fetch_one(&state.db)
+    .await?;
+    if !known {
+        // Servers that only host DMs others started don't count.
+        let peers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM federation_peers p WHERE p.user_id = $1
+               AND NOT EXISTS (SELECT 1 FROM remote_dms d
+                               WHERE d.user_id = p.user_id AND d.server = p.server)",
+        )
+        .bind(db_id(me))
+        .fetch_one(&state.db)
+        .await?;
+        if peers >= PEERS_MAX {
+            return Err(ApiError::bad_request(
+                "too_many_servers",
+                format!("you can connect to at most {PEERS_MAX} other servers"),
+            ));
+        }
+        let answered = state
+            .federation
+            .discovery
+            .get(&state.config.federation, server)
+            .await;
+        if let Err(err) = answered {
+            tracing::debug!(
+                server,
+                code = err.code,
+                "not remembering an unreachable server"
+            );
+            return Ok(());
+        }
+    }
+    remember_peer(state, me, server).await?;
+    sqlx::query("UPDATE federation_peers SET reconnect = true WHERE user_id = $1 AND server = $2")
+        .bind(db_id(me))
+        .bind(server)
+        .execute(&state.db)
+        .await?;
+    Ok(())
 }
 
 /// `POST /federation/token`: a local user asks for a token to present to
@@ -477,12 +658,7 @@ async fn issue_token(
         ));
     }
     state.config.federation.check(&audience)?;
-    remember_peer(&state, me, &audience).await?;
-    sqlx::query("UPDATE federation_peers SET reconnect = true WHERE user_id = $1 AND server = $2")
-        .bind(db_id(me))
-        .bind(&audience)
-        .execute(&state.db)
-        .await?;
+    remember_own_peer(&state, me, &audience).await?;
     let handle = state.user_from_row(row.clone()).handle;
     let token = tokens::issue(
         &state,
@@ -520,6 +696,9 @@ async fn open_session(
             "token was already used",
         ));
     }
+    if deleted_at_home(&state, &verified.handle).await? {
+        return Err(crate::api::auth::account_suspended());
+    }
     let user_id = upsert_remote_user(
         &state,
         &verified.handle,
@@ -527,6 +706,10 @@ async fn open_session(
         Some(verified.look),
     )
     .await?;
+    // After the record exists: a deletion arriving now finds it.
+    if deleted_at_home(&state, &verified.handle).await? {
+        return Err(crate::api::auth::account_suspended());
+    }
     // Operators can suspend remote users on this server too.
     if state.guard.is_suspended(user_id) {
         return Err(crate::api::auth::account_suspended());
@@ -708,20 +891,40 @@ async fn receive_dm_block(
         ));
     }
     let updated = sqlx::query(
-        "UPDATE dm_participants p SET blocked = $3
+        "UPDATE dm_participants p SET blocked = $3,
+                blocked_revision = COALESCE($6, p.blocked_revision)
          FROM users u, channels c
          WHERE p.channel_id = $1 AND p.user_id = u.id AND c.id = p.channel_id
-           AND c.kind = $4 AND u.username = $2 AND u.home_server = $5",
+           AND c.kind = $4 AND u.username = $2 AND u.home_server = $5
+           AND ($6::BIGINT IS NULL OR p.blocked_revision IS NULL OR p.blocked_revision < $6)",
     )
     .bind(db_id(note.channel_id))
     .bind(note.user.localpart())
     .bind(note.blocked)
     .bind(crate::api::KIND_DM)
     .bind(&origin)
+    .bind(note.revision.map(db_id))
     .execute(&state.db)
     .await?;
     if updated.rows_affected() == 0 {
-        return Err(ApiError::not_found("channel"));
+        let outdated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dm_participants p JOIN users u ON u.id = p.user_id
+                            JOIN channels c ON c.id = p.channel_id
+                            WHERE p.channel_id = $1 AND c.kind = $2
+                              AND u.username = $3 AND u.home_server = $4)",
+        )
+        .bind(db_id(note.channel_id))
+        .bind(crate::api::KIND_DM)
+        .bind(note.user.localpart())
+        .bind(&origin)
+        .fetch_one(&state.db)
+        .await?;
+        return if outdated {
+            // Something newer has been applied already.
+            Ok(Json(Empty {}))
+        } else {
+            Err(ApiError::not_found("channel"))
+        };
     }
     if note.blocked {
         crate::voice::end_dm_call(&state, note.channel_id).await;

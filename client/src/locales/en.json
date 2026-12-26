@@ -239,6 +239,7 @@
     "content_required": "The decrypted message text is required for the report.",
     "invalid_franking": "The reported text does not match what the author sent.",
     "franking_required": "This message could not be sent: please update the app.",
+    "too_many_servers": "You are connected to too many other servers.",
     "too_many_devices": "You have too many devices. Remove one under Account → Encryption.",
     "device_exists": "This device is already registered.",
     "invalid_key_package": "Invalid encryption key.",

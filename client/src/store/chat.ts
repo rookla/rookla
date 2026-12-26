@@ -655,10 +655,12 @@ export const useChat = create<ChatState>((set, get) => {
           return;
         }
         case "REMOTE_DM_CREATE": {
-          const exists = s.remoteDms.some(
-            (d) => d.server === event.d.server && d.channel_id === event.d.channel_id,
-          );
-          if (!exists) set({ remoteDms: [event.d, ...s.remoteDms] });
+          const same = (d: RemoteDm) => d.server === event.d.server && d.channel_id === event.d.channel_id;
+          // Sent again when the other person's name changed.
+          const remoteDms = s.remoteDms.some(same)
+            ? s.remoteDms.map((d) => (same(d) ? event.d : d))
+            : [event.d, ...s.remoteDms];
+          set({ remoteDms });
           return;
         }
         case "GUILD_CREATE":

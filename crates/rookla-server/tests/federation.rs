@@ -844,6 +844,17 @@ async fn home_server_lists_federated_servers(db: PgPool) {
     assert_eq!(list().await.1, json!([]));
     remote_session(&a, &alice, &b).await;
     assert_eq!(list().await.1, json!([b.server_name]));
+    // A server that doesn't answer isn't remembered.
+    let _: FederationTokenResponse = a
+        .ok(
+            Method::POST,
+            "/federation/token",
+            &alice.token,
+            Some(json!({ "audience": "127.0.0.1:1" })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list().await.1, json!([b.server_name]));
 
     let path = format!("/users/@me/federated-servers/{}", b.server_name);
     let (s, _) = a
@@ -1159,4 +1170,139 @@ async fn sessions_of_blocked_servers_end(db: PgPool) {
             .await;
         assert_eq!(s, expected);
     }
+}
+
+/// Notifications that arrive late don't undo newer ones.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn outdated_notifications_are_ignored(db: PgPool) {
+    use rookla_proto::federation::{DmBlockNotification, Empty, ProfileUpdate};
+    use rookla_server::federation::s2s;
+
+    let (a, b) = pair(db).await;
+    let alice = a.register_open("alice").await;
+    let bob = b.register_open("bob").await;
+    let dm: Channel = a
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle, "encrypted": false})),
+            StatusCode::OK,
+        )
+        .await;
+
+    // B knows Alice only from this DM.
+    let (mut ws, _) = connect(&b, &bob.token).await;
+    let rename = |name: &str, revision: u64| ProfileUpdate {
+        user: alice.handle.parse().unwrap(),
+        display_name: name.to_owned(),
+        avatar: None,
+        frame: None,
+        nameplate: None,
+        revision: Some(rookla_proto::Snowflake(revision)),
+    };
+    for (name, revision) in [("New", 20), ("Old", 10)] {
+        let _: Empty = s2s::post(
+            &a.state,
+            &b.server_name,
+            "/s2s/profile",
+            &rename(name, revision),
+        )
+        .await
+        .unwrap();
+    }
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["t"], "REMOTE_DM_CREATE", "{event}");
+    assert_eq!(event["d"]["with_display_name"], "New");
+    let dms: Vec<RemoteDm> = b
+        .ok(
+            Method::GET,
+            "/users/@me/remote-dms",
+            &bob.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(dms[0].with_display_name, "New");
+
+    // The same with a record of her.
+    let there = remote_session(&a, &alice, &b).await;
+    for (name, revision) in [("Newer", 40), ("Old", 30)] {
+        let _: Empty = s2s::post(
+            &a.state,
+            &b.server_name,
+            "/s2s/profile",
+            &rename(name, revision),
+        )
+        .await
+        .unwrap();
+    }
+    let me: Value = b
+        .ok(
+            Method::GET,
+            "/users/@me",
+            &there.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(me["display_name"], "Newer");
+
+    // Blocked, then unblocked; the block arrives last.
+    for (blocked, revision) in [(false, 20), (true, 10)] {
+        let note = DmBlockNotification {
+            channel_id: dm.id,
+            user: bob.handle.parse().unwrap(),
+            blocked,
+            revision: Some(rookla_proto::Snowflake(revision)),
+        };
+        let _: Empty = s2s::post(&b.state, &a.server_name, "/s2s/dm/block", &note)
+            .await
+            .unwrap();
+    }
+    let _: Message = a
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/messages", dm.id),
+            &alice.token,
+            Some(json!({ "content": "hi" })),
+            StatusCode::CREATED,
+        )
+        .await;
+}
+
+/// A token issued before the account was deleted opens no session, even
+/// where the user wasn't known.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn deleted_users_open_no_session(db: PgPool) {
+    use rookla_proto::federation::{AccountDeleted, Empty};
+
+    let (a, b) = pair(db).await;
+    let alice = a.register("alice").await;
+    let token = federation_token(&a, &alice, &b).await;
+    let _: Empty = rookla_server::federation::s2s::post(
+        &a.state,
+        &b.server_name,
+        "/s2s/account-deleted",
+        &AccountDeleted {
+            user: alice.handle.parse().unwrap(),
+            delete_messages: false,
+        },
+    )
+    .await
+    .unwrap();
+    let (s, _) = b
+        .call(
+            Method::POST,
+            "/federation/session",
+            None,
+            Some(json!({ "token": token })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(known, 0);
 }

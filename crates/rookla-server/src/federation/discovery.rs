@@ -21,6 +21,8 @@ const TTL: Duration = Duration::from_secs(10 * 60);
 /// Minimum time between forced refetches (unknown key ids), so a peer
 /// cannot make us hammer another server.
 const MIN_REFRESH: Duration = Duration::from_secs(30);
+/// A server that couldn't be reached isn't tried again for this long.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// Most servers kept in the cache.
 const MAX_ENTRIES: usize = 1024;
 
@@ -32,6 +34,7 @@ struct Entry {
 #[derive(Default)]
 pub struct DiscoveryCache {
     entries: Mutex<HashMap<String, Entry>>,
+    failures: Mutex<HashMap<String, Instant>>,
 }
 
 fn bad_peer(message: impl Into<String>) -> ApiError {
@@ -55,8 +58,39 @@ impl DiscoveryCache {
         self.fetch(cfg, server).await
     }
 
+    /// Fetches the document, unless that failed a moment ago.
     async fn fetch(&self, cfg: &FederationConfig, server: &str) -> Result<WellKnown, ApiError> {
         validate_server_name(server).map_err(|_| bad_peer("invalid server name"))?;
+        if self.failed_recently(server) {
+            return Err(bad_peer("the other server could not be reached"));
+        }
+        let result = self.fetch_now(cfg, server).await;
+        self.note(server, result.is_ok());
+        result
+    }
+
+    fn failed_recently(&self, server: &str) -> bool {
+        let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures
+            .get(server)
+            .is_some_and(|at| at.elapsed() < RETRY_AFTER)
+    }
+
+    fn note(&self, server: &str, reached: bool) {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if reached {
+            failures.remove(server);
+            return;
+        }
+        if failures.len() >= MAX_ENTRIES {
+            failures.retain(|_, at| at.elapsed() < RETRY_AFTER);
+        }
+        if failures.len() < MAX_ENTRIES {
+            failures.insert(server.to_owned(), Instant::now());
+        }
+    }
+
+    async fn fetch_now(&self, cfg: &FederationConfig, server: &str) -> Result<WellKnown, ApiError> {
         let mut host = server.to_owned();
         let mut hops = 0;
         let doc = loop {
@@ -188,6 +222,30 @@ fn find_key(doc: &WellKnown, key_id: &str) -> Option<Result<VerifyingKey, ApiErr
 mod tests {
     use super::*;
     use rookla_proto::PublicSigningKey;
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_not_asked_again_right_away() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = listener.local_addr().unwrap().to_string();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            // Hangs up on everybody.
+            while listener.accept().await.is_ok() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let cfg = FederationConfig {
+            insecure_http: true,
+            ..Default::default()
+        };
+        let cache = DiscoveryCache::default();
+        assert!(cache.get(&cfg, &server).await.is_err());
+        let after_first = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_first > 0);
+        assert!(cache.get(&cfg, &server).await.is_err());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), after_first);
+    }
 
     #[test]
     fn retired_keys_only_verify_during_the_grace_period() {

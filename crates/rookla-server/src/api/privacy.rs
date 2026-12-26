@@ -243,6 +243,7 @@ async fn set_dm_block(
             channel_id: crate::state::sf(channel_id),
             user: my_handle.clone(),
             blocked,
+            revision: Some(state.ids.next()),
         };
         // Retried in the background while the hosting server is down; only
         // the latest state per DM is sent.

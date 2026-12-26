@@ -666,3 +666,28 @@ async fn remote_users_are_pushed_by_their_home_server(db: PgPool) {
     assert_eq!(event["channel_id"], dm.id.to_string());
     assert!(event["message_id"].is_string());
 }
+
+/// Devices of ended sessions don't count towards the limit, and a push to a
+/// UnifiedPush endpoint has one content type.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn ended_sessions_leave_room_for_devices(db: PgPool) {
+    let service = PushService::start().await;
+    let srv = spawn_with(db, with_push(&service)).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    for i in 0..rookla_server::push::DEVICES_MAX {
+        register_device(&srv, &bob, "fcm", &format!("old-{i}")).await;
+    }
+    sqlx::query("UPDATE push_devices SET session_id = 1")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let up = format!("{}/up/bob", service.url);
+    register_device(&srv, &bob, "unifiedpush", &up).await;
+
+    let dm = open_dm(&srv, &alice, &bob).await;
+    send(&srv, &alice, dm.id, "hi").await;
+    let push = service.nth(1).await;
+    let types: Vec<_> = push.headers.get_all("content-type").iter().collect();
+    assert_eq!(types, ["application/octet-stream"]);
+}

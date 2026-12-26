@@ -111,7 +111,8 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || o[0] >= 240) // reserved
 }
 
-/// Performs one outbound request and returns status and body.
+/// Performs one outbound request and returns status and body. A body is
+/// JSON unless `headers` say otherwise.
 pub async fn send(
     insecure: bool,
     method: Method,
@@ -171,11 +172,13 @@ pub async fn send_limited(
         .build()
         .map_err(|e| OutboundError::Request(e.to_string()))?;
 
+    let typed = headers.contains_key(reqwest::header::CONTENT_TYPE);
     let mut request = client.request(method, url).headers(headers);
     if let Some(body) = body {
-        request = request
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body);
+        if !typed {
+            request = request.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        request = request.body(body);
     }
     let mut response = request
         .send()

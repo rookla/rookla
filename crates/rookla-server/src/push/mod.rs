@@ -209,24 +209,34 @@ async fn move_endpoint(
     let kind = kind_to_db(req.new.kind);
     let given = decode_key(&req.auth).unwrap_or_default();
     let mut tx = state.db.begin().await?;
-    let device: Option<(i64, i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, user_id, auth FROM push_devices WHERE kind = $1 AND endpoint = $2",
-    )
-    .bind(kind)
-    .bind(req.endpoint.trim())
-    .fetch_optional(&mut *tx)
-    .await?;
+    let find = "SELECT id, user_id, auth FROM push_devices WHERE kind = $1 AND endpoint = $2";
+    let device: Option<(i64, i64, Vec<u8>)> = sqlx::query_as(find)
+        .bind(kind)
+        .bind(req.endpoint.trim())
+        .fetch_optional(&mut *tx)
+        .await?;
     // Digests, so that the time taken tells nothing about the secret.
-    let (id, user, _) = device
-        .filter(|(_, _, secret)| Sha256::digest(secret) == Sha256::digest(&given))
-        .ok_or_else(|| ApiError::not_found("device"))?;
-    // In turn with `register`: if the app registered the new endpoint
-    // itself meanwhile, it also removes the old one.
+    let proven = |device: Option<(i64, i64, Vec<u8>)>| {
+        device
+            .filter(|(_, _, secret)| Sha256::digest(secret) == Sha256::digest(&given))
+            .ok_or_else(|| ApiError::not_found("device"))
+    };
+    let (_, user, _) = proven(device)?;
+    // In turn with `register`, which may have changed the device meanwhile.
     sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
+    let device: Option<(i64, i64, Vec<u8>)> = sqlx::query_as(find)
+        .bind(kind)
+        .bind(req.endpoint.trim())
+        .fetch_optional(&mut *tx)
+        .await?;
+    let (id, owner, _) = proven(device)?;
+    if owner != user {
+        return Err(ApiError::not_found("device"));
+    }
+    let moved = sqlx::query(
         "UPDATE push_devices SET endpoint = $3, p256dh = $4, auth = $5
          WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM push_devices
              WHERE kind = $2 AND endpoint = $3 AND id <> $1)",
@@ -237,7 +247,15 @@ async fn move_endpoint(
     .bind(&p256dh)
     .bind(&auth)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if moved == 0 {
+        // The app registered the new endpoint itself: the old one is done.
+        sqlx::query("DELETE FROM push_devices WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -264,6 +282,15 @@ async fn register(
         .bind(db_id(me))
         .execute(&mut *tx)
         .await?;
+    // Devices of ended sessions get nothing and mustn't take up places.
+    sqlx::query(
+        "DELETE FROM push_devices d WHERE d.user_id = $1
+             AND NOT EXISTS (SELECT 1 FROM refresh_tokens r
+                 WHERE r.family_id = d.session_id AND r.used_at IS NULL AND r.expires_at > now())",
+    )
+    .bind(db_id(me))
+    .execute(&mut *tx)
+    .await?;
     let existing: Option<i64> =
         sqlx::query_scalar("SELECT id FROM push_devices WHERE kind = $1 AND endpoint = $2")
             .bind(kind_to_db(req.kind))
@@ -522,8 +549,10 @@ async fn send_to_device(
     };
     if gone {
         tracing::debug!(device = device.id, "push endpoint gone, removing device");
-        if let Err(e) = sqlx::query("DELETE FROM push_devices WHERE id = $1")
+        // Unless it has a new endpoint by now.
+        if let Err(e) = sqlx::query("DELETE FROM push_devices WHERE id = $1 AND endpoint = $2")
             .bind(device.id)
+            .bind(&device.endpoint)
             .execute(&state.db)
             .await
         {
