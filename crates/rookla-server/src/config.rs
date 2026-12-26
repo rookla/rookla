@@ -50,10 +50,6 @@ pub struct Config {
     pub remote_user_retention: Option<std::time::Duration>,
     /// Push notifications for mobile devices (`ROOKLA_PUSH_*`).
     pub push: crate::push::PushConfig,
-    /// Refuse encrypted MLS commits, which can't be checked
-    /// (`ROOKLA_REQUIRE_SIGNED_COMMITS`, default `off`). Apps up to 0.1.7
-    /// still send them.
-    pub require_signed_commits: bool,
 }
 
 /// Default for [`Config::report_retention`].
@@ -270,14 +266,6 @@ impl Config {
             _ => None,
         };
 
-        let require_signed_commits = match env_or("ROOKLA_REQUIRE_SIGNED_COMMITS", "off").as_str() {
-            "on" => true,
-            "off" => false,
-            other => {
-                anyhow::bail!("ROOKLA_REQUIRE_SIGNED_COMMITS must be on or off, got {other:?}")
-            }
-        };
-
         let limits = limits_from_env()?;
         let storage = crate::storage::StorageConfig::from_env(&data_dir)?;
 
@@ -300,7 +288,6 @@ impl Config {
             report_retention: report_retention_from_env()?,
             remote_user_retention: remote_user_retention_from_env()?,
             push: crate::push::PushConfig::from_env()?,
-            require_signed_commits,
         })
     }
 }

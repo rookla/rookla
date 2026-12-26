@@ -869,8 +869,8 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   be checked by members; a member that can't apply an accepted commit joins
   again by external commit.
 - Clients up to 0.1.7 send members' commits encrypted (`PrivateMessage`).
-  Clients still read those; servers with `ROOKLA_REQUIRE_SIGNED_COMMITS=on`
-  refuse them (400 `unsigned_commit`), others check only their group info.
+  Clients still read those in the log; servers after 0.1.8 always refuse
+  new ones (400 `unsigned_commit`), because they can't be checked.
 - **Unanswered commits**: a client stores its state, including the pending
   commit, before submitting. If the answer never arrives (the app stops,
   the request fails, a 5xx), the server may have accepted the commit, so

@@ -1157,6 +1157,13 @@ async fn commit(
     if framing.group_id != group_id {
         return Err(bad("invalid_commit", "commit for another group"));
     }
+    // Apps up to 0.1.7 encrypt their commits, which can't be checked.
+    if framing.private {
+        return Err(bad(
+            "unsigned_commit",
+            "encrypted commits are not accepted: update the app",
+        ));
+    }
     let (info_group, info_epoch) = inspect::group_info(&req.group_info)
         .ok_or_else(|| bad("invalid_group_info", "not an MLS group info"))?;
     if info_group != group_id || info_epoch != framing.epoch + 1 {
@@ -1212,16 +1219,9 @@ async fn commit(
     if before.as_ref().map_or(0, |(epoch, _)| *epoch) != framing.epoch as i64 {
         return Err(stale_epoch());
     }
-    if framing.private && state.config.require_signed_commits {
-        return Err(bad(
-            "unsigned_commit",
-            "encrypted commits are not accepted: update the app",
-        ));
-    }
     let check = CommitCheck {
-        // The state before the first commit isn't known, and encrypted
-        // commits can't be read.
-        before: before.map(|(_, info)| info).filter(|_| !framing.private),
+        // The state before the first commit isn't known.
+        before: before.map(|(_, info)| info),
         commit: req.commit.clone(),
         after: req.group_info.clone(),
     };

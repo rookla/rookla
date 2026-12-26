@@ -2057,6 +2057,22 @@ async fn forged_commits_are_refused(db: PgPool) {
         .mls
         .join_external(&group, &create.group_info, &trust)
         .unwrap();
+    // An encrypted commit (as apps up to 0.1.7 send them) can't be checked.
+    let mut framing = vec![0, 1, 0, 2]; // MLS 1.0, PrivateMessage
+    framing.push(group.len() as u8);
+    framing.extend_from_slice(&group);
+    framing.extend_from_slice(&1u64.to_be_bytes());
+    framing.push(3); // commit
+    framing.push(0); // no authenticated data
+    framing.extend_from_slice(&[4, 1, 2, 3, 4]); // sender data
+    framing.extend_from_slice(&[4, 1, 2, 3, 4]); // ciphertext
+    let mut encrypted = join.clone();
+    encrypted.commit = URL_SAFE_NO_PAD.encode(framing);
+    let answer = submit(&srv, &bob.token, dm.id, &bob1, &encrypted).await;
+    assert_eq!(
+        code(answer),
+        (StatusCode::BAD_REQUEST, "unsigned_commit".to_owned())
+    );
     // Someone else's commit, even a sound one.
     let answer = submit(&srv, &alice.token, dm.id, &alice1, &join).await;
     assert_eq!(code(answer), invalid);

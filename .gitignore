@@ -12,3 +12,6 @@
 
 # Firebase client config for local Android builds (never commit)
 google-services.json
+
+# Local review reports (may describe unfixed security issues, never commit)
+/.review/
