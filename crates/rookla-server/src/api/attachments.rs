@@ -230,7 +230,7 @@ fn bad(code: &'static str, message: &str) -> ApiError {
 /// Checks that `ids` are unsent uploads of `me` in `channel_id` that fit
 /// the channel (encrypted or not).
 pub async fn check_sendable(
-    state: &AppState,
+    tx: &mut sqlx::PgConnection,
     me: Snowflake,
     channel_id: Snowflake,
     ids: &[Snowflake],
@@ -260,7 +260,7 @@ pub async fn check_sendable(
     .bind(db_id(me))
     .bind(db_id(channel_id))
     .bind(encrypted_channel)
-    .fetch_one(&state.db)
+    .fetch_one(tx)
     .await?;
     if usable != unique.len() as i64 || unique.len() != ids.len() {
         return Err(bad(

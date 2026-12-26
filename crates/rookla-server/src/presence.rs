@@ -47,6 +47,14 @@ impl PresenceTracker {
             .map_or(PresenceStatus::Offline, |c| combine(c.values()))
     }
 
+    /// Runs `f` with the user's visible status, which can't change meanwhile.
+    fn with_status(&self, user: Snowflake, f: impl FnOnce(PresenceStatus)) {
+        let users = self.users.lock().unwrap_or_else(|e| e.into_inner());
+        f(users
+            .get(&user)
+            .map_or(PresenceStatus::Offline, |c| combine(c.values())));
+    }
+
     /// Everyone who is not offline (or invisible).
     pub fn visible(&self) -> HashMap<Snowflake, PresenceStatus> {
         let users = self.users.lock().unwrap_or_else(|e| e.into_inner());
@@ -93,12 +101,9 @@ fn requested(status: PresenceStatus) -> PresenceStatus {
 }
 
 /// Tells everyone who can see the user about a new status: their guilds,
-/// their DM partners and the user's own connections.
-pub async fn publish(state: &AppState, user: Snowflake, status: PresenceStatus) {
-    let event = ServerEvent::PresenceUpdate(Presence {
-        user_id: user,
-        status,
-    });
+/// their DM partners and the user's own connections. It is the status at the
+/// time of sending, so of several changes at once the last one stays.
+pub async fn publish(state: &AppState, user: Snowflake) {
     let lost = |err: sqlx::Error| {
         tracing::warn!(error = %err, %user, "could not announce a status to everyone");
         Vec::new()
@@ -117,13 +122,19 @@ pub async fn publish(state: &AppState, user: Snowflake, status: PresenceStatus) 
     .fetch_all(&state.db)
     .await
     .unwrap_or_else(lost);
-    for g in guilds {
-        state.bus.publish(Topic::Guild(sf(g)), event.clone());
-    }
-    for p in partners {
-        state.bus.publish(Topic::User(sf(p)), event.clone());
-    }
-    state.bus.publish(Topic::User(user), event);
+    state.presence.with_status(user, |status| {
+        let event = ServerEvent::PresenceUpdate(Presence {
+            user_id: user,
+            status,
+        });
+        for g in guilds {
+            state.bus.publish(Topic::Guild(sf(g)), event.clone());
+        }
+        for p in partners {
+            state.bus.publish(Topic::User(sf(p)), event.clone());
+        }
+        state.bus.publish(Topic::User(user), event);
+    });
 }
 
 /// One gateway connection's presence; removed again when dropped.
@@ -136,29 +147,38 @@ pub struct PresenceHandle {
 impl PresenceHandle {
     pub async fn connect(state: Arc<AppState>, user: Snowflake, status: PresenceStatus) -> Self {
         let conn = state.presence.next.fetch_add(1, Ordering::Relaxed);
-        if let Some(now) = state.presence.set(user, conn, Some(requested(status))) {
-            publish(&state, user, now).await;
+        let changed = state.presence.set(user, conn, Some(requested(status)));
+        // Built first: if the connection ends meanwhile, it is removed again.
+        let handle = Self { state, user, conn };
+        if changed.is_some() {
+            publish(&handle.state, user).await;
         }
-        Self { state, user, conn }
+        handle
     }
 
     pub async fn update(&self, status: PresenceStatus) {
-        if let Some(now) = self
+        if self
             .state
             .presence
             .set(self.user, self.conn, Some(requested(status)))
+            .is_some()
         {
-            publish(&self.state, self.user, now).await;
+            publish(&self.state, self.user).await;
         }
     }
 }
 
 impl Drop for PresenceHandle {
     fn drop(&mut self) {
-        if let Some(now) = self.state.presence.set(self.user, self.conn, None) {
+        if self
+            .state
+            .presence
+            .set(self.user, self.conn, None)
+            .is_some()
+        {
             let state = Arc::clone(&self.state);
             let user = self.user;
-            tokio::spawn(async move { publish(&state, user, now).await });
+            tokio::spawn(async move { publish(&state, user).await });
         }
     }
 }

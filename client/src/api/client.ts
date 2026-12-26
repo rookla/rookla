@@ -486,7 +486,7 @@ export class ApiClient {
     this.request<Member[]>("GET", `/guilds/${guildId}/members?ids=${userIds.join(",")}`);
   /** All members of a guild, loaded page by page. */
   members = (guildId: string) =>
-    allPages((after) => this.request<Member[]>("GET", `/guilds/${guildId}/members${after ? `?after=${after}` : ""}`), (m) => m.user.id);
+    allPages((after) => this.request<Member[]>("GET", `/guilds/${guildId}/members${after ? `?after=${after}` : ""}`), memberCursor);
 
   createRole = (guildId: string, name: string, permissions = "0") =>
     this.request<Role>("POST", `/guilds/${guildId}/roles`, { name, permissions });
@@ -633,15 +633,22 @@ export const PAGE_SIZE = 1000;
 /** Stop after this many pages (100,000 entries). */
 const MAX_PAGES = 100;
 
-/** Loads a list the server returns in pages of `PAGE_SIZE`, keyed by `idOf`. */
-export async function allPages<T>(load: (after?: string) => Promise<T[]>, idOf: (item: T) => string): Promise<T[]> {
+/**
+ * Where the page after an entry starts (the value of `after`). The time lets
+ * the server find it even if the entry is gone by then.
+ */
+export const pageCursor = (id: string, time: string) => `${id}&after_time=${encodeURIComponent(time)}`;
+export const memberCursor = (m: Member) => pageCursor(m.user.id, m.joined_at);
+
+/** Loads a list the server returns in pages of `PAGE_SIZE`. */
+export async function allPages<T>(load: (after?: string) => Promise<T[]>, cursorOf: (item: T) => string): Promise<T[]> {
   const all: T[] = [];
   let after: string | undefined;
   for (let i = 0; i < MAX_PAGES; i++) {
     const page = await load(after);
     all.push(...page);
     if (page.length < PAGE_SIZE) break;
-    after = idOf(page[page.length - 1]!);
+    after = cursorOf(page[page.length - 1]!);
   }
   return all;
 }

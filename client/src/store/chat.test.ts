@@ -225,6 +225,23 @@ describe("chat store", () => {
   });
 });
 
+describe("roles", () => {
+  it("moves the others up when a role is created", () => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    const role = (id: string, position: number) => ({ id, guild_id: "100", name: id, permissions: "0", position, mentionable: false, color: 0 });
+    useChat.getState().apply(ready([{ ...guild(), roles: [role("100", 0), role("1", 1), role("2", 2)] }]));
+    const created: ServerEvent = { t: "ROLE_CREATE", d: role("3", 1) };
+    const positions = () =>
+      Object.fromEntries(useChat.getState().guilds[keyOf(HOME, "100")]!.roles.map((r) => [r.id, r.position]));
+    useChat.getState().apply(created);
+    expect(positions()).toEqual({ "100": 0, "3": 1, "1": 2, "2": 3 });
+    // Known already (from READY): nothing moves.
+    useChat.getState().apply(created);
+    expect(positions()).toEqual({ "100": 0, "3": 1, "1": 2, "2": 3 });
+  });
+});
+
 describe("voice states", () => {
   beforeEach(() => {
     useChat.getState().reset();

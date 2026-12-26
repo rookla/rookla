@@ -1,7 +1,7 @@
 // Moderation, reports, operator tools and account endpoints (milestone M3).
 // Mirrors `crates/rookla-proto/src/moderation.rs`.
 
-import { allPages, type ApiClient } from "./client";
+import { allPages, pageCursor, type ApiClient } from "./client";
 import type { DmPolicy, GuildInvite, Id, PrivacySettings, User } from "./types";
 
 export interface Account {
@@ -236,7 +236,7 @@ export const ban = (
 export const unban = (api: ApiClient, guildId: Id, userId: Id) =>
   api.request<void>("DELETE", `/guilds/${guildId}/bans/${userId}`);
 export const listBans = (api: ApiClient, guildId: Id) =>
-  allPages((after) => api.request<Ban[]>("GET", `/guilds/${guildId}/bans${after ? `?after=${after}` : ""}`), (b) => b.user.id);
+  allPages((after) => api.request<Ban[]>("GET", `/guilds/${guildId}/bans${after ? `?after=${after}` : ""}`), (b) => pageCursor(b.user.id, b.created_at));
 export const listInvites = (api: ApiClient, guildId: Id) =>
   api.request<GuildInvite[]>("GET", `/guilds/${guildId}/invites`);
 export const withdrawInvite = (api: ApiClient, code: string) =>

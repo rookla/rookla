@@ -1134,3 +1134,33 @@ async fn cleanup_retries_a_claimed_upload_without_reopening_it(db: PgPool) {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+/// Repeating a message with files whose answer got lost returns it.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_message_with_files_can_be_repeated(db: PgPool) {
+    let srv = spawn(db).await;
+    let (alice, _, _, channel) = setup(&srv).await;
+    let file = upload(&srv, &alice.token, &channel, "a.txt", b"a").await;
+    let path = format!("/channels/{channel}/messages");
+    let body = json!({ "content": "", "attachments": [file.id], "nonce": "n1" });
+    let first: Message = srv
+        .ok(
+            Method::POST,
+            &path,
+            &alice.token,
+            Some(body.clone()),
+            StatusCode::CREATED,
+        )
+        .await;
+    let again: Message = srv
+        .ok(
+            Method::POST,
+            &path,
+            &alice.token,
+            Some(body),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(first.id, again.id);
+    assert_eq!(again.attachments.len(), 1);
+}

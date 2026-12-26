@@ -159,7 +159,7 @@ existence is not revealed.
 | DELETE | `/guilds/{id}` | owner |
 | GET    | `/guilds/public?query=` → `[{id, name, icon?, description?, member_count, joined?}]`: the server's public guilds, most members first (≤ 100), without guilds that banned the caller; `query` filters by name or description (contains, case-insensitive); 403 `directory_disabled` if the operators turned it off | logged in |
 | PUT    | `/guilds/{id}/members/@me` → `GuildDetail`: joins a public guild like an invite does (404 for private guilds and while the directory is off, 403 `banned`); a member gets the guild again | logged in |
-| GET    | `/guilds/{id}/members?after=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id) |
+| GET    | `/guilds/{id}/members?after=&after_time=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id, `after_time` = their `joined_at`; without it the page is empty if they left meanwhile) |
 | GET    | `/guilds/{id}/members?query=` | member; up to 25 members whose username or display name starts with `query` (case-insensitive) |
 | GET    | `/guilds/{id}/members?ids=` | member; the members among up to 100 comma-separated user ids (others are left out) |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
@@ -633,7 +633,7 @@ Delivery by the home server:
 | Method | Path | Permission |
 |--------|------|------------|
 | DELETE | `/guilds/{id}/members/{user}?reason=` | KICK_MEMBERS (kick) |
-| GET    | `/guilds/{id}/bans?after=&limit=` | BAN_MEMBERS; newest first, paged like members. Kicks and bans also delete the person's own channel overwrites (leaving keeps them) |
+| GET    | `/guilds/{id}/bans?after=&after_time=&limit=` | BAN_MEMBERS; newest first, paged like members (`after_time` = `created_at`). Kicks and bans also delete the person's own channel overwrites (leaving keeps them) |
 | PUT    | `/guilds/{id}/bans/{user}` `{reason?, delete_message_seconds?}` | BAN_MEMBERS |
 | DELETE | `/guilds/{id}/bans/{user}` | BAN_MEMBERS (unban) |
 | GET    | `/guilds/{id}/audit-log?before=&limit=` | MANAGE_GUILD |
@@ -1071,6 +1071,8 @@ the home server so the user's other devices can check it).
 Channel-scoped events are only delivered for channels the receiver can
 view. If a permission change hides a channel, the client receives
 `CHANNEL_DELETE`; if it reveals one, `CHANNEL_CREATE`.
+A role from `ROLE_CREATE` takes its position; the roles from there on move
+up by one without an event of their own.
 `MESSAGE_CREATE` echoes the sender's `nonce` so clients can match
 optimistic sends.
 

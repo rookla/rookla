@@ -1083,6 +1083,41 @@ async fn member_and_ban_lists_page(db: PgPool) {
     unique.dedup();
     assert_eq!(unique.len(), 6);
 
+    let page: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            &format!("/guilds/{}/members?limit=3", g.id),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let last = &page[2];
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/members/@me", g.id),
+            Some(&users[1].token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let time = last["joined_at"].as_str().unwrap().replace('+', "%2B");
+    let next: Vec<Value> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/guilds/{}/members?limit=3&after={}&after_time={time}",
+                g.id, users[1].id
+            ),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(next.len(), 3);
+    assert_eq!(next[0]["user"]["id"], users[2].id);
+
     for u in &users {
         let (s, _) = srv
             .call(
@@ -1120,6 +1155,34 @@ async fn member_and_ban_lists_page(db: PgPool) {
         .await;
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[1].user.id.to_string(), users[0].id);
+
+    // The last entry of a page may be gone when the next one is loaded.
+    let (s, _) = srv
+        .call(
+            Method::DELETE,
+            &format!("/guilds/{}/bans/{}", g.id, first[2].user.id),
+            Some(&alice.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let time = serde_json::to_value(&first[2]).unwrap()["created_at"]
+        .as_str()
+        .unwrap()
+        .replace('+', "%2B");
+    let rest: Vec<Ban> = srv
+        .ok(
+            Method::GET,
+            &format!(
+                "/guilds/{}/bans?limit=3&after={}&after_time={time}",
+                g.id, first[2].user.id
+            ),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(rest.len(), 2);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

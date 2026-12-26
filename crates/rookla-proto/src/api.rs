@@ -562,6 +562,10 @@ pub struct UploadLimits {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PageQuery {
     pub after: Option<Snowflake>,
+    /// The `joined_at` or `created_at` of that entry, so the page is also
+    /// found if the entry is gone by now.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub after_time: Option<OffsetDateTime>,
     /// 1-1000, default 1000.
     pub limit: Option<u32>,
 }
@@ -582,6 +586,8 @@ impl PageQuery {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemberQuery {
     pub after: Option<Snowflake>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub after_time: Option<OffsetDateTime>,
     pub limit: Option<u32>,
     pub query: Option<String>,
     pub ids: Option<String>,

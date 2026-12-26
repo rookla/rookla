@@ -705,7 +705,11 @@ export const useChat = create<ChatState>((set, get) => {
         case "ROLE_DELETE": {
           const g = s.guilds[gk(event.d.guild_id)];
           if (!g) return;
-          const roles = g.roles.filter((r) => r.id !== event.d.id);
+          let roles = g.roles.filter((r) => r.id !== event.d.id);
+          // A new role goes to the bottom and moves the others up.
+          if (event.t === "ROLE_CREATE" && roles.length === g.roles.length) {
+            roles = roles.map((r) => (r.position >= event.d.position ? { ...r, position: r.position + 1 } : r));
+          }
           if (event.t !== "ROLE_DELETE") roles.push(event.d);
           s.upsertGuild({ ...g, roles: roles.sort((a, b) => a.position - b.position) }, server);
           return;

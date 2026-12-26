@@ -356,12 +356,13 @@ pub async fn bans(
          FROM guild_bans b JOIN users u ON u.id = b.user_id
          WHERE b.guild_id = $1
            AND ($2::BIGINT IS NULL OR (b.created_at, b.user_id) <
-                (SELECT created_at, user_id FROM guild_bans WHERE guild_id = $1 AND user_id = $2))
+                (COALESCE($4, (SELECT created_at FROM guild_bans WHERE guild_id = $1 AND user_id = $2)), $2))
          ORDER BY b.created_at DESC, b.user_id DESC LIMIT $3",
     )
     .bind(db_id(guild_id))
     .bind(page.after.map(db_id))
     .bind(page.limit())
+    .bind(page.after_time)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(

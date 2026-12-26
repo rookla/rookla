@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 
-import type { ApiClient } from "../api/client";
+import { memberCursor, type ApiClient } from "../api/client";
 import type { Id, Member, ServerEvent } from "../api/types";
 import { keyOf, serverOf, useChat, type Key } from "./chat";
 import { useSession } from "./session";
@@ -22,8 +22,8 @@ const LOOKUP_MAX = 100;
 interface Paging {
   /** Every member is in the store (and kept current by the gateway). */
   complete: boolean;
-  /** Last member of the loaded pages, to continue behind. */
-  after: Id | null;
+  /** Where the next page starts (`memberCursor`). */
+  after: string | null;
   /** No more pages. */
   end: boolean;
   loading: boolean;
@@ -198,7 +198,7 @@ export async function loadMoreMembers(guildKey: Key): Promise<void> {
     const current = await fetchMembers(guildKey, async () => (page = await api.memberPage(id, paging?.after ?? undefined, MEMBER_PAGE)));
     addMembers(guildKey, current);
     setPaging(guildKey, {
-      after: page.length ? page[page.length - 1]!.user.id : (paging?.after ?? null),
+      after: page.length ? memberCursor(page[page.length - 1]!) : (paging?.after ?? null),
       end: page.length < MEMBER_PAGE,
     });
   } finally {

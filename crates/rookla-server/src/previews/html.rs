@@ -24,7 +24,8 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // By bytes: the text may not be cut inside a character.
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -269,6 +270,10 @@ mod tests {
             Some("abc")
         );
         assert_eq!(clean_text("&#65;&#x42;&lt;", 10).as_deref(), Some("AB<"));
+        assert_eq!(
+            clean_text("Q&amp;abcdefé &abcdefghijé", 40).as_deref(),
+            Some("Q&abcdefé &abcdefghijé")
+        );
         assert_eq!(clean_text("abcdef", 4).as_deref(), Some("abc…"));
         assert_eq!(clean_text("  \n ", 4), None);
         assert_eq!(decode_entities("&unknown; & &amp"), "&unknown; & &amp");

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ApiClient } from "../api/client";
+import { memberCursor, type ApiClient } from "../api/client";
 import type { GuildDetail, Member } from "../api/types";
 import { filterMembers } from "../components/MemberFilter";
 import { keyOf, useChat } from "./chat";
@@ -115,7 +115,7 @@ describe("member lists", () => {
     expect(api.lookupMembers).toHaveBeenCalledWith("100", ["7"]);
     expect(useChat.getState().members[KEY]).toHaveLength(MEMBER_PAGE + 1);
     await loadMoreMembers(KEY);
-    expect(api.memberPage).toHaveBeenLastCalledWith("100", String(1000 + MEMBER_PAGE - 1), MEMBER_PAGE);
+    expect(api.memberPage).toHaveBeenLastCalledWith("100", memberCursor(member(String(1000 + MEMBER_PAGE - 1))), MEMBER_PAGE);
     // The short page was the last one.
     await loadMoreMembers(KEY);
     expect(api.memberPage).toHaveBeenCalledTimes(2);

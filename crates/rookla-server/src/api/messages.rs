@@ -448,12 +448,13 @@ pub async fn send(
                 "this channel is end-to-end encrypted",
             ));
         };
-        super::attachments::check_sendable(&state, me, channel_id, &encrypted.attachments, true)
-            .await?;
         let mut tx = state.db.begin().await?;
+        // Before the attachments: the first attempt has sent them already.
         if let Some(sent) = already_sent(&state, &mut tx, me, channel_id, &req.nonce).await? {
             return Ok((StatusCode::OK, Json(sent)));
         }
+        super::attachments::check_sendable(&mut tx, me, channel_id, &encrypted.attachments, true)
+            .await?;
         let id = super::e2ee::store_application_message(
             &state,
             &mut tx,
@@ -474,7 +475,6 @@ pub async fn send(
             "this channel is not end-to-end encrypted",
         ));
     }
-    super::attachments::check_sendable(&state, me, channel_id, &req.attachments, false).await?;
     // A message may be just files.
     let content = if !req.attachments.is_empty() && req.content.trim().is_empty() {
         String::new()
@@ -482,13 +482,15 @@ pub async fn send(
         validate_content(&req.content)?
     };
 
-    let id = state.ids.next();
     // All or nothing: a failed step must not leave a message that the
     // sender sees as failed (and resends) but others find in the history.
     let mut tx = state.db.begin().await?;
     if let Some(sent) = already_sent(&state, &mut tx, me, channel_id, &req.nonce).await? {
         return Ok((StatusCode::OK, Json(sent)));
     }
+    super::attachments::check_sendable(&mut tx, me, channel_id, &req.attachments, false).await?;
+    lock_log(&mut tx, db_id(channel_id)).await?;
+    let id = state.ids.next();
     sqlx::query(
         "INSERT INTO messages (id, channel_id, author_id, content) VALUES ($1, $2, $3, $4)",
     )
@@ -539,6 +541,17 @@ async fn already_sent(
     load_complete(state, tx, channel_id, sf(sent), Some(nonce.to_owned()))
         .await
         .map(Some)
+}
+
+/// Taken before a message gets its id, until it is stored: messages of a
+/// channel appear in the order of their ids, or read markers and paging
+/// would skip one that is stored late. (Encrypted ones lock their group.)
+async fn lock_log(tx: &mut PgConnection, channel_id: i64) -> ApiResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("log:{channel_id}"))
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 /// Commits a new message and tells everyone. Whatever can fail comes before
@@ -612,6 +625,14 @@ pub async fn insert_member_join(
     .rows_affected();
     if due == 0 {
         return Ok(None);
+    }
+    let system: Option<i64> =
+        sqlx::query_scalar("SELECT system_channel_id FROM guilds WHERE id = $1")
+            .bind(guild_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if let Some(system) = system {
+        lock_log(tx, system).await?;
     }
     let id = state.ids.next();
     let channel: Option<i64> = sqlx::query_scalar(

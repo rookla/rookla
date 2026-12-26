@@ -86,19 +86,20 @@ pub async fn update(
     Ok(Json(setting))
 }
 
-/// The user's settings for the given guilds and channels.
+/// The user's settings for the given guilds and channels, and for DMs they
+/// closed: a new message brings those back.
 pub async fn load(
     state: &AppState,
     user: Snowflake,
     targets: &[Snowflake],
 ) -> ApiResult<Vec<NotificationSetting>> {
-    if targets.is_empty() {
-        return Ok(Vec::new());
-    }
     let ids: Vec<i64> = targets.iter().copied().map(db_id).collect();
     let rows: Vec<(i64, Option<i16>, bool)> = sqlx::query_as(
         "SELECT target_id, level, muted FROM notification_settings
-         WHERE user_id = $1 AND target_id = ANY($2)",
+         WHERE user_id = $1
+           AND (target_id = ANY($2)
+                OR target_id IN (SELECT channel_id FROM dm_participants
+                                 WHERE user_id = $1 AND hidden))",
     )
     .bind(db_id(user))
     .bind(&ids)

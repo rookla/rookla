@@ -20,6 +20,10 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect(srv: &TestServer, token: &str) -> Socket {
+    connect_ready(srv, token).await.0
+}
+
+async fn connect_ready(srv: &TestServer, token: &str) -> (Socket, Value) {
     let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())
         .await
         .unwrap();
@@ -28,8 +32,45 @@ async fn connect(srv: &TestServer, token: &str) -> Socket {
     ))
     .await
     .unwrap();
-    assert_eq!(next_event(&mut ws).await["t"], "READY");
-    ws
+    let ready = next_event(&mut ws).await;
+    assert_eq!(ready["t"], "READY");
+    (ws, ready)
+}
+
+/// A muted DM stays muted when a message brings it back.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn closed_dm_keeps_its_notification_setting(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({ "recipient": bob.handle, "encrypted": false })),
+            StatusCode::OK,
+        )
+        .await;
+    let _: Value = srv
+        .ok(
+            Method::PUT,
+            &format!("/users/@me/notification-settings/{}", dm.id),
+            &alice.token,
+            Some(json!({ "level": null, "muted": true })),
+            StatusCode::OK,
+        )
+        .await;
+    let path = format!("/users/@me/channels/{}", dm.id);
+    let (status, _) = srv
+        .call(Method::DELETE, &path, Some(&alice.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_ws, ready) = connect_ready(&srv, &alice.token).await;
+    assert_eq!(ready["d"]["dm_channels"], json!([]));
+    let settings = &ready["d"]["notification_settings"];
+    assert_eq!(settings[0]["target_id"], dm.id.to_string());
+    assert_eq!(settings[0]["muted"], true);
 }
 
 async fn next_event(ws: &mut Socket) -> Value {

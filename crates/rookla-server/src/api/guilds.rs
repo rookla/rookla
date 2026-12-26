@@ -418,18 +418,20 @@ pub async fn members(
     }
     let page = PageQuery {
         after: page.after,
+        after_time: page.after_time,
         limit: page.limit,
     };
     // Oldest members first; `after` continues behind that member.
     let rows: Vec<MemberRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{MEMBER_SELECT} WHERE m.guild_id = $1
            AND ($2::BIGINT IS NULL OR (m.joined_at, m.user_id) >
-                (SELECT joined_at, user_id FROM members WHERE guild_id = $1 AND user_id = $2))
+                (COALESCE($4, (SELECT joined_at FROM members WHERE guild_id = $1 AND user_id = $2)), $2))
          {MEMBER_GROUP} ORDER BY m.joined_at, u.id LIMIT $3"
     )))
     .bind(db_id(guild_id))
     .bind(page.after.map(db_id))
     .bind(page.limit())
+    .bind(page.after_time)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
