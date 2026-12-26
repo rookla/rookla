@@ -343,7 +343,7 @@ struct ReadStateRow {
     channel_id: i64,
     last_message_id: Option<i64>,
     last_read_id: Option<i64>,
-    mention_count: i64,
+    mention_ids: Vec<i64>,
 }
 
 /// Read states of the given channels (which the user must be able to see).
@@ -365,16 +365,16 @@ pub async fn load_read_states(
                  WHERE m.channel_id = c.id AND (m.mls_kind IS NULL OR (m.mls_kind = $3 AND NOT m.mls_edit))
                  ORDER BY m.id DESC LIMIT 1) AS last_message_id,
                 CASE WHEN c.kind = {KIND_DM} THEN
-                    (SELECT count(*) FROM (SELECT 1 FROM messages m
+                    ARRAY(SELECT m.id FROM messages m
                      WHERE m.channel_id = c.id AND m.id > COALESCE(r.last_read_id, 0)
                        AND m.author_id <> $1 AND (m.mls_kind IS NULL OR (m.mls_kind = $3 AND NOT m.mls_edit))
-                     LIMIT $4) x)
+                     ORDER BY m.id DESC LIMIT $4)
                 ELSE
-                    (SELECT count(*) FROM (SELECT 1 FROM message_mentions mm
+                    ARRAY(SELECT mm.message_id FROM message_mentions mm
                      WHERE mm.user_id = $1 AND mm.channel_id = c.id
                        AND mm.message_id > COALESCE(r.last_read_id, 0)
-                     LIMIT $4) x)
-                END AS mention_count
+                     ORDER BY mm.message_id DESC LIMIT $4)
+                END AS mention_ids
          FROM channels c
          LEFT JOIN read_states r ON r.channel_id = c.id AND r.user_id = $1
          WHERE c.id = ANY($2)"
@@ -391,7 +391,8 @@ pub async fn load_read_states(
             channel_id: sf(r.channel_id),
             last_message_id: r.last_message_id.map(sf),
             last_read_id: r.last_read_id.map(sf),
-            mention_count: r.mention_count.clamp(0, cap) as u32,
+            mention_count: r.mention_ids.len() as u32,
+            mention_ids: r.mention_ids.into_iter().map(sf).collect(),
         })
         .collect())
 }

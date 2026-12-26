@@ -65,10 +65,10 @@ export function composerSession(): () => boolean {
 
 /**
  * The attempt to send this content: the previous one if it is the same
- * again, so that a repetition after a lost answer isn't stored twice.
+ * again (with the same expiry of its files), so that a repetition after a lost answer isn't stored twice.
  */
-export function attemptFor(channel: Key, text: string, files: PendingFile[]): Attempt {
-  const content = JSON.stringify([text, files.map((f) => f.key)]);
+export function attemptFor(channel: Key, text: string, files: PendingFile[], expiresIn: number | null): Attempt {
+  const content = JSON.stringify([text, files.map((f) => f.key), files.length ? expiresIn : null]);
   let attempt = attempts.get(channel);
   if (attempt?.content !== content) {
     attempt = { content, nonce: crypto.randomUUID(), uploads: new Map() };

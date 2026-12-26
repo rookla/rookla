@@ -500,6 +500,8 @@ export interface ReadState {
   last_read_id: Id | null;
   /** Unread mentions; in DMs, every unread message from others. Capped at 99. */
   mention_count: number;
+  /** Which messages those are (missing from older servers). */
+  mention_ids?: Id[];
 }
 
 /** Who may open a new DM with a user. */

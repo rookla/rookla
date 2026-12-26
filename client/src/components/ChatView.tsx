@@ -716,7 +716,7 @@ export function ChatView() {
     const content = toWire(typed, context);
     const files = pending;
     // Sending the same again after a lost answer must not send it twice.
-    const { nonce, uploads } = attemptFor(channel.key, content, files);
+    const { nonce, uploads } = attemptFor(channel.key, content, files, expiresIn);
     // After a sign-out the composer belongs to the next session.
     const signedOut = composerSession();
     patchComposer(channel.key, { error: null, sending: true });

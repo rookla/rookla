@@ -144,8 +144,9 @@ export class Gateway {
       this.onEvent(event);
     };
     ws.onclose = (ev) => {
-      this.cleanup();
+      // The timers belong to the current connection.
       if (this.stopped || this.ws !== ws) return;
+      this.cleanup();
       if (ev.code === SESSION_REVOKED) {
         this.stop();
         this.api.invalidateSession();

@@ -348,7 +348,7 @@ describe("read states", () => {
     const { apply } = useChat.getState();
     apply(from(other, "6", "11", "hello"));
     apply(from(other, "7", "11", "hi <@1>"));
-    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "5", mentions: 1 });
+    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "5", mentions: 1, mentionIds: ["7"] });
     apply(from(other, "8", "50"));
     apply(from(other, "9", "50"));
     expect(read("50")?.mentions).toBe(2);
@@ -359,15 +359,37 @@ describe("read states", () => {
     apply(from(other, "6", "11", "<@1>"));
     apply(from(other, "7", "11", "<@1>"));
     apply({ t: "MESSAGE_ACK", d: { channel_id: "11", message_id: "6" } });
-    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "6", mentions: 2 });
+    expect(read("11")).toEqual({ lastMessageId: "7", lastReadId: "6", mentions: 1, mentionIds: ["7"] });
     apply({ t: "MESSAGE_ACK", d: { channel_id: "11", message_id: "7" } });
     expect(read("11")?.mentions).toBe(0);
     apply(from(other, "8", "50"));
     apply(from(user, "9", "50"));
-    expect(read("50")).toEqual({ lastMessageId: "9", lastReadId: "9", mentions: 0 });
+    expect(read("50")).toEqual({ lastMessageId: "9", lastReadId: "9", mentions: 0, mentionIds: [] });
     // Acks never move back.
     apply({ t: "MESSAGE_ACK", d: { channel_id: "50", message_id: "8" } });
     expect(read("50")?.lastReadId).toBe("9");
+  });
+
+  it("follows edits and deletions", () => {
+    const { apply } = useChat.getState();
+    const edit = (id: string, content: string): ServerEvent => ({
+      t: "MESSAGE_UPDATE",
+      d: { ...msg(id, content), author: other, channel_id: "11", edited_at: "2026-01-02T00:00:00Z" },
+    });
+    apply(from(other, "6", "11", "<@1>"));
+    apply(from(other, "7", "11", "hello"));
+    apply(edit("7", "hello <@1>"));
+    expect(read("11")?.mentions).toBe(2);
+    apply(edit("6", "never mind"));
+    expect(read("11")?.mentionIds).toEqual(["7"]);
+    apply({ t: "MESSAGE_DELETE", d: { id: "7", channel_id: "11" } });
+    expect(read("11")?.mentions).toBe(0);
+    // Read already: an edit doesn't count.
+    apply(edit("5", "<@1>"));
+    expect(read("11")?.mentions).toBe(0);
+    apply(from(other, "8", "50"));
+    apply({ t: "MESSAGE_DELETE", d: { id: "8", channel_id: "50" } });
+    expect(read("50")?.mentions).toBe(0);
   });
 });
 
@@ -610,5 +632,36 @@ describe("history pages", () => {
     useChat.getState().setLoading(k, true);
     useChat.getState().prependHistory(k, [msg("4")], false, generation);
     expect(useChat.getState().messages[k]?.failed).toBe(false);
+  });
+});
+
+describe("messages that arrive out of order", () => {
+  const key = keyOf(HOME, "11");
+  const at = (id: string, content = id, edited: string | null = null): Message => ({ ...msg(id, content), channel_id: "11", edited_at: edited });
+  const shown = () => useChat.getState().messages[key]!.items.map((m) => [m.id, m.content]);
+
+  beforeEach(() => {
+    useChat.getState().reset();
+    useChat.getState().setHomeServer(HOME);
+    useChat.getState().apply(ready([guild()]));
+    useChat.getState().setLoading(key, true);
+    useChat.getState().prependHistory(key, [at("20")], true);
+  });
+
+  it("don't bring a deleted message back", () => {
+    useChat.getState().apply({ t: "MESSAGE_DELETE", d: { id: "20", channel_id: "11" } });
+    useChat.getState().upsertMessage(at("20", "edited"), HOME);
+    expect(shown()).toEqual([]);
+  });
+
+  it("don't leave a gap before an edited older message", () => {
+    const edit: ServerEvent = { t: "MESSAGE_UPDATE", d: at("5", "new", "2026-01-02T00:00:00Z") };
+    useChat.getState().apply(edit);
+    expect(shown()).toEqual([["20", "20"]]);
+    // While its page is on the way, the edit isn't lost.
+    useChat.getState().setLoading(key, true);
+    useChat.getState().apply(edit);
+    useChat.getState().prependHistory(key, [at("4"), at("5", "old")], false);
+    expect(shown()).toEqual([["4", "4"], ["5", "new"], ["20", "20"]]);
   });
 });

@@ -27,6 +27,7 @@ import {
 } from "./chat";
 import { findChannel, isLive, openEncryptedChannel, setDecryptListener, useE2ee } from "./e2ee";
 import { ensureMembers } from "./members";
+import { openChannel, useOpenChannel } from "./mobile";
 import { useSession } from "./session";
 
 const PREF_KEY = "rookla.notifications";
@@ -120,7 +121,7 @@ function show(server: string, message: Message, body: string): void {
   if (doNotDisturb()) return;
   const chat = useChat.getState();
   const key = keyOf(server, message.channel_id);
-  if (chat.selection.channelId === key && looking()) return;
+  if (openChannel() === key && looking()) return;
   const guild = chat.dms[key] ? undefined : guildOfChannel(chat, key);
   const channel = guild?.channels.find((c) => c.key === key);
   const author = message.author.display_name;
@@ -288,6 +289,17 @@ export function clearLocalMentions(): void {
   }
 }
 
+/** A deleted message no longer counts, after a restart either. */
+export function forgetLocalMention(server: string, channelId: Id, messageId: Id): void {
+  const all = loadLocalMentions();
+  const key = keyOf(server, channelId);
+  const ids = all[key]?.filter((id) => id !== messageId);
+  if (!ids || ids.length === all[key]!.length) return;
+  if (ids.length) all[key] = ids;
+  else delete all[key];
+  saveLocalMentions(all);
+}
+
 const newer = (a: Id, b: Id | null | undefined) => !b || BigInt(a) > BigInt(b);
 
 /**
@@ -434,7 +446,7 @@ export function useTotalMentions(): number {
  */
 export function useReadTracking(): void {
   const isLooking = useLooking();
-  const channelKey = useChat((s) => s.selection.channelId);
+  const channelKey = useOpenChannel();
   const unread = useChat((s) => (channelKey ? isUnread(s.readStates[channelKey]) : false));
   const total = useTotalMentions();
   const e2eeReady = useE2ee((s) => s.status === "ready");

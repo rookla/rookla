@@ -134,6 +134,8 @@ export function trackRemoteDms(api: ApiClient, server: string, event: ServerEven
         const id = chat.dms[key]!.id;
         api.closeDm(id).then(
           () => {
+            // A new message may have brought it back already.
+            if (useClosedRemoteDms.getState()[key] !== "closing") return;
             set(key, "closed");
             useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id, guild_id: null } }, server);
           },

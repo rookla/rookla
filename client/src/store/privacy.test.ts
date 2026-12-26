@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { Channel } from "../api/types";
 import { keyOf, useChat } from "./chat";
-import { callUser } from "./privacy";
+import { callUser, closeDm } from "./privacy";
 import { useSession } from "./session";
 import { useVoice } from "./voice";
 
@@ -39,5 +39,25 @@ describe("callUser", () => {
     });
     await callUser("@c:remote.example");
     expect(join).toHaveBeenCalledWith(expect.objectContaining({ key: keyOf(REMOTE, "20") }), "@me", remote);
+  });
+});
+
+describe("closeDm", () => {
+  it("keeps a DM a new message brought back meanwhile", async () => {
+    const key = keyOf(HOME, "10");
+    const chat = useChat.getState();
+    let during = () => {};
+    const api = { ...home, closeDm: vi.fn(async () => during()) } as unknown as ApiClient;
+    useSession.setState({ clients: { [HOME]: api } });
+    chat.apply({ t: "CHANNEL_CREATE", d: dm("10") }, HOME);
+    during = () => {
+      chat.apply({ t: "CHANNEL_DELETE", d: { id: "10", guild_id: null } }, HOME);
+      chat.apply({ t: "CHANNEL_CREATE", d: dm("10") }, HOME);
+    };
+    await closeDm(useChat.getState().dms[key]!);
+    expect(useChat.getState().dms[key]).toBeDefined();
+    during = () => {};
+    await closeDm(useChat.getState().dms[key]!);
+    expect(useChat.getState().dms[key]).toBeUndefined();
   });
 });

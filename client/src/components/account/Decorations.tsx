@@ -283,7 +283,7 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
   const [animated, setAnimated] = useState(false);
   const [adjust, setAdjust] = useState(0.5);
   const [uploads, setUploads] = useState(0);
-  const [result, setResult] = useState<Blob | null>(null);
+  const [prepared, setPrepared] = useState<{ blob: Blob; file: File; kind: DecorationKind; adjust: number } | null>(null);
   const { error, busy, run, setError } = useAction();
 
   // What will be uploaded: animated files as they are, others drawn to size.
@@ -295,7 +295,7 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
       const blob = moving ? file : await renderDecoration(file, kind, adjust);
       if (!live) return;
       setAnimated(moving);
-      setResult(blob);
+      setPrepared({ blob, file, kind, adjust });
     };
     prepare().catch(() => live && setError(t("errors.invalid_image")));
     return () => {
@@ -304,6 +304,9 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, kind, adjust]);
 
+  // Shown while the slider moves, but only uploaded once it is up to date.
+  const result = prepared && prepared.file === file && prepared.kind === kind ? prepared.blob : null;
+  const ready = !!result && prepared?.adjust === adjust;
   const url = useMemo(() => (result ? URL.createObjectURL(result) : null), [result]);
   useEffect(
     () => () => {
@@ -316,11 +319,11 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
   const tooLarge = !!result && result.size > max;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!result) return;
+    if (!result || !ready) return;
     void run(async () => {
       await uploadDecoration(api, kind, name.trim(), result);
       setFile(null);
-      setResult(null);
+      setPrepared(null);
       setName("");
       setAdjust(0.5);
       setUploads((n) => n + 1);
@@ -379,7 +382,7 @@ function UploadForm({ api, me, onUploaded }: { api: ApiClient; me: User; onUploa
       {tooLarge && <p className="error small">{t("decorations.tooLarge", { max: formatSize(max) })}</p>}
       {error && <p className="error small">{error}</p>}
       <div className="actions">
-        <button type="submit" disabled={busy || !result || tooLarge || !name.trim()}>
+        <button type="submit" disabled={busy || !ready || tooLarge || !name.trim()}>
           {t("decorations.uploadButton")}
         </button>
       </div>

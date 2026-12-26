@@ -52,6 +52,8 @@ export interface ChannelMessages {
   loading: boolean;
   /** Ids deleted live, so a late history page doesn't bring them back. */
   deleted?: Id[];
+  /** Live edits of messages not loaded yet, for the page being loaded. */
+  edits?: Message[];
   /** The last history request failed; opening the channel tries again. */
   failed?: boolean;
   /** Id of the history request in flight (see `setLoading`). */
@@ -64,6 +66,28 @@ export interface ChannelRead {
   lastReadId: Id | null;
   /** Unread mentions; in DMs every unread message from someone else. */
   mentions: number;
+  /** The messages counted, as far as known. */
+  mentionIds: Id[];
+}
+
+const MENTIONS_MAX = 99;
+const nothingRead: ChannelRead = { lastMessageId: null, lastReadId: null, mentions: 0, mentionIds: [] };
+
+/** Counts a message as an unread mention. */
+function countMention(read: ChannelRead, id: Id): ChannelRead {
+  if (read.mentionIds.includes(id)) return read;
+  return {
+    ...read,
+    mentions: Math.min(MENTIONS_MAX, read.mentions + 1),
+    mentionIds: [...read.mentionIds, id].slice(-MENTIONS_MAX),
+  };
+}
+
+/** Stops counting messages (deleted, read or edited). */
+function dropMentions(read: ChannelRead, gone: (id: Id) => boolean): ChannelRead {
+  const mentionIds = read.mentionIds.filter((id) => !gone(id));
+  if (mentionIds.length === read.mentionIds.length) return read;
+  return { ...read, mentions: read.mentions - (read.mentionIds.length - mentionIds.length), mentionIds };
 }
 
 /** Whether a channel has messages the user hasn't read. */
@@ -281,7 +305,7 @@ let historyRequests = 0;
 const later = (a: Id | null, b: Id) => !a || BigInt(b) > BigInt(a);
 
 function readEntry(r: ReadState): ChannelRead {
-  return { lastMessageId: r.last_message_id, lastReadId: r.last_read_id, mentions: r.mention_count };
+  return { lastMessageId: r.last_message_id, lastReadId: r.last_read_id, mentions: r.mention_count, mentionIds: r.mention_ids ?? [] };
 }
 
 const byPosition = (a: Channel, b: Channel) =>
@@ -466,7 +490,8 @@ export const useChat = create<ChatState>((set, get) => {
         const key = keyOf(home(server), message.channel_id);
         const current = s.messages[key];
         // Ignore live messages for channels never opened; they load on open.
-        if (!current) return s;
+        // An answer that arrives late must not bring back a deleted message.
+        if (!current || current.deleted?.includes(message.id)) return s;
         return {
           messages: { ...s.messages, [key]: { ...current, items: insertMessage(current.items, message) } },
         };
@@ -480,9 +505,17 @@ export const useChat = create<ChatState>((set, get) => {
         // means the channel was removed, hidden or lost READ_HISTORY meanwhile.
         if (!entry || (request !== undefined && entry.request !== request)) return s;
         const deleted = new Set(entry.deleted ?? []);
-        const merged = older.filter((m) => !deleted.has(m.id)).reduce(mergeHistoric, entry.items);
+        const edits = new Map((entry.edits ?? []).map((m) => [m.id, m]));
+        const current = (m: Message) => {
+          const edit = edits.get(m.id);
+          return edit && newerRevision(edit, m) ? edit : m;
+        };
+        const merged = older.filter((m) => !deleted.has(m.id)).map(current).reduce(mergeHistoric, entry.items);
         return {
-          messages: { ...s.messages, [channelKey]: { ...entry, items: merged, hasMore, loading: false, failed: false } },
+          messages: {
+            ...s.messages,
+            [channelKey]: { ...entry, items: merged, hasMore, loading: false, failed: false, edits: undefined },
+          },
         };
       }),
 
@@ -513,8 +546,11 @@ export const useChat = create<ChatState>((set, get) => {
 
     markRead: (channelKey, messageId) =>
       set((s) => {
-        const current = s.readStates[channelKey] ?? { lastMessageId: null, lastReadId: null, mentions: 0 };
+        const current = s.readStates[channelKey] ?? nothingRead;
         if (!later(current.lastReadId, messageId)) return s;
+        // Older servers only tell the number: those go once caught up.
+        const { mentions, mentionIds } = dropMentions(current, (id) => !later(messageId, id));
+        const left = { mentions, mentionIds };
         const caughtUp = !current.lastMessageId || !later(messageId, current.lastMessageId);
         return {
           readStates: {
@@ -522,8 +558,7 @@ export const useChat = create<ChatState>((set, get) => {
             [channelKey]: {
               lastMessageId: later(current.lastMessageId, messageId) ? messageId : current.lastMessageId,
               lastReadId: messageId,
-              // Mentions are only known per channel: clear them once caught up.
-              mentions: caughtUp ? 0 : current.mentions,
+              ...(caughtUp ? { mentions: 0, mentionIds: [] } : left),
             },
           },
         };
@@ -537,9 +572,8 @@ export const useChat = create<ChatState>((set, get) => {
           readStates: {
             ...s.readStates,
             [channelKey]: {
-              ...current,
+              ...countMention(current, messageId),
               lastMessageId: later(current.lastMessageId, messageId) ? messageId : current.lastMessageId,
-              mentions: Math.min(99, current.mentions + 1),
             },
           },
         };
@@ -752,7 +786,7 @@ export const useChat = create<ChatState>((set, get) => {
               // Writing in a channel means having read it.
               s.markRead(key, m.id);
             } else {
-              const current = get().readStates[key] ?? { lastMessageId: null, lastReadId: null, mentions: 0 };
+              const current = get().readStates[key] ?? nothingRead;
               if (later(current.lastMessageId, m.id) && later(current.lastReadId, m.id)) {
                 const counts =
                   key in s.dms || (!m.encrypted && mentionsMe(m, myId, guildOfChannel(s, key)?.my_roles, true));
@@ -760,9 +794,8 @@ export const useChat = create<ChatState>((set, get) => {
                   readStates: {
                     ...st.readStates,
                     [key]: {
-                      ...current,
+                      ...(counts ? countMention(current, m.id) : current),
                       lastMessageId: m.id,
-                      mentions: Math.min(99, current.mentions + (counts ? 1 : 0)),
                     },
                   },
                 }));
@@ -772,9 +805,30 @@ export const useChat = create<ChatState>((set, get) => {
           get().upsertMessage(m, server);
           return;
         }
-        case "MESSAGE_UPDATE":
-          s.upsertMessage(event.d, server);
+        case "MESSAGE_UPDATE": {
+          const m = event.d;
+          const key = gk(m.channel_id);
+          const read = s.readStates[key];
+          if (read && !(key in s.dms) && !m.encrypted && m.author.id !== s.meByServer[server]?.id) {
+            const counted = read.mentionIds.includes(m.id);
+            // `@here` counts only if it reached me when it was sent.
+            const counts =
+              later(read.lastReadId, m.id) &&
+              mentionsMe(m, s.meByServer[server]?.id, guildOfChannel(s, key)?.my_roles, counted);
+            if (counts !== counted) {
+              const next = counts ? countMention(read, m.id) : dropMentions(read, (id) => id === m.id);
+              set((st) => ({ readStates: { ...st.readStates, [key]: next } }));
+            }
+          }
+          const current = s.messages[key];
+          if (!current) return;
+          if (current.items.some((x) => x.id === m.id)) return s.upsertMessage(m, server);
+          // Not loaded: showing it would leave a gap before it.
+          if (!current.loading) return;
+          const edits = [...(current.edits ?? []).filter((x) => x.id !== m.id), m].slice(-200);
+          set((st) => ({ messages: { ...st.messages, [key]: { ...current, edits } } }));
           return;
+        }
         case "ATTACHMENT_DELETE": {
           const current = s.messages[gk(event.d.channel_id)];
           const message = current?.items.find((m) => m.id === event.d.message_id);
@@ -798,6 +852,11 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "MESSAGE_DELETE": {
           const key = gk(event.d.channel_id);
+          const read = s.readStates[key];
+          if (read?.mentionIds.includes(event.d.id)) {
+            const next = dropMentions(read, (id) => id === event.d.id);
+            set((st) => ({ readStates: { ...st.readStates, [key]: next } }));
+          }
           const current = s.messages[key];
           if (!current) return;
           set({

@@ -24,7 +24,7 @@ import { forgetPushDevice } from "./push";
 import { clearClosedRemoteDms, trackRemoteDms } from "./remoteDms";
 import { useTyping } from "./typing";
 import { followVoiceMove } from "./voice";
-import { applyLocalMentions, clearLocalMentions, decryptUnread, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
+import { applyLocalMentions, clearLocalMentions, decryptUnread, forgetLocalMention, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
 
 interface SessionState {
   /** Client of the home server (the account the user logged in with). */
@@ -248,6 +248,7 @@ export const useSession = create<SessionState>((set, get) => {
       useTyping.getState().started(server, event.d.channel_id, event.d.user);
       return;
     }
+    if (event.t === "MESSAGE_DELETE") forgetLocalMention(server, event.d.channel_id, event.d.id);
     if (event.t === "PUSH_UNDELIVERED") onPushUndelivered(server, event.d);
     if (event.t === "MESSAGE_CREATE") {
       notifyMessage(server, event.d);

@@ -126,3 +126,38 @@ describe("Gateway on a dead connection", () => {
     gateway.stop();
   });
 });
+
+describe("Gateway with a late close event", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the timers of the new connection", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    class FakeSocket {
+      onopen: () => void = () => {};
+      onmessage: (m: { data: string }) => void = () => {};
+      onclose: (e: { code: number }) => void = () => {};
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const { gateway } = setup(() => Promise.resolve("token"));
+    gateway.start();
+    // The first one never answers and is given up.
+    await vi.advanceTimersByTimeAsync(120_000);
+    const old = sockets[0]!;
+    const current = sockets.at(-1)!;
+    expect(current).not.toBe(old);
+    current.onmessage({ data: JSON.stringify({ t: "READY", d: { heartbeat_interval_ms: 1000 } }) });
+    old.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(current.send).toHaveBeenCalledWith(JSON.stringify({ op: "heartbeat" }));
+    gateway.stop();
+  });
+});

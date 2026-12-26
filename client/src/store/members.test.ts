@@ -91,6 +91,18 @@ describe("member lists", () => {
     expect(isComplete(KEY)).toBe(false);
   });
 
+  it("repeats a first load that was running during a reconnect", async () => {
+    useChat.getState().upsertGuild(guild(2), SERVER);
+    let answer: (list: Member[]) => void = () => {};
+    api.members.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const first = loadMembers(KEY);
+    membersAfterReady(SERVER);
+    answer([member("1")]);
+    await first;
+    await vi.waitFor(() => expect(useChat.getState().members[KEY]).toHaveLength(2));
+    expect(api.members).toHaveBeenCalledTimes(2);
+  });
+
   it("looks known members of large guilds up again after a reconnect", async () => {
     useChat.getState().upsertGuild(guild(5000), SERVER);
     await loadMembers(KEY);

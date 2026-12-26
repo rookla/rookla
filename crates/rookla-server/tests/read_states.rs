@@ -188,7 +188,9 @@ async fn unread_and_mentions_in_guild_channels(db: PgPool) {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(read_state(&srv, &bob, &general).await["mention_count"], 1);
+    let state = read_state(&srv, &bob, &general).await;
+    assert_eq!(state["mention_count"], 1);
+    assert_eq!(state["mention_ids"], json!([third.id]));
 
     // Deleting the message removes the mention.
     let (status, _) = srv

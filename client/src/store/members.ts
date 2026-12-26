@@ -127,6 +127,10 @@ export function membersAfterReady(server: string): void {
       reload.push(key);
     }
   }
+  // First loads still running may miss changes too.
+  for (const key of loading.keys()) {
+    if (serverOf(key) === server && guildId(key) && !reload.includes(key)) reload.push(key);
+  }
   useChat.setState({ members: kept });
   useMemberPaging.setState((s) => ({
     paging: Object.fromEntries(Object.entries(s.paging).filter(([k]) => serverOf(k) !== server || k in kept)),

@@ -707,6 +707,9 @@ pub struct ReadState {
     /// Unread messages that mention the user; in DMs every unread message
     /// from someone else counts. Capped at [`limits::UNREAD_COUNT_MAX`].
     pub mention_count: u32,
+    /// The messages counted, so clients can follow edits and deletions.
+    #[serde(default)]
+    pub mention_ids: Vec<Snowflake>,
 }
 
 /// Marks a channel as read up to (and including) a message.

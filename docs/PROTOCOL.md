@@ -265,9 +265,10 @@ hosting server. Sending a message moves the author's position to it;
 `POST /channels/{id}/ack` moves it forward (never back) and sends
 `MESSAGE_ACK {channel_id, message_id}` to the user's sessions. `READY`
 carries `read_states: [{channel_id, last_message_id, last_read_id,
-mention_count}]`: `last_message_id` ignores MLS commits, `mention_count`
+mention_count, mention_ids}]`: `last_message_id` ignores MLS commits, `mention_count`
 counts unread mentions, in DMs every unread message from the other side
-(capped at 99). Clients keep these current from `MESSAGE_CREATE`.
+(capped at 99) and `mention_ids` names those messages. Clients keep these
+current from `MESSAGE_CREATE`, `MESSAGE_UPDATE` and `MESSAGE_DELETE`.
 
 ### Permissions
 

@@ -83,7 +83,10 @@ export async function callUser(handle: string): Promise<void> {
 export async function closeDm(dm: ChannelEntry): Promise<void> {
   const api = useSession.getState().clients[dm.server];
   if (!api) throw new Error("not connected");
+  const before = useChat.getState().dms[dm.key];
   await api.closeDm(dm.id);
-  // The gateway confirms it; don't wait for that.
+  // The gateway confirms it; don't wait for that. If the entry changed, it
+  // was quicker, and a new message may have brought the DM back already.
+  if (useChat.getState().dms[dm.key] !== before) return;
   useChat.getState().apply({ t: "CHANNEL_DELETE", d: { id: dm.id, guild_id: null } }, dm.server);
 }

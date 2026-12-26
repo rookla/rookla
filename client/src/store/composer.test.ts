@@ -16,13 +16,13 @@ it("keeps drafts and errors per channel", () => {
 });
 
 it("repeats the same content with the same nonce", () => {
-  const first = attemptFor("s|1", "hi", []);
-  expect(attemptFor("s|1", "hi", [])).toBe(first);
-  expect(attemptFor("s|2", "hi", []).nonce).not.toBe(first.nonce);
-  expect(attemptFor("s|1", "hi!", []).nonce).not.toBe(first.nonce);
-  const again = attemptFor("s|1", "hi", []);
+  const first = attemptFor("s|1", "hi", [], null);
+  expect(attemptFor("s|1", "hi", [], null)).toBe(first);
+  expect(attemptFor("s|2", "hi", [], null).nonce).not.toBe(first.nonce);
+  expect(attemptFor("s|1", "hi!", [], null).nonce).not.toBe(first.nonce);
+  const again = attemptFor("s|1", "hi", [], null);
   forgetAttempt("s|1");
-  expect(attemptFor("s|1", "hi", []).nonce).not.toBe(again.nonce);
+  expect(attemptFor("s|1", "hi", [], null).nonce).not.toBe(again.nonce);
 });
 
 it("knows when a sign-out came in between", () => {
@@ -31,4 +31,11 @@ it("knows when a sign-out came in between", () => {
   clearComposers();
   expect(signedOut()).toBe(true);
   expect(composerSession()()).toBe(false);
+});
+
+it("uploads files again when their expiry changed", () => {
+  const files = [{ key: "a", file: new File(["x"], "a.txt"), progress: null }];
+  const first = attemptFor("s|9", "hi", files, null);
+  first.uploads.set("a", { ids: ["1"] });
+  expect(attemptFor("s|9", "hi", files, 3600).uploads.size).toBe(0);
 });

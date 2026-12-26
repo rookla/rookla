@@ -6,6 +6,7 @@ import type { Track } from "livekit-client";
 import { hasPermission, Permission, type User, type VoiceState } from "../../api/types";
 import type { ApiClient } from "../../api/client";
 import { channelPrefs, serverOf, useChat, type ChannelEntry, type GuildEntry, type Key } from "../../store/chat";
+import { useOpenChannel } from "../../store/mobile";
 import { notifyCall } from "../../store/notifications";
 import { usePresence } from "../../store/presence";
 import { useApiFor, useSession } from "../../store/session";
@@ -924,7 +925,7 @@ export function IncomingCalls() {
     const declined = (s.callDeclines[myCall] ?? []).some((id) => id !== myId);
     return mine && !declined ? mine.joined_at : null;
   });
-  const open = useChat((s) => s.selection.channelId);
+  const open = useOpenChannel();
   const audible = rings.filter((r) => r.key !== myCall && !r.muted);
   const waiting = !!outgoing && myStatus === "connected" && alone;
   const now = useNow(audible.length > 0 || waiting);

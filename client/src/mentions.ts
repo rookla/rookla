@@ -60,23 +60,29 @@ export type MentionTarget =
   | { kind: "everyone" }
   | { kind: "here" };
 
+/** Words that mention many people: never the name of one user or role. */
+const RESERVED = ["everyone", "here"];
+
 /**
  * How a user is written while typing: `@Display Name` if no other user or
- * role shares that name, else the unique handle (`@bob:server`).
+ * role shares that name (or it is `everyone` or `here`), else the unique handle (`@bob:server`).
  */
 export function typedName(user: User, ctx: MentionContext): string {
   const clash =
+    RESERVED.includes(user.display_name) ||
     ctx.users.some((u) => u !== user && u.id !== user.id && u.display_name === user.display_name) ||
     ctx.roles.some((r) => r.name === user.display_name);
   return clash ? user.handle : `@${user.display_name}`;
 }
+
+const typedRole = (role: Role) => (RESERVED.includes(role.name) ? `<@&${role.id}>` : `@${role.name}`);
 
 export function typedTarget(target: MentionTarget, ctx: MentionContext): string {
   switch (target.kind) {
     case "user":
       return typedName(target.user, ctx);
     case "role":
-      return `@${target.role.name}`;
+      return typedRole(target.role);
     default:
       return `@${target.kind}`;
   }
@@ -108,7 +114,7 @@ export function fromWire(content: string, ctx: MentionContext): string {
   return content.replace(/<@(&?)(\d+)>/g, (raw, role: string, id: string) => {
     if (role) {
       const r = ctx.roles.find((x) => x.id === id);
-      return r ? `@${r.name}` : raw;
+      return r ? typedRole(r) : raw;
     }
     const user = ctx.users.find((u) => u.id === id);
     return user ? typedName(user, ctx) : raw;

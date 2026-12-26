@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 
 import { isAndroidApp } from "../external";
+import { useChat, type Key } from "./chat";
 
 export const NARROW_QUERY = "(max-width: 600px)";
 
@@ -37,6 +38,23 @@ export function useNarrow(): boolean {
 /** Whether the member list's column is hidden. */
 export function useCompact(): boolean {
   return useMediaQuery(compactQuery);
+}
+
+/** Whether the selected channel is on screen (narrow ones may show the navigation instead). */
+const contentVisible = (narrow: boolean, pane: Pane) => !narrow || pane === "content";
+
+/** The channel on screen, if any. */
+export function openChannel(): Key | null {
+  const visible = contentVisible(query?.matches ?? false, usePane.getState().pane);
+  return visible ? useChat.getState().selection.channelId : null;
+}
+
+/** Hook variant of `openChannel`. */
+export function useOpenChannel(): Key | null {
+  const narrow = useNarrow();
+  const pane = usePane((s) => s.pane);
+  const selected = useChat((s) => s.selection.channelId);
+  return contentVisible(narrow, pane) ? selected : null;
 }
 
 export type Pane = "nav" | "content";

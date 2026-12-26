@@ -8,6 +8,7 @@ import {
   mentionsUser,
   toWire,
   typedName,
+  typedTarget,
   type MentionTarget,
 } from "./mentions";
 
@@ -43,6 +44,14 @@ describe("mentions", () => {
     expect(typedName(ann, ctx)).toBe("@Ann");
     expect(typedName(bob1, ctx)).toBe("@bob:a.example");
     expect(typedName(modsUser, { users: [modsUser], roles: [mods] })).toBe("@m:a.example");
+  });
+
+  it("never types a name that mentions everyone", () => {
+    const user = { ...ann, display_name: "everyone" };
+    const role = { ...mods, name: "here" };
+    const context = { users: [user], roles: [role] };
+    expect(toWire(typedTarget({ kind: "user", user }, context), context)).toBe(`<@${user.id}>`);
+    expect(toWire(typedTarget({ kind: "role", role }, context), context)).toBe(`<@&${role.id}>`);
   });
 
   it("converts typed mentions to wire format and back", () => {
