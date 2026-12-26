@@ -182,6 +182,21 @@ impl E2eeDevice {
             .map_err(js)
     }
 
+    /// `{user, device_id, signature_key}[]` JSON.
+    #[wasm_bindgen(js_name = memberKeys)]
+    pub fn member_keys(&self, group_id: &str) -> Result<String, JsError> {
+        let members = self.0.member_keys(&group(group_id)?).map_err(js)?;
+        let members: Vec<_> = members
+            .iter()
+            .map(|(d, key)| {
+                serde_json::json!({
+                    "user": d.user, "device_id": d.device_id, "signature_key": key,
+                })
+            })
+            .collect();
+        Ok(to_json(&members))
+    }
+
     /// Devices to remove before anything is encrypted for the group, as
     /// `DeviceRef[]` JSON (see `Device::outsiders`).
     pub fn outsiders(&self, group_id: &str, trust_json: &str) -> Result<String, JsError> {

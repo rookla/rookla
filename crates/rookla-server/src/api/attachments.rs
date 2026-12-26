@@ -374,7 +374,7 @@ pub async fn upload_limits(
     }))
 }
 
-/// Uploads a user may have running at once (the apps send one after the
+/// Uploads (of any kind) a user may have running at once (the apps send one after the
 /// other).
 const PARALLEL_UPLOADS: u32 = 4;
 
@@ -382,10 +382,10 @@ static RUNNING_UPLOADS: std::sync::LazyLock<std::sync::Mutex<HashMap<Snowflake, 
     std::sync::LazyLock::new(Default::default);
 
 /// One running upload of a user, until dropped.
-struct UploadSlot(Snowflake);
+pub(super) struct UploadSlot(Snowflake);
 
 impl UploadSlot {
-    fn take(user: Snowflake) -> ApiResult<Self> {
+    pub(super) fn take(user: Snowflake) -> ApiResult<Self> {
         let mut running = RUNNING_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
         let count = running.entry(user).or_insert(0);
         if *count >= PARALLEL_UPLOADS {

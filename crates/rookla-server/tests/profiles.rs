@@ -17,7 +17,7 @@ use common::{second_database, spawn, Session, TestServer};
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
+use common::PNG;
 
 async fn connect(srv: &TestServer, token: &str) -> Socket {
     let (mut ws, _) = tokio_tungstenite::connect_async(srv.ws_url())

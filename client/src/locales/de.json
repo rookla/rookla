@@ -257,7 +257,7 @@
     "too_many_blocks": "Deine Blockierliste ist voll.",
     "file_too_large": "Die Datei ist zu groß.",
     "attachment_expired": "Diese Datei ist abgelaufen.",
-    "invalid_image": "Bitte wähle ein PNG-, JPEG-, GIF- oder WebP-Bild.",
+    "invalid_image": "Bitte wähle ein PNG-, JPEG-, GIF- oder WebP-Bild, das nicht extrem groß ist.",
     "empty_file": "Die Datei ist leer.",
     "invalid_attachment": "Eine Datei konnte nicht gesendet werden. Bitte versuche es erneut.",
     "too_many_attachments": "Zu viele Dateien in einer Nachricht.",

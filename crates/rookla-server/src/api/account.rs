@@ -93,7 +93,7 @@ pub(crate) async fn check_password(
     state: &AppState,
     user: Snowflake,
     given: String,
-) -> ApiResult<()> {
+) -> ApiResult<String> {
     state.rate_limit(&format!("password:{user}"), state.config.limits.auth)?;
     let stored: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND home_server IS NULL")
@@ -101,14 +101,18 @@ pub(crate) async fn check_password(
             .fetch_optional(&state.db)
             .await?
             .flatten();
-    if stored.is_none() || !password::verify(given, stored).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "invalid_credentials",
-            "the current password is wrong",
-        ));
+    match stored {
+        Some(hash) if password::verify(given, Some(hash.clone())).await? => Ok(hash),
+        _ => Err(wrong_password()),
     }
-    Ok(())
+}
+
+fn wrong_password() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "invalid_credentials",
+        "the current password is wrong",
+    )
 }
 
 /// Serializes changes to a user's sessions: refresh-token rotation and the
@@ -160,15 +164,23 @@ pub async fn change_password(
     let me = session.user;
     require_local(&state, me).await?;
     validate_password(&req.new_password)?;
-    check_password(&state, me, req.current_password).await?;
+    let checked = check_password(&state, me, req.current_password).await?;
     let hash = password::hash(req.new_password).await?;
 
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1")
-        .bind(db_id(me))
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await?;
+    // A reset or another change since the check ended this session and wins.
+    let changed = sqlx::query(
+        "UPDATE users SET password_hash = $2, must_change_password = false
+         WHERE id = $1 AND password_hash = $3",
+    )
+    .bind(db_id(me))
+    .bind(&hash)
+    .bind(&checked)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Err(wrong_password());
+    }
     // A reset link still around belongs to the old password.
     sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
         .bind(db_id(me))

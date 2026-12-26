@@ -32,6 +32,9 @@ pub async fn delete_queued(state: &AppState) -> sqlx::Result<usize> {
             Some(hash) => decorations::try_delete_unused(state, hash)
                 .await
                 .map_err(|e| e.message),
+            None if key.starts_with("imagecache/") => {
+                super::image_cache::delete_dropped(state, &key).await
+            }
             None => state.storage.delete(&key).await.map_err(|e| e.to_string()),
         };
         match result {

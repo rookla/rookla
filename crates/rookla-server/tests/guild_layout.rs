@@ -18,7 +18,7 @@ use common::{spawn, Session, TestServer};
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
+use common::PNG;
 
 /// Alice owns a guild that Bob and Carol have joined.
 async fn setup(db: PgPool) -> (TestServer, Session, Session, Session, GuildDetail) {
@@ -649,7 +649,11 @@ async fn positions_do_not_overflow(db: PgPool) {
 async fn simultaneous_icons_keep_the_current_file(db: PgPool) {
     let (srv, alice, _, _, guild) = setup(db).await;
     let gid = guild.guild.id.to_string();
-    const OTHER: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0";
+    const OTHER: &[u8] = b"\
+    \x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\
+    \x00\x00\x00\x01\x08\x02\x00\x00\x00\x7b\x40\xe8\xdd\x00\x00\x00\x0b\x49\x44\x41\
+    \x54\x78\x9c\x63\x60\x00\x03\x00\x00\x07\x00\x01\xb2\x86\xac\xf4\x00\x00\x00\x00\
+    \x49\x45\x4e\x44\xae\x42\x60\x82";
     for _ in 0..5 {
         let (a, b, c) = tokio::join!(
             put_icon(&srv, &alice.token, &gid, PNG),

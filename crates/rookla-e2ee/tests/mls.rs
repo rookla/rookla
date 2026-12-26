@@ -752,6 +752,10 @@ fn members_who_joined_and_left_meanwhile_dont_break_the_group() {
     alice1.device.merge_pending(&group).unwrap();
 
     deliver(&mut [&mut bob1], &group, &add, &two);
+    // Her key is visible, whatever the server's device list says.
+    let present = bob1.device.member_keys(&group).unwrap();
+    assert_eq!(present.len(), 3);
+    assert!(present.contains(&(carol1.me.clone(), carol1.device.signature_key())));
     // While she is in the group, Bob knows that he must not write to it.
     // That survives a restart.
     let outsiders = |d: &Device| d.outsiders(&group, &two).unwrap();

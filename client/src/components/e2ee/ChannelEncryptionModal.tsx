@@ -59,7 +59,7 @@ export function ChannelEncryptionModal({ channel, onClose }: { channel: ChannelE
                   )}
                 </div>
                 {list.map((d) => (
-                  <div key={d.device_id} className="device-line">
+                  <div key={d.signatureKey} className="device-line">
                     <code className="small">{d.fingerprint}</code>
                     {d.fingerprint === mine?.fingerprint && <span className="muted small"> ({t("e2ee.thisDevice")})</span>}
                     {known && !known.includes(d.signatureKey) && <span className="badge warn">{t("verify.newDevice")}</span>}

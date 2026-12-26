@@ -182,3 +182,31 @@ async fn dms_with_a_server_that_never_answers(db: PgPool) {
         .unwrap();
     assert_eq!(channels, 0);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn signing_in_with_a_second_factor(db: PgPool) {
+    let srv = spawn_small(&db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    sqlx::query("UPDATE users SET totp_secret = 'secret' WHERE username = 'alice'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let body = json!({"username": "alice", "password": "hunter2hunter2", "two_factor_code": "x-x"});
+    let burst: Vec<_> = (0..40)
+        .map(|_| {
+            fire(
+                &srv,
+                Method::POST,
+                "/auth/login",
+                &alice,
+                Some(body.clone()),
+            )
+        })
+        .collect();
+    assert_responsive(&srv, &bob).await;
+    for request in burst {
+        let status = request.await.unwrap().unwrap();
+        assert!(status.is_client_error(), "{status}");
+    }
+}

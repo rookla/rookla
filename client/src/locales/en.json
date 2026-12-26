@@ -257,7 +257,7 @@
     "too_many_blocks": "Your block list is full.",
     "file_too_large": "The file is too large.",
     "attachment_expired": "This file has expired.",
-    "invalid_image": "Please choose a PNG, JPEG, GIF or WebP image.",
+    "invalid_image": "Please choose a PNG, JPEG, GIF or WebP image that isn't extremely large.",
     "empty_file": "The file is empty.",
     "invalid_attachment": "A file could not be sent. Please try again.",
     "too_many_attachments": "Too many files in one message.",

@@ -34,7 +34,9 @@ use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::account::require_local;
 use super::admin::require_admin;
-use super::avatars::{cache_key, cached_image, prepare_image, unreadable, valid_hash};
+use super::attachments::UploadSlot;
+use super::avatars::{cached_image, genuine, prepare_image, unreadable, valid_hash};
+use super::image_cache;
 use super::{load_user, USER_COLUMNS};
 use crate::audit::{operator, record_operator_in};
 use crate::auth::AuthUser;
@@ -261,8 +263,8 @@ async fn proxy(
         return Err(not_found());
     }
     let max = DecorationKind::Banner.max_bytes();
-    let cached = cache_key(&server, &query.hash);
-    if let Ok(bytes) = state.storage.get_bytes(&cached, max).await {
+    let cached = image_cache::key(&server, &query.hash);
+    if let Some(bytes) = image_cache::get(&state, &cached, max).await {
         return cached_image(bytes, CACHE_CONTROL).ok_or_else(not_found);
     }
     state.rate_limit(
@@ -290,13 +292,10 @@ async fn proxy(
     )
     .await
     .map_err(|_| not_found())?;
-    if !status.is_success() || crate::previews::sniff_image(&bytes).is_none() {
+    if !status.is_success() || !genuine(&bytes, &query.hash, limits::DECORATION_SIDE_MAX) {
         return Err(not_found());
     }
-    let _ = state
-        .storage
-        .put(&cached, bytes.clone().into(), "application/octet-stream")
-        .await;
+    image_cache::put(&state, &cached, bytes.clone()).await;
     cached_image(bytes, CACHE_CONTROL).ok_or_else(not_found)
 }
 
@@ -451,19 +450,14 @@ async fn upload(
     require_local(&state, me).await?;
     state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
     let name = validate_text(&query.name, limits::DECORATION_NAME_MAX, "name")?;
-    let (data, hash) = prepare_image(body, "decorations", query.kind.max_bytes()).await?;
-    let side = 1..=limits::DECORATION_SIDE_MAX;
-    let fits = crate::thumbnails::dimensions(&data)
-        .is_some_and(|(w, h)| side.contains(&w) && side.contains(&h));
-    if !fits {
-        return Err(ApiError::bad_request(
-            "invalid_image",
-            format!(
-                "decorations may be at most {0}x{0} pixels",
-                limits::DECORATION_SIDE_MAX
-            ),
-        ));
-    }
+    let _slot = UploadSlot::take(me)?;
+    let (data, hash) = prepare_image(
+        body,
+        "decorations",
+        query.kind.max_bytes(),
+        limits::DECORATION_SIDE_MAX,
+    )
+    .await?;
     let id = state.ids.next();
     let mut tx = state.db.begin().await?;
     // Always before rows of users, like everywhere else.
@@ -1041,8 +1035,13 @@ pub async fn seed(state: &AppState) -> ApiResult<()> {
         if new.rows_affected() == 0 {
             continue;
         }
-        let (data, hash) =
-            prepare_image(Body::from(item.image), item.name, item.kind.max_bytes()).await?;
+        let (data, hash) = prepare_image(
+            Body::from(item.image),
+            item.name,
+            item.kind.max_bytes(),
+            limits::DECORATION_SIDE_MAX,
+        )
+        .await?;
         lock_hash(&mut tx, &hash).await?;
         store_image(state, &mut tx, &hash, data).await?;
         sqlx::query(

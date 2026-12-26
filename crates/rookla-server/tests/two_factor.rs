@@ -668,14 +668,15 @@ async fn known_addresses_have_their_own_login_limit(db: PgPool) {
     })
     .await;
     srv.register("alice").await;
-    let attempt = |ip: &'static str, password: &'static str| {
+    let attempt_as = |name: &'static str, ip: &'static str, password: &'static str| {
         let req = srv
             .http
             .post(srv.url("/api/v0/auth/login"))
             .header("x-forwarded-for", ip)
-            .json(&json!({ "username": "alice", "password": password }));
+            .json(&json!({ "username": name, "password": password }));
         async move { req.send().await.unwrap().status() }
     };
+    let attempt = |ip, password| attempt_as("alice", ip, password);
     assert_eq!(attempt("192.0.2.1", PASSWORD).await, StatusCode::OK);
     // From elsewhere: one shared limit for all addresses.
     assert_eq!(
@@ -684,6 +685,10 @@ async fn known_addresses_have_their_own_login_limit(db: PgPool) {
     );
     for ip in ["192.0.2.8", "192.0.2.9"] {
         assert_eq!(attempt(ip, PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // Nor does a made-up username that looks like it means her at home.
+    for _ in 0..3 {
+        attempt_as("alice@192.0.2.1", "192.0.2.7", "wrongwrong").await;
     }
     // At home: limited too, but separately.
     assert_eq!(attempt("192.0.2.1", PASSWORD).await, StatusCode::OK);
@@ -732,6 +737,26 @@ async fn a_password_change_ends_open_reset_links(db: PgPool) {
         (s, code_of(&b)),
         (StatusCode::BAD_REQUEST, Some("invalid_reset_token"))
     );
+}
+
+/// Two changes checked against the same old password: the second doesn't
+/// overwrite the first.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn only_one_of_two_password_changes_wins(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let change = |new: &'static str| {
+        srv.call(
+            Method::POST,
+            "/users/@me/password",
+            Some(&alice.token),
+            Some(json!({ "current_password": PASSWORD, "new_password": new })),
+        )
+    };
+    let ((a, _), (b, _)) = tokio::join!(change("newpassword1"), change("newpassword2"));
+    let mut both = [a, b];
+    both.sort();
+    assert_eq!(both, [StatusCode::NO_CONTENT, StatusCode::FORBIDDEN]);
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

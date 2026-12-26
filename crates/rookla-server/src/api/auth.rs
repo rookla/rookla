@@ -250,7 +250,8 @@ pub async fn login(
     // Addresses the account is in use at have a limit of their own, so
     // strangers trying its password can't keep its owner out.
     let limit = match &row {
-        Some(r) if state.guard.knows_address(sf(r.id), ip) => format!("login:{username}@{ip}"),
+        // Not a key a made-up username could have.
+        Some(r) if state.guard.knows_address(sf(r.id), ip) => format!("login-known:{}:{ip}", r.id),
         _ => format!("login:{username}"),
     };
     state.rate_limit(&limit, state.config.limits.login)?;
@@ -299,15 +300,13 @@ pub async fn login(
         None => None,
     };
 
-    let mut tx = state.db.begin().await?;
-    // The code is used up only if the session is created too.
     if let Some(code) = code {
-        super::two_factor::verify_code(&state, &mut tx, user_id, code).await?;
+        super::two_factor::take_attempt(&state, user_id, code).await?;
     }
+    let mut tx = state.db.begin().await?;
     // Everything above was checked without a lock. A password change, reset,
     // suspension or 2FA activation since then has ended all sessions, and
-    // this one must not slip through behind it. (Not before `verify_code`,
-    // which updates the same row on another connection.)
+    // this one must not slip through behind it.
     super::account::lock_sessions(&mut tx, user_id).await?;
     let now: LoginRow = sqlx::query_as(AssertSqlSafe(format!("{LOGIN_SELECT} WHERE id = $1")))
         .bind(row.id)
@@ -321,6 +320,10 @@ pub async fn login(
     }
     if now.two_factor && !row.two_factor {
         return Err(two_factor_required());
+    }
+    // The code is used up only if the session is created too.
+    if let Some(code) = code {
+        super::two_factor::verify_code(&mut tx, user_id, code).await?;
     }
     if let Some(hash) = new_hash {
         sqlx::query(

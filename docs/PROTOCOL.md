@@ -419,7 +419,7 @@ are transport-encrypted only (guild voice channels can't be encrypted).
 | GET | `/attachments/{id}/thumbnail` | JPEG/PNG preview if `thumbnail` is set; same access |
 | DELETE | `/attachments/{id}` | uploader only; a sent file stays in its message with `expired: true` and `ATTACHMENT_DELETE {id, channel_id, message_id}` goes to the channel |
 | GET | `/users/@me/attachments?before=` | the caller's files that count towards the quota, newest first, 50 per page: `[{attachment, channel_id, guild_id, message_id, created_at}]` |
-| PUT / DELETE | `/users/@me/avatar` | body = PNG/JPEG/GIF/WebP, local users |
+| PUT / DELETE | `/users/@me/avatar` | body = PNG/JPEG/GIF/WebP, at most 4096×4096, local users |
 | GET | `/avatars/{username}/{hash}` | public, immutable |
 | GET | `/avatar-proxy?handle=&hash=` | any user's avatar via the own home server |
 
@@ -461,7 +461,11 @@ for it (the file is downloaded first; no streaming).
 `User.avatar` is the hash of the current avatar. Home servers announce it
 in federation tokens (`avatar` claim). Clients load avatars only from their
 own home server: its users via `/avatars/...`, everyone else via
-`/avatar-proxy`, which fetches from the user's home server and caches.
+`/avatar-proxy`, which fetches from the user's home server and caches. The
+hash is the first 8 bytes of the image's SHA-256 (hex); an image that
+doesn't match it, or is larger than an upload may be, counts as missing
+(404). The same holds for `/decoration-proxy`. The cache is limited to
+512 MiB; the images unused for longest go first.
 
 #### Decorations – *implemented*
 
@@ -938,7 +942,8 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 Device certificates make users trust their contacts' home servers. To
 remove that trust, two users compare a **safety number** (60 digits,
 shown in 12 groups of 5). Per user, with `keys` = the base64url signature
-keys of all their devices (as listed by `/channels/{id}/mls/devices`),
+keys of all their devices (those listed by `/channels/{id}/mls/devices` and
+those in the channel's MLS group, so a device can't be left out unnoticed),
 deduplicated and sorted:
 
 ```

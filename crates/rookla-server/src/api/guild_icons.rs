@@ -13,11 +13,12 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use axum::Json;
-use rookla_proto::api::Guild;
+use rookla_proto::api::{limits, Guild};
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
+use super::attachments::UploadSlot;
 use super::avatars::{cached_image, prepare_image, unreadable, valid_hash};
 use super::{guild_access, GuildRow, GUILD_COLUMNS};
 use crate::auth::AuthUser;
@@ -123,10 +124,12 @@ pub async fn upload(
         .await?
         .require(Permissions::MANAGE_GUILD)?;
     state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    let _slot = UploadSlot::take(me)?;
     let (data, hash) = prepare_image(
         body,
         "guild icons",
         state.config.uploads.avatar_max_bytes as usize,
+        limits::AVATAR_SIDE_MAX,
     )
     .await?;
     Ok(Json(

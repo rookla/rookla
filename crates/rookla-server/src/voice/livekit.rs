@@ -164,7 +164,8 @@ impl VoiceConfig {
                     "roomJoin": true,
                     "canSubscribe": true,
                     "canPublish": grant.rights.can_publish(),
-                    "canPublishData": true,
+                    // Nobody sends data, so nobody may.
+                    "canPublishData": false,
                     "canPublishSources": grant.rights.token_sources(),
                     "canUpdateOwnMetadata": false,
                 },
@@ -358,7 +359,8 @@ impl RoomService {
                 "permission": {
                     "canSubscribe": true,
                     "canPublish": rights.can_publish(),
-                    "canPublishData": true,
+                    // Nobody sends data, so nobody may.
+                    "canPublishData": false,
                     "canPublishSources": rights.api_sources(),
                 },
             }),
@@ -422,6 +424,7 @@ mod tests {
         assert_eq!(claims["sub"], "7");
         assert_eq!(claims["video"]["room"], "42");
         assert_eq!(claims["video"]["roomJoin"], true);
+        assert_eq!(claims["video"]["canPublishData"], false);
         assert_eq!(claims["video"]["canPublishSources"], json!(["microphone"]));
 
         let muted = c.join_token(&JoinGrant {

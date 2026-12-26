@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use common::{second_database, spawn, spawn_with, Session, TestServer};
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0";
+use common::PNG;
 
 async fn upload_raw(
     srv: &TestServer,
@@ -391,6 +391,11 @@ async fn avatars_local_and_federated(db: PgPool) {
 
     let res = set_avatar(&a, &alice.token, b"not an image").await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // A small file that takes a lot of memory to show.
+    let mut wide: Vec<u8> = PNG.to_vec();
+    wide[16..20].copy_from_slice(&30_000u32.to_be_bytes());
+    let res = set_avatar(&a, &alice.token, wide.leak()).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let res = set_avatar(&a, &alice.token, PNG).await;
     assert_eq!(res.status(), StatusCode::OK);
     let me: User = res.json().await.unwrap();
@@ -457,6 +462,45 @@ async fn avatars_local_and_federated(db: PgPool) {
     }
     let res = b.http.get(b.url(&proxy)).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let cached: Vec<i64> = sqlx::query_scalar("SELECT size FROM cached_images")
+        .fetch_all(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+
+    // An image that doesn't match its hash is neither shown nor kept.
+    sqlx::query("DELETE FROM cached_images")
+        .execute(&b.state.db)
+        .await
+        .unwrap();
+    let other = "0123456789abcdef";
+    a.state
+        .storage
+        .put(
+            &format!("avatars/{}/{other}", alice.id),
+            PNG.into(),
+            "image/png",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET avatar_hash = $1 WHERE username = 'alice'")
+        .bind(other)
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    let res = b
+        .http
+        .get(b.url(&proxy.replace(&hash, other)))
+        .bearer_auth(&bob.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let cached: i64 = sqlx::query_scalar("SELECT count(*) FROM cached_images")
+        .fetch_one(&b.state.db)
+        .await
+        .unwrap();
+    assert_eq!(cached, 0);
 
     // Removing the avatar.
     let res = a

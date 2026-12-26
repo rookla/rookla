@@ -60,6 +60,8 @@ pub mod limits {
     pub const DECORATIONS_PER_USER: i64 = 30;
     /// Largest side of a decoration image in pixels.
     pub const DECORATION_SIDE_MAX: u32 = 2048;
+    /// Longest side of avatars and guild icons, in pixels.
+    pub const AVATAR_SIDE_MAX: u32 = 4096;
     pub const DECORATION_PAGE: i64 = 48;
 }
 

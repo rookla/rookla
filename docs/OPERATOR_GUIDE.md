@@ -295,6 +295,8 @@ infrastructure you control.
 
 - Local storage (`ROOKLA_STORAGE=local`) keeps uploads in
   `<data_dir>/uploads`.
+- With S3 storage, the folder `avatarcache/` of versions before 0.1.9 is no
+  longer used and can be deleted (local storage: the server removes it).
 - S3-compatible storage (`ROOKLA_STORAGE=s3` with `ROOKLA_S3_*`) works with
   AWS, MinIO, Garage, Cloudflare R2 and similar; use `ROOKLA_S3_PATH_STYLE`
   for MinIO/Garage.

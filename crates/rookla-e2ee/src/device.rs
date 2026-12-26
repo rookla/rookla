@@ -489,6 +489,17 @@ impl Device {
             .collect())
     }
 
+    /// Devices in the group with their signature keys (base64url). What
+    /// verifying a contact is about: a server can leave a device out of its
+    /// list, but not out of the group.
+    pub fn member_keys(&self, group_id: &[u8]) -> Result<Vec<(DeviceRef, String)>, Error> {
+        Ok(self
+            .load(group_id)?
+            .members()
+            .filter_map(|m| Some((credential_device(&m.credential)?, b64(&m.signature_key))))
+            .collect())
+    }
+
     /// Runs `op`; if it fails, the MLS state is as if it never ran. Without
     /// this, a failure after decrypting would use up the message's key, and
     /// a failed join the group or key package it replaces.

@@ -43,6 +43,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 pub const HTML_MAX_BYTES: usize = 512 * 1024;
 /// Largest preview image.
 pub const IMAGE_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// Largest preview image passed on, in pixels.
+const IMAGE_MAX_PIXELS: u64 = 40_000_000;
 pub const MAX_REDIRECTS: usize = 3;
 const URL_MAX: usize = 2048;
 /// How long previews and failures are cached.
@@ -367,6 +369,12 @@ pub async fn image(
         no_preview()
     })?;
     let kind = sniff_image(&fetched.body).ok_or_else(no_preview)?;
+    // A small file can still take a lot of memory to show.
+    if crate::thumbnails::dimensions(&fetched.body)
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) > IMAGE_MAX_PIXELS)
+    {
+        return Err(no_preview());
+    }
     let mut response = fetched.body.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));

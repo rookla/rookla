@@ -256,6 +256,20 @@ impl Storage {
         Ok(out)
     }
 
+    /// Deletes a folder of objects no longer in use. Only for local storage:
+    /// with S3 they stay until the operator removes them.
+    pub async fn delete_folder(&self, name: &str) -> Result<(), StorageError> {
+        match &self.backend {
+            Backend::Local(dir) if valid_key(name) => {
+                match tokio::fs::remove_dir_all(dir.join(name)).await {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(other(e)),
+                    _ => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Deletes an object; deleting a missing object is not an error.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
         if !valid_key(key) {

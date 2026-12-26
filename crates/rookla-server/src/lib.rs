@@ -90,6 +90,10 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
     if let Err(e) = api::decorations::seed(&state).await {
         tracing::warn!(error = %e.message, "adding built-in decorations failed");
     }
+    // The image cache of older versions, which had no limit.
+    if let Err(e) = state.storage.delete_folder("avatarcache").await {
+        tracing::warn!(error = %e, "removing the old image cache failed");
+    }
     voice::spawn_background(state.clone());
     federation::outbox::spawn_background(state.clone());
     federation::cleanup::spawn_background(state.clone());

@@ -657,6 +657,7 @@ const leaderCalls: Record<string, (...args: never[]) => unknown> = {
   refreshOwnDevices: () => refreshOwnDevices(),
   acknowledgeDevice,
   removeOwnDevice,
+  channelDeviceList,
   signOut: () => stopE2ee(true),
 };
 
@@ -952,6 +953,7 @@ export async function stopE2ee(removeDevice: boolean): Promise<void> {
   clearRestoreRetries();
   clearBackupQueue();
   keyCache.clear();
+  listed.clear();
   if (trustTimer) clearInterval(trustTimer);
   trustTimer = null;
   if (keyPackageTimer) clearInterval(keyPackageTimer);
@@ -992,6 +994,7 @@ function noteEpoch(channel: ChannelEntryLike, gid: string) {
   const epoch = c.device.epoch(gid);
   if (useE2ee.getState().epochs[channel.key] === epoch) return;
   useE2ee.setState((s) => ({ epochs: { ...s.epochs, [channel.key]: epoch } }));
+  noteDevices(channel);
 }
 
 /** Whether the server definitely didn't take a request it answered like this. */
@@ -1082,7 +1085,7 @@ async function settleJoin(channel: ChannelEntryLike, gid: string): Promise<Id | 
 async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
   const c = ctx!;
   const gid = groupIdOf(c.wasm, channel);
-  if (c.device.hasGroup(gid) && (await getCursor(channel.key))) return;
+  if (c.device.hasGroup(gid) && (await getCursor(channel.key))) return noteEpoch(channel, gid);
   const api = clientFor(channel.server);
   const joined = async (id: Id) => {
     // What was checked in an earlier group says nothing about this one.
@@ -1298,13 +1301,21 @@ async function reconcile(channel: ChannelEntryLike): Promise<void> {
   const gid = groupIdOf(c.wasm, channel);
   const api = clientFor(channel.server);
   const { devices, answered } = await rest.channelDeviceQuery(api, channel.id);
-  noteDevices(channel.key, devices);
+  noteDevices(channel, devices);
   const members = JSON.parse(c.device.members(gid)) as DeviceRef[];
   const trust = await trustFor(channel);
   const outsiders = JSON.parse(c.device.outsiders(gid, trust.json)) as DeviceRef[];
   // Users whose device list is complete, even if empty (their last device
   // signed out). Older servers don't say: then only users with devices.
   const users = new Set(answered ?? devices.map((d) => d.user));
+  // My own devices are known to my home server, whatever this one says.
+  if (!users.has(c.me.user) && members.some((m) => m.user === c.me.user && !same(m, c.me))) {
+    const own = await rest.listDevices(c.home).catch(() => null);
+    if (own) {
+      users.add(c.me.user);
+      devices.push(...own.map((d) => ({ user: c.me.user, device_id: d.id, certificate: d.certificate })));
+    }
+  }
   // Drop devices of users who lost access to the channel, devices that got
   // in without a valid certificate (see `Device::outsiders`), and deleted
   // devices (only of users whose device list we actually got).
@@ -2102,11 +2113,42 @@ export async function disableBackup(): Promise<void> {
 const signatureKeyOf = (d: PublicDevice) =>
   (JSON.parse(d.certificate.payload) as { signature_key: string }).signature_key;
 
-/** Remembers the current device keys of a channel's users. */
-function noteDevices(channelKey: Key, devices: PublicDevice[]) {
+interface DeviceKey extends DeviceRef {
+  signature_key: string;
+}
+
+/** The devices of each channel's users as last listed by its server. */
+const listed = new Map<Key, DeviceKey[]>();
+
+/**
+ * Remembers the current device keys of a channel's users: those the server
+ * lists (`devices`, if there is a new list) and those in the group. The
+ * list alone could leave out a device that reads along.
+ */
+function noteDevices(channel: ChannelEntryLike, devices?: PublicDevice[]): DeviceKey[] {
+  if (devices) {
+    listed.set(
+      channel.key,
+      devices.map((d) => ({ user: d.user, device_id: d.device_id, signature_key: signatureKeyOf(d) })),
+    );
+  }
+  const all = [...(listed.get(channel.key) ?? [])];
+  const c = ctx;
+  if (c) {
+    const gid = groupIdOf(c.wasm, channel);
+    const members = c.device.hasGroup(gid) ? (JSON.parse(c.device.memberKeys(gid)) as DeviceKey[]) : [];
+    for (const m of members) {
+      if (!all.some((d) => d.user === m.user && d.signature_key === m.signature_key)) all.push(m);
+    }
+  }
   const byUser: Record<string, string[]> = {};
-  for (const d of devices) (byUser[d.user] ??= []).push(signatureKeyOf(d));
-  useE2ee.setState((s) => ({ channelKeys: { ...s.channelKeys, [channelKey]: byUser } }));
+  for (const d of all) (byUser[d.user] ??= []).push(d.signature_key);
+  // The same object while nothing changed: the verification dialog starts
+  // over with a new one.
+  if (JSON.stringify(useE2ee.getState().channelKeys[channel.key]) !== JSON.stringify(byUser)) {
+    useE2ee.setState((s) => ({ channelKeys: { ...s.channelKeys, [channel.key]: byUser } }));
+  }
+  return all;
 }
 
 /** Marks a contact's current device keys as verified (stored encrypted). */
@@ -2256,7 +2298,7 @@ function refreshKeysSoon(channel: ChannelEntryLike) {
       if (!ctx) return;
       rest
         .channelDevices(clientFor(channel.server), channel.id)
-        .then((devices) => noteDevices(channel.key, devices))
+        .then((devices) => void noteDevices(channel, devices))
         .catch(() => {});
     }, 2000),
   );
@@ -2272,16 +2314,24 @@ export function useChangedContacts(channelKey: Key | undefined, me: string | und
     .map(([handle]) => handle);
 }
 
+interface ListedDevice {
+  user: string;
+  device_id: Id;
+  signatureKey: string;
+  fingerprint: string;
+}
+
 /** Devices in a channel's group with their fingerprints. */
-export async function channelDeviceList(
-  channel: ChannelEntryLike,
-): Promise<{ user: string; device_id: Id; signatureKey: string; fingerprint: string }[]> {
-  const devices = await rest.channelDevices(clientFor(channel.server), channel.id);
-  noteDevices(channel.key, devices);
+export async function channelDeviceList(channel: ChannelEntryLike): Promise<ListedDevice[]> {
+  const remote = viaLeader<ListedDevice[]>("channelDeviceList", plain(channel));
+  if (remote) return remote;
+  const devices = noteDevices(channel, await rest.channelDevices(clientFor(channel.server), channel.id));
   return Promise.all(
-    devices.map(async (d) => {
-      const signatureKey = signatureKeyOf(d);
-      return { user: d.user, device_id: d.device_id, signatureKey, fingerprint: await fingerprint(signatureKey) };
-    }),
+    devices.map(async ({ user, device_id, signature_key }) => ({
+      user,
+      device_id,
+      signatureKey: signature_key,
+      fingerprint: await fingerprint(signature_key),
+    })),
   );
 }

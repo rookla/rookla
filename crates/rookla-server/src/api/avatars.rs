@@ -17,13 +17,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rookla_proto::api::User;
+use rookla_proto::api::{limits, User};
 use rookla_proto::{Snowflake, UserId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::account::require_local;
-use super::load_user;
+use super::attachments::UploadSlot;
+use super::{image_cache, load_user};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{db_id, AppState};
@@ -42,10 +43,27 @@ pub(crate) fn key(user_id: i64, hash: &str) -> String {
     format!("avatars/{user_id}/{hash}")
 }
 
-pub(crate) fn cache_key(handle: &str, hash: &str) -> String {
-    let digest = Sha256::digest(format!("{handle}|{hash}").as_bytes());
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    format!("avatarcache/{hex}")
+/// The hash that names an image's content.
+fn hash_of(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    digest
+        .iter()
+        .take(HASH_LEN / 2)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether both sides (as stated in the image's header) are at most `max`
+/// pixels: a small file can still take a lot of memory to show.
+fn fits(data: &[u8], max: u32) -> bool {
+    crate::thumbnails::dimensions(data)
+        .is_some_and(|(w, h)| (1..=max).contains(&w) && (1..=max).contains(&h))
+}
+
+/// Whether an image from another server is the one asked for, and one that
+/// server should have accepted.
+pub(super) fn genuine(data: &[u8], hash: &str, side: u32) -> bool {
+    crate::previews::sniff_image(data).is_some() && hash_of(data) == hash && fits(data, side)
 }
 
 fn no_avatar() -> ApiError {
@@ -65,11 +83,12 @@ pub(crate) fn unreadable(e: StorageError, missing: ApiError) -> ApiError {
 }
 
 /// Reads an uploaded avatar-sized image (PNG, JPEG, GIF or WebP, at most
-/// `max` bytes), strips its metadata and returns it with its hash.
+/// `max` bytes and `side` pixels wide and high), strips its metadata and returns it with its hash.
 pub(crate) async fn prepare_image(
     body: Body,
     what: &str,
     max: usize,
+    side: u32,
 ) -> ApiResult<(axum::body::Bytes, String)> {
     let data = axum::body::to_bytes(body, max).await.map_err(|_| {
         ApiError::new(
@@ -84,16 +103,17 @@ pub(crate) async fn prepare_image(
             format!("{what} must be PNG, JPEG, GIF or WebP images"),
         ));
     }
+    if !fits(&data, side) {
+        return Err(ApiError::bad_request(
+            "invalid_image",
+            format!("{what} may be at most {side}x{side} pixels"),
+        ));
+    }
     let data = match crate::metadata::strip(&data) {
         Some(clean) => clean.into(),
         None => data,
     };
-    let digest = Sha256::digest(&data);
-    let hash: String = digest
-        .iter()
-        .take(HASH_LEN / 2)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = hash_of(&data);
     Ok((data, hash))
 }
 
@@ -105,10 +125,12 @@ pub async fn upload(
 ) -> ApiResult<Json<User>> {
     require_local(&state, me).await?;
     state.rate_limit(&format!("upload:{me}"), state.config.limits.uploads)?;
+    let _slot = UploadSlot::take(me)?;
     let (data, hash) = prepare_image(
         body,
         "avatars",
         state.config.uploads.avatar_max_bytes as usize,
+        limits::AVATAR_SIDE_MAX,
     )
     .await?;
     let mut tx = state.db.begin().await?;
@@ -272,8 +294,8 @@ pub async fn proxy(
         return image_response(local_avatar(&state, handle.localpart(), &query.hash).await?);
     }
     let max = state.config.uploads.avatar_max_bytes as usize;
-    let cached = cache_key(&handle.to_string(), &query.hash);
-    if let Ok(bytes) = state.storage.get_bytes(&cached, max).await {
+    let cached = image_cache::key(&handle.to_string(), &query.hash);
+    if let Some(bytes) = image_cache::get(&state, &cached, max).await {
         return image_response(bytes);
     }
     state.rate_limit(&format!("avatarproxy:{me}"), state.config.limits.previews)?;
@@ -299,13 +321,10 @@ pub async fn proxy(
     )
     .await
     .map_err(|_| no_avatar())?;
-    if !status.is_success() || crate::previews::sniff_image(&bytes).is_none() {
+    if !status.is_success() || !genuine(&bytes, &query.hash, limits::AVATAR_SIDE_MAX) {
         return Err(no_avatar());
     }
-    let _ = state
-        .storage
-        .put(&cached, bytes.clone().into(), "application/octet-stream")
-        .await;
+    image_cache::put(&state, &cached, bytes.clone()).await;
     image_response(bytes)
 }
 
@@ -319,7 +338,5 @@ mod tests {
         assert!(!valid_hash("0123456789ABCDEF"));
         assert!(!valid_hash("../../etc/passwd"));
         assert!(!valid_hash("abc"));
-        let k = cache_key("@a:b.example", "0123456789abcdef");
-        assert!(k.starts_with("avatarcache/") && k.len() == "avatarcache/".len() + 32);
     }
 }

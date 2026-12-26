@@ -106,6 +106,7 @@ interface FakeGroup {
   pending: Wire | null;
   used: string[];
 }
+const keyFor = (d: Ref) => `key${d.user}${d.device_id}`.replace(/[^a-z0-9]/g, "");
 const sameRef = (a: Ref, b: Ref) => a.user === b.user && a.device_id === b.device_id;
 
 /** A stand-in for the WebAssembly device: a key, a certificate, one group. */
@@ -175,6 +176,11 @@ class FakeDevice {
   }
   members() {
     return JSON.stringify(this.group!.members);
+  }
+  memberKeys() {
+    return JSON.stringify(
+      this.group!.members.map((m) => ({ ...m, signature_key: sameRef(m, this.mine) ? this.key : keyFor(m) })),
+    );
   }
   outsiders(_gid: string, trust: string) {
     const { participants } = JSON.parse(trust) as { participants: string[] };
@@ -869,6 +875,28 @@ describe("following a channel", () => {
     expect(removal!.remove).toEqual([CAROL]);
     expect(message!.op).toBe("app");
     expect(message!.epoch).toBe(group.epoch);
+  });
+
+  it("shows a device in the group that the server doesn't list", async () => {
+    await open();
+    const hidden = { user: BOB.user, device_id: "99" };
+    e2ee.useE2ee.setState({ verified: { [BOB.user]: [keyFor(BOB)] } });
+    vi.mocked(rest.channelDevices).mockRejectedValue(new TypeError("network error"));
+    receive(commits(BOB, { add: [hidden] }));
+    const keys = () => e2ee.useE2ee.getState().channelKeys[channel.key]?.[BOB.user];
+    await vi.waitFor(() => expect(keys()).toContain(keyFor(hidden)));
+    vi.mocked(rest.channelDevices).mockResolvedValue([]);
+    const list = await e2ee.channelDeviceList(channel);
+    expect(list.map((d) => d.device_id)).toContain("99");
+  });
+
+  it("removes a device of my account my home server doesn't know", async () => {
+    await open();
+    const rogue = { user: ACCOUNT, device_id: "99" };
+    receive(commits(BOB, { add: [rogue, CAROL] }));
+    await e2ee.sendEncrypted(channel, text);
+    expect(group.members).not.toContainEqual(rogue);
+    expect(group.members.some((m) => m.user === ACCOUNT)).toBe(true);
   });
 
   it("applies a commit the server took although its answer got lost", async () => {

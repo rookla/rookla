@@ -12,6 +12,7 @@ pub mod decorations;
 pub mod e2ee;
 pub mod guild_icons;
 pub mod guilds;
+mod image_cache;
 mod invites;
 pub mod member_invites;
 mod messages;
