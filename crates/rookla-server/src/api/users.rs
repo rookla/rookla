@@ -111,125 +111,147 @@ pub async fn create_dm(
     Json(req): Json<CreateDmRequest>,
 ) -> ApiResult<Json<Channel>> {
     state.rate_limit(&format!("dm:{me}"), state.config.limits.dms)?;
-    // DMs with users of other servers are hosted here; their server is
-    // notified first (and confirms the user exists).
-    let remote = req.recipient.server_name() != state.config.server_name;
-    // Concurrent requests for the same pair would each notify the other
-    // server with their own channel id, and only one channel would be
-    // created. Serialize them: first within this process, so waiting
-    // requests don't hold database connections (that could exhaust the
-    // pool), then across processes with an advisory lock that ends with
-    // the transaction (when `_pair_lock` is dropped at the end of the
-    // request).
-    let _local_lock = if remote {
-        Some(
-            pair_lock(&format!(
-                "{}:{me}:{}",
-                state.config.server_name, req.recipient
-            ))
-            .await,
+    let encrypted = req.encrypted.unwrap_or(true);
+    let channel_id = if req.recipient.server_name() == state.config.server_name {
+        let other: i64 = sqlx::query_scalar(
+            "SELECT id FROM users
+             WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL",
         )
+        .bind(req.recipient.localpart())
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+        if sf(other) == me {
+            return Err(ApiError::bad_request(
+                "invalid_recipient",
+                "cannot DM yourself",
+            ));
+        }
+        let dm = insert_dm(&state, me, sf(other), encrypted, true).await?;
+        if dm.created {
+            publish_new_dm(&state, dm.channel_id).await?;
+        }
+        dm.channel_id
     } else {
-        None
+        // Hosted here too, but the other server is told. One request per
+        // pair at a time, without holding a database connection meanwhile
+        // (an in-process lock is enough: one process serves a database).
+        let _lock = pair_lock(&format!(
+            "{}:{me}:{}",
+            state.config.server_name, req.recipient
+        ))
+        .await;
+        crate::federation::open_remote_dm(&state, me, &req.recipient, encrypted).await?
     };
-    let _pair_lock = if remote {
-        let mut tx = state.db.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind(format!("dm:{me}:{}", req.recipient))
-            .execute(&mut *tx)
-            .await?;
-        Some(tx)
-    } else {
-        None
-    };
-    let (other, preset_channel) = if remote {
-        crate::federation::prepare_remote_dm(&state, me, &req.recipient).await?
-    } else {
-        let other: i64 =
-            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server IS NULL AND deleted_at IS NULL")
-                .bind(req.recipient.localpart())
-                .fetch_optional(&state.db)
-                .await?
-                .ok_or_else(|| ApiError::not_found("user"))?;
-        (sf(other), None)
-    };
-    if other == me {
-        return Err(ApiError::bad_request(
-            "invalid_recipient",
-            "cannot DM yourself",
-        ));
-    }
-    let (a, b) = if me < other { (me, other) } else { (other, me) };
+    // Opening a DM I closed brings it back (for me, not the other side).
+    reveal_dm(&state, channel_id, Some(me)).await?;
+    let row = fetch_channel(&state, db_id(channel_id)).await?;
+    Ok(Json(load_channel(&state, row).await?))
+}
 
+/// The result of [`insert_dm`].
+pub struct NewDm {
+    pub channel_id: Snowflake,
+    /// false: the pair had a DM already.
+    pub created: bool,
+}
+
+/// Creates the DM of `me` and `other`, or finds the existing one. A new one
+/// starts out closed if a local participant blocks the other. Not
+/// `announced`: `other` lives on another server that has yet to be told, so
+/// `me` doesn't see the DM until [`publish_new_dm`]; otherwise `other` is
+/// local and their privacy settings are checked here.
+pub async fn insert_dm(
+    state: &AppState,
+    me: Snowflake,
+    other: Snowflake,
+    encrypted: bool,
+    announced: bool,
+) -> ApiResult<NewDm> {
+    let (a, b) = if me < other { (me, other) } else { (other, me) };
+    let mut tx = state.db.begin().await?;
+    super::privacy::lock_links(&mut tx, a).await?;
+    super::privacy::lock_links(&mut tx, b).await?;
     let existing: Option<i64> =
         sqlx::query_scalar("SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2")
             .bind(db_id(a))
             .bind(db_id(b))
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
+    if let Some(id) = existing {
+        return Ok(NewDm {
+            channel_id: sf(id),
+            created: false,
+        });
+    }
+    let mut handles = Vec::with_capacity(2);
+    for user in [me, other] {
+        let row: crate::state::UserRow = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT {} FROM users WHERE id = $1",
+            super::USER_COLUMNS
+        )))
+        .bind(db_id(user))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+        handles.push(state.user_from_row(row).handle);
+    }
+    if announced {
+        super::privacy::check_new_dm(&mut tx, Some(me), &handles[0], other, false).await?;
+    }
+    let id = state.ids.next();
+    sqlx::query("INSERT INTO channels (id, kind, encrypted) VALUES ($1, $2, $3)")
+        .bind(db_id(id))
+        .bind(KIND_DM)
+        .bind(encrypted)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO dm_pairs (user_a, user_b, channel_id, announced) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(db_id(a))
+    .bind(db_id(b))
+    .bind(db_id(id))
+    .bind(announced)
+    .execute(&mut *tx)
+    .await?;
+    for (user, theirs) in [(me, &handles[1]), (other, &handles[0])] {
+        let blocked = super::privacy::blocks(&mut *tx, user, theirs).await?;
+        sqlx::query(
+            "INSERT INTO dm_participants (channel_id, user_id, blocked, hidden)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(db_id(id))
+        .bind(db_id(user))
+        .bind(blocked)
+        .bind(!announced && user == me)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(NewDm {
+        channel_id: id,
+        created: true,
+    })
+}
 
-    let channel_id = match existing {
-        Some(id) => id,
-        None => {
-            if preset_channel.is_none() {
-                // Local recipient: their privacy settings apply here. (A
-                // remote recipient's server checked them in prepare_remote_dm.)
-                let my_handle = load_user(&state, me).await?.handle;
-                super::privacy::check_new_dm(&state, Some(me), &my_handle, other, false).await?;
-            }
-            let id = preset_channel.unwrap_or_else(|| db_id(state.ids.next()));
-            let mut tx = state.db.begin().await?;
-            sqlx::query("INSERT INTO channels (id, kind, encrypted) VALUES ($1, $2, $3)")
-                .bind(id)
-                .bind(KIND_DM)
-                .bind(req.encrypted.unwrap_or(true))
-                .execute(&mut *tx)
-                .await?;
-            let inserted = sqlx::query(
-                "INSERT INTO dm_pairs (user_a, user_b, channel_id) VALUES ($1, $2, $3)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(db_id(a))
-            .bind(db_id(b))
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() == 0 {
-                // Lost a race with a concurrent request: use its channel.
-                tx.rollback().await?;
-                sqlx::query_scalar(
-                    "SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2",
-                )
-                .bind(db_id(a))
-                .bind(db_id(b))
-                .fetch_one(&state.db)
-                .await?
-            } else {
-                sqlx::query(
-                    "INSERT INTO dm_participants (channel_id, user_id) VALUES ($1, $2), ($1, $3)",
-                )
-                .bind(id)
-                .bind(db_id(a))
-                .bind(db_id(b))
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                let row = fetch_channel(&state, id).await?;
-                let channel = load_channel(&state, row).await?;
-                for user in [a, b] {
-                    state.bus.publish(
-                        Topic::User(user),
-                        ServerEvent::ChannelCreate(channel.clone()),
-                    );
-                }
-                return Ok(Json(channel));
-            }
-        }
-    };
-    // Opening a DM I closed brings it back (for me, not the other side).
-    reveal_dm(&state, sf(channel_id), Some(me)).await?;
-    let row = fetch_channel(&state, channel_id).await?;
-    Ok(Json(load_channel(&state, row).await?))
+/// Shows a DM that was just created (or announced) to both participants.
+pub async fn publish_new_dm(state: &AppState, channel_id: Snowflake) -> ApiResult<()> {
+    let users: Vec<i64> = sqlx::query_scalar(
+        "UPDATE dm_participants SET hidden = false WHERE channel_id = $1 RETURNING user_id",
+    )
+    .bind(db_id(channel_id))
+    .fetch_all(&state.db)
+    .await?;
+    let row = fetch_channel(state, db_id(channel_id)).await?;
+    let channel = load_channel(state, row).await?;
+    for user in users {
+        state.bus.publish(
+            Topic::User(sf(user)),
+            ServerEvent::ChannelCreate(channel.clone()),
+        );
+    }
+    Ok(())
 }
 
 /// `DELETE /users/@me/channels/{channel_id}`: closes a DM. It leaves my

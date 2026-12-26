@@ -570,7 +570,8 @@ payload); `READY` from the home server carries them as `privacy`.
 - **Blocking** closes existing DMs in both directions: sending fails with
   403 `dm_blocked` while any participant blocks; history stays readable.
   The home server marks locally hosted DMs and forwards the block to the
-  hosting server of remote ones (`/s2s/dm/block`). The notification is
+  hosting server of remote ones (`/s2s/dm/block`). A DM opened with someone
+  the caller blocks starts out closed the same way. The notification is
   queued in the same transaction as the block list change; if that server
   is unreachable, it is retried with backoff (1 min doubling up to 6 h,
   about two days in total), then parked: retried once a day and right away
@@ -1183,8 +1184,12 @@ contains these links as `remote_dms`; `GET /users/@me/remote-dms` lists them.
 Bob's client then opens a federated session at A, where the DM appears as a
 normal DM channel.
 
-A serializes concurrent DM requests for the same pair, so B only ever learns
-one channel id. If Bob later asks B for a DM with Alice while A already hosts
+A creates the channel before it tells B, so B's link always points to an
+existing DM; Alice sees it once B has answered. If B refuses (404,
+`dm_not_allowed`), A deletes it again. If no clear answer arrives, A keeps it
+hidden and announces the same channel id when Alice opens the DM again (B
+treats a repeated notification as an update). A serializes concurrent DM
+requests for the same pair, so B only ever learns one channel id. If Bob later asks B for a DM with Alice while A already hosts
 one, B answers 409 `dm_hosted_elsewhere` (clients open the existing DM).
 
 The home server remembers on which servers a user opened federated sessions:

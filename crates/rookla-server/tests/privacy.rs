@@ -438,3 +438,58 @@ async fn dm_blocks_are_retried(db: PgPool) {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_dm_with_someone_i_block_starts_closed(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let block = |method: Method| {
+        let path = blocks_path(&alice.handle);
+        let token = bob.token.clone();
+        let srv = &srv;
+        async move { srv.call(method, &path, Some(&token), None).await.0 }
+    };
+    assert_eq!(block(Method::PUT).await, StatusCode::OK);
+    let (s, body) = open_dm(&srv, &bob, &alice).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let dm = body["id"].as_str().unwrap().to_owned();
+    let (s, body) = say(&srv, &alice, &dm).await;
+    assert_eq!(
+        (s, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("dm_blocked"))
+    );
+    assert_eq!(block(Method::DELETE).await, StatusCode::OK);
+    assert_eq!(say(&srv, &alice, &dm).await.0, StatusCode::CREATED);
+
+    // DMs that older versions left open are closed on start.
+    assert_eq!(block(Method::PUT).await, StatusCode::OK);
+    sqlx::query("UPDATE dm_participants SET blocked = false")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let repair = || rookla_server::api::privacy::repair_dm_blocks(&srv.state);
+    assert_eq!(repair().await.unwrap(), 1);
+    assert_eq!(repair().await.unwrap(), 0);
+    assert_eq!(say(&srv, &alice, &dm).await.0, StatusCode::FORBIDDEN);
+}
+
+/// Every DM opened at the same moment as the block is refused or closed.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn blocking_while_the_dm_is_opened(db: PgPool) {
+    let srv = spawn(db).await;
+    let bob = srv.register_open("bob").await;
+    for i in 0..8 {
+        let alice = srv.register_open(&format!("alice{i}")).await;
+        let path = blocks_path(&alice.handle);
+        let ((opened, body), (blocked, _)) = tokio::join!(
+            open_dm(&srv, &alice, &bob),
+            srv.call(Method::PUT, &path, Some(&bob.token), None)
+        );
+        assert_eq!(blocked, StatusCode::OK);
+        if opened == StatusCode::OK {
+            let (s, _) = say(&srv, &alice, body["id"].as_str().unwrap()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN);
+        }
+    }
+}

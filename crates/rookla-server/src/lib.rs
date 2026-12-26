@@ -44,6 +44,8 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
     let key = ServerKey::load_or_generate(&config.data_dir)?;
     let db = PgPoolOptions::new()
         .max_connections(20)
+        // Fail fast when the pool is exhausted instead of piling up requests.
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect(&config.database_url)
         .await
         .context("connecting to database")?;
@@ -58,6 +60,12 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
             devices = recertified,
             "re-certified devices with the new signing key"
         );
+    }
+    let repaired = api::privacy::repair_dm_blocks(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("applying blocks to DMs: {}", e.message))?;
+    if repaired > 0 {
+        tracing::info!(repaired, "closed DMs with blocked users");
     }
     // Not worth refusing to start for; the next start tries again.
     if let Err(e) = api::decorations::seed(&state).await {

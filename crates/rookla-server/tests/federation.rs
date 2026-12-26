@@ -1028,3 +1028,91 @@ async fn account_deletion_reaches_other_servers(db: PgPool) {
     .unwrap();
     assert_eq!(name, rookla_server::api::data::DELETED_NAME);
 }
+
+/// The channel exists before the other server hears of it, and a retry
+/// after a lost answer announces the same one.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_remote_dm_exists_before_it_is_announced(db: PgPool) {
+    use std::sync::{Arc, Mutex};
+
+    let a = spawn(db).await;
+    let alice = a.register_open("alice").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let name = listener.local_addr().unwrap().to_string();
+    // The answers of the other server, and the channels it was told.
+    let answers = Arc::new(Mutex::new(vec![200, 500, 404]));
+    let told: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let doc = json!({
+        "server_name": name,
+        "api_base_url": format!("http://{name}/api/v0"),
+        "protocol_version": "0",
+        "signing_keys": [],
+    });
+    let (pool, script, log) = (a.state.db.clone(), answers.clone(), told.clone());
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/rookla",
+            axum::routing::get(move || {
+                let doc = doc.clone();
+                async move { axum::Json(doc) }
+            }),
+        )
+        .route(
+            "/api/v0/s2s/dm",
+            axum::routing::post(move |axum::Json(note): axum::Json<serde_json::Value>| {
+                let (pool, script, log) = (pool.clone(), script.clone(), log.clone());
+                async move {
+                    let id: i64 = note["channel_id"].as_str().unwrap().parse().unwrap();
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM dm_participants WHERE channel_id = $1)",
+                    )
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert!(exists);
+                    log.lock().unwrap().push(id);
+                    let status = script.lock().unwrap().pop().unwrap();
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        axum::Json(json!({ "display_name": "Bob" })),
+                    )
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let open = || {
+        a.call(
+            Method::POST,
+            "/users/@me/channels",
+            Some(&alice.token),
+            Some(json!({"recipient": format!("@bob:{name}"), "encrypted": false})),
+        )
+    };
+    let listed = || async {
+        let (_, dms) = a
+            .call(Method::GET, "/users/@me/channels", Some(&alice.token), None)
+            .await;
+        dms.as_array().unwrap().len()
+    };
+    // Refused: nothing stays.
+    assert_eq!(open().await.0, StatusCode::NOT_FOUND);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM channels")
+        .fetch_one(&a.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    // No clear answer: kept, but not shown yet.
+    assert_eq!(open().await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(listed().await, 0);
+    let (s, dm) = open().await;
+    assert_eq!(s, StatusCode::OK, "{dm}");
+    assert_eq!(listed().await, 1);
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told.len(), 3);
+    assert_eq!(told[1], told[2]);
+    assert_eq!(dm["id"], told[2].to_string());
+    // Announced once: opening it again asks nobody.
+    assert_eq!(open().await.0, StatusCode::OK);
+}

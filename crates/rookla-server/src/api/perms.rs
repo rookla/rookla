@@ -320,7 +320,13 @@ pub struct GuildSnapshot {
 
 impl GuildSnapshot {
     pub async fn load(db: &sqlx::PgPool, guild_id: Snowflake) -> ApiResult<Self> {
-        let mut conn = db.acquire().await?;
+        Self::load_on(&mut *db.acquire().await?, guild_id).await
+    }
+
+    /// Like [`Self::load`] on the caller's connection. Use it inside a
+    /// transaction: waiting there for a second connection can block the
+    /// whole pool.
+    pub async fn load_on(conn: &mut PgConnection, guild_id: Snowflake) -> ApiResult<Self> {
         let owner_id: i64 = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1")
             .bind(db_id(guild_id))
             .fetch_optional(&mut *conn)
@@ -338,7 +344,7 @@ impl GuildSnapshot {
         .bind(db_id(guild_id))
         .fetch_all(&mut *conn)
         .await?;
-        let overwrites = GuildOverwrites::load(&mut conn, guild_id).await?;
+        let overwrites = GuildOverwrites::load(&mut *conn, guild_id).await?;
         let categories = super::categories::load(&mut *conn, guild_id, &overwrites).await?;
         Ok(Self {
             guild_id,

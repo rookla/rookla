@@ -122,7 +122,7 @@ pub async fn update(
         .as_deref()
         .map(|w| optional_text(w, limits::WELCOME_MESSAGE_MAX, "welcome_message"))
         .transpose()?;
-    if req.public == Some(true) && !directory_enabled(&state).await? {
+    if req.public == Some(true) && !directory_enabled(&state.db).await? {
         return Err(directory_disabled());
     }
     if let Some(Some(channel)) = req.system_channel_id {
@@ -453,10 +453,10 @@ fn optional_text(value: &str, max: usize, field: &str) -> ApiResult<Option<Strin
 }
 
 /// Whether the operators list public guilds (`server_settings`).
-pub async fn directory_enabled(state: &AppState) -> ApiResult<bool> {
+pub async fn directory_enabled(db: impl sqlx::PgExecutor<'_>) -> ApiResult<bool> {
     Ok(
         sqlx::query_scalar("SELECT public_directory FROM server_settings")
-            .fetch_one(&state.db)
+            .fetch_one(db)
             .await?,
     )
 }
@@ -486,7 +486,7 @@ pub async fn directory(
     AuthUser(me): AuthUser,
     Query(query): Query<PublicGuildQuery>,
 ) -> ApiResult<Json<Vec<PublicGuild>>> {
-    if !directory_enabled(&state).await? {
+    if !directory_enabled(&state.db).await? {
         return Err(directory_disabled());
     }
     let pattern = match query.query.as_deref().map(str::trim) {
@@ -554,7 +554,7 @@ pub async fn join(
     .await?;
     // Private guilds don't exist for non-members, nor do public ones
     // while the directory is off.
-    let joinable = public == Some(true) && directory_enabled(&state).await?;
+    let joinable = public == Some(true) && directory_enabled(&mut *tx).await?;
     if !joinable && !is_member {
         return Err(ApiError::not_found("guild"));
     }
@@ -659,7 +659,7 @@ pub async fn get_directory_settings(
 ) -> ApiResult<Json<PublicDirectorySettings>> {
     super::admin::require_admin(&state, me).await?;
     Ok(Json(PublicDirectorySettings {
-        enabled: directory_enabled(&state).await?,
+        enabled: directory_enabled(&state.db).await?,
     }))
 }
 

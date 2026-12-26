@@ -419,8 +419,17 @@ pub async fn channel_access(
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<(ChannelRow, ChannelAccess)> {
-    let mut conn = state.db.acquire().await?;
-    load_channel_access(&mut conn, channel_id, user_id, false).await
+    channel_access_on(&mut *state.db.acquire().await?, channel_id, user_id).await
+}
+
+/// Like [`channel_access`], on the caller's connection (inside a
+/// transaction, where waiting for a second one can block the whole pool).
+pub async fn channel_access_on(
+    conn: &mut sqlx::PgConnection,
+    channel_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<(ChannelRow, ChannelAccess)> {
+    load_channel_access(conn, channel_id, user_id, false).await
 }
 
 /// Like [`channel_access`], inside a transaction, and locks the channel row

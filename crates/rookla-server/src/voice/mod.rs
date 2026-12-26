@@ -32,8 +32,8 @@ use self::livekit::{JoinGrant, ParticipantInfo, PublishRights, RoomService};
 use tokio::task::JoinSet;
 
 use crate::api::{
-    channel_access, guild_access, load_user, member_or_none, ChannelAccess, ChannelRow, KIND_DM,
-    KIND_VOICE,
+    channel_access, channel_access_on, guild_access, load_user, member_or_none, ChannelAccess,
+    ChannelRow, KIND_DM, KIND_VOICE,
 };
 use crate::audit;
 use crate::auth::AuthUser;
@@ -828,7 +828,7 @@ async fn over_limit(
     channel_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<bool> {
-    let (row, access) = channel_access(state, channel_id, user_id).await?;
+    let (row, access) = channel_access_on(&mut *tx, channel_id, user_id).await?;
     let Some(limit) = row.user_limit else {
         return Ok(false);
     };

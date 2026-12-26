@@ -118,6 +118,7 @@ pub async fn block(
         ));
     }
     let mut tx = state.db.begin().await?;
+    lock_links(&mut tx, me).await?;
     sqlx::query(
         "INSERT INTO user_blocks (user_id, blocked_handle) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -145,6 +146,7 @@ pub async fn unblock(
     let handle = parse_handle(&handle)?;
     let my_handle = super::load_user(&state, me).await?.handle;
     let mut tx = state.db.begin().await?;
+    lock_links(&mut tx, me).await?;
     sqlx::query("DELETE FROM user_blocks WHERE user_id = $1 AND blocked_handle = $2")
         .bind(db_id(me))
         .bind(handle.to_string())
@@ -154,6 +156,50 @@ pub async fn unblock(
     tx.commit().await?;
     crate::federation::outbox::send_now(&state, &queued).await;
     Ok(Json(publish_privacy(&state, me).await?))
+}
+
+/// Serializes changes to a user's block list with new DMs of that user (here
+/// and hosted elsewhere), until the transaction ends: a DM created at the
+/// same moment as a block is either refused or closed by it. For two users,
+/// lock the lower id first.
+pub async fn lock_links(conn: &mut sqlx::PgConnection, user: Snowflake) -> ApiResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('dm-links:' || $1::text, 0))")
+        .bind(db_id(user))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether local user `user` blocks `other`.
+pub async fn blocks(
+    db: impl sqlx::PgExecutor<'_>,
+    user: Snowflake,
+    other: &UserId,
+) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM user_blocks WHERE user_id = $1 AND blocked_handle = $2)",
+    )
+    .bind(db_id(user))
+    .bind(other.to_string())
+    .fetch_one(db)
+    .await?)
+}
+
+/// Closes DMs hosted here whose local participant blocks the other one but
+/// that were left open (older versions could create such DMs). Runs on
+/// start; returns how many were changed.
+pub async fn repair_dm_blocks(state: &AppState) -> ApiResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE dm_participants p SET blocked = true
+         FROM dm_participants o JOIN users u ON u.id = o.user_id
+         WHERE o.channel_id = p.channel_id AND o.user_id <> p.user_id AND NOT p.blocked
+           AND EXISTS (SELECT 1 FROM user_blocks b WHERE b.user_id = p.user_id
+                       AND b.blocked_handle = '@' || u.username || ':' || COALESCE(u.home_server, $1))",
+    )
+    .bind(&state.config.server_name)
+    .execute(&state.db)
+    .await?
+    .rows_affected())
 }
 
 /// Closes or reopens the DMs between `me` and `other`, in the transaction
@@ -217,22 +263,27 @@ async fn set_dm_block(
 }
 
 /// Whether two users of this server's database share a guild here.
-pub async fn shares_guild(state: &AppState, a: Snowflake, b: Snowflake) -> ApiResult<bool> {
+pub async fn shares_guild(
+    db: impl sqlx::PgExecutor<'_>,
+    a: Snowflake,
+    b: Snowflake,
+) -> ApiResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM members m1 JOIN members m2 ON m1.guild_id = m2.guild_id
                         WHERE m1.user_id = $1 AND m2.user_id = $2)",
     )
     .bind(db_id(a))
     .bind(db_id(b))
-    .fetch_one(&state.db)
+    .fetch_one(db)
     .await?)
 }
 
 /// Checks whether `sender` may open a new DM with the local user
 /// `recipient`. `sender_id` is the sender's row here, if one exists;
-/// `vouched` means the sender's server asserts a shared guild there.
+/// `vouched` means the sender's server asserts a shared guild there. Call it
+/// in the transaction that creates the DM, after [`lock_links`].
 pub async fn check_new_dm(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     sender_id: Option<Snowflake>,
     sender: &UserId,
     recipient: Snowflake,
@@ -246,7 +297,7 @@ pub async fn check_new_dm(
     )
     .bind(db_id(recipient))
     .bind(sender.to_string())
-    .fetch_one(&state.db)
+    .fetch_one(&mut *conn)
     .await?;
     if blocked {
         return Err(dm_not_allowed());
@@ -257,7 +308,7 @@ pub async fn check_new_dm(
         DmPolicy::SharedGuilds => {
             vouched
                 || match sender_id {
-                    Some(id) => shares_guild(state, id, recipient).await?,
+                    Some(id) => shares_guild(&mut *conn, id, recipient).await?,
                     None => false,
                 }
         }

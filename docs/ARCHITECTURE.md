@@ -41,10 +41,15 @@ this.
 |------------------|---------------------------------------------------------|
 | Server           | Rust, tokio, axum (REST + WebSocket gateway), sqlx      |
 | Database         | PostgreSQL (bundled with the one-click server app)       |
-| Event bus        | In-process for one node, NATS for clusters              |
+| Event bus        | In-process; NATS once clusters are supported            |
 | Client           | TypeScript, React, Vite; Tauri for desktop              |
 | Voice/video      | LiveKit SFU, one per server (or shared, rooms namespaced) |
 | E2E encryption   | MLS, RFC 9420, via OpenMLS (Rust, WebAssembly in the client) |
+
+**One server process per database.** The event bus, the session guard, the
+rate limits and some locks (e.g. for DMs with other servers) live in the
+process, so running several `rookla-server` processes on one database is not
+supported. Clusters would need these moved to NATS/Redis first.
 
 ### Crates
 

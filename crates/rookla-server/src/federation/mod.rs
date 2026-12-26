@@ -582,15 +582,6 @@ async fn receive_dm_notification(
             .bind(&origin)
             .fetch_optional(&state.db)
             .await?;
-    crate::api::privacy::check_new_dm(
-        &state,
-        sender_id.map(sf),
-        &note.from,
-        sf(recipient.id),
-        note.shares_guild,
-    )
-    .await?;
-
     let with_display_name = validate_text(
         &note.from_display_name,
         limits::DISPLAY_NAME_MAX,
@@ -598,10 +589,16 @@ async fn receive_dm_notification(
     )
     .unwrap_or_else(|_| note.from.localpart().to_owned());
     let mut tx = state.db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('remote-dms:' || $1::text, 0))")
-        .bind(recipient.id)
-        .execute(&mut *tx)
-        .await?;
+    // Also keeps a block set right now from missing the new DM.
+    crate::api::privacy::lock_links(&mut tx, sf(recipient.id)).await?;
+    crate::api::privacy::check_new_dm(
+        &mut tx,
+        sender_id.map(sf),
+        &note.from,
+        sf(recipient.id),
+        note.shares_guild,
+    )
+    .await?;
     // A server hosts one DM per pair of users: a new one replaces the old.
     sqlx::query(
         "DELETE FROM remote_dms
@@ -761,41 +758,38 @@ async fn my_remote_dms(
     Ok(Json(list_remote_dms(&state, me).await?))
 }
 
-/// Prepares a DM from local user `me` to a user on another server.
+/// Opens (or returns the existing) DM from local user `me` to a user on
+/// another server, hosted here.
 ///
-/// Returns the local id of the remote user and, if no DM exists yet, the
-/// channel id to create. In that case the recipient's server has already
-/// been notified (and confirmed the recipient exists).
-pub async fn prepare_remote_dm(
+/// The channel exists here, hidden from `me`, before the recipient's server
+/// is told about it, so the link stored there never points to nothing. If
+/// the answer gets lost, opening the DM again announces the same channel.
+/// Callers serialize requests for the same pair within the process; no
+/// database connection is held while waiting for the other server.
+pub async fn open_remote_dm(
     state: &AppState,
     me: Snowflake,
     recipient: &UserId,
-) -> ApiResult<(Snowflake, Option<i64>)> {
+    encrypted: bool,
+) -> ApiResult<Snowflake> {
+    use crate::api::users::{insert_dm, NewDm};
+
     let server = recipient.server_name();
     state.config.federation.check(server)?;
     let me_row = local_user_row(&mut *state.db.acquire().await?, me).await?;
 
-    let existing: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = $1 AND home_server = $2")
-            .bind(recipient.localpart())
-            .bind(server)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some(other) = existing {
-        let (a, b) = if db_id(me) < other {
-            (db_id(me), other)
-        } else {
-            (other, db_id(me))
-        };
-        let pair: Option<i64> =
-            sqlx::query_scalar("SELECT channel_id FROM dm_pairs WHERE user_a = $1 AND user_b = $2")
-                .bind(a)
-                .bind(b)
-                .fetch_optional(&state.db)
-                .await?;
-        if pair.is_some() {
-            return Ok((sf(other), None));
-        }
+    let known: Option<(i64, Option<i64>, Option<bool>)> = sqlx::query_as(
+        "SELECT u.id, p.channel_id, p.announced FROM users u
+         LEFT JOIN dm_pairs p ON p.user_a = LEAST(u.id, $3) AND p.user_b = GREATEST(u.id, $3)
+         WHERE u.username = $1 AND u.home_server = $2",
+    )
+    .bind(recipient.localpart())
+    .bind(server)
+    .bind(db_id(me))
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some((_, Some(channel), Some(true))) = known {
+        return Ok(sf(channel));
     }
     // The other side already hosts a DM with us: use that one.
     let hosted_there: bool = sqlx::query_scalar(
@@ -814,14 +808,34 @@ pub async fn prepare_remote_dm(
             "a DM with this user already exists on their server",
         ));
     }
-    let shares_guild = match existing {
-        Some(other) => crate::api::privacy::shares_guild(state, me, sf(other)).await?,
+    let shares_guild = match known {
+        Some((other, ..)) => crate::api::privacy::shares_guild(&state.db, me, sf(other)).await?,
         None => false,
     };
+    // Unreachable servers fail here, before anything is stored.
+    state
+        .federation
+        .discovery
+        .get(&state.config.federation, server)
+        .await?;
 
-    let channel_id = state.ids.next();
+    let (channel_id, created) = match known {
+        Some((_, Some(channel), _)) => (sf(channel), false),
+        _ => {
+            let other = match known {
+                Some((other, ..)) => sf(other),
+                // The name comes with the answer.
+                None => upsert_remote_user(state, recipient, recipient.localpart(), None).await?,
+            };
+            let NewDm {
+                channel_id,
+                created,
+            } = insert_dm(state, me, other, encrypted, false).await?;
+            (channel_id, created)
+        }
+    };
     let my_handle = state.user_from_row(me_row.clone()).handle;
-    let response: DmNotificationResponse = s2s::post(
+    let answer: ApiResult<DmNotificationResponse> = s2s::post(
         state,
         server,
         "/s2s/dm",
@@ -833,8 +847,30 @@ pub async fn prepare_remote_dm(
             shares_guild,
         },
     )
-    .await?;
+    .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(e) => {
+            // Clearly refused: the other server has no link. (After an
+            // earlier attempt without an answer it may have one.)
+            if created && (e.status == StatusCode::NOT_FOUND || e.code == "dm_not_allowed") {
+                sqlx::query(
+                    "DELETE FROM channels c USING dm_pairs p
+                     WHERE c.id = $1 AND p.channel_id = c.id AND NOT p.announced",
+                )
+                .bind(db_id(channel_id))
+                .execute(&state.db)
+                .await?;
+            }
+            return Err(e);
+        }
+    };
     remember_peer(state, me, server).await?;
-    let other = upsert_remote_user(state, recipient, &response.display_name, None).await?;
-    Ok((other, Some(db_id(channel_id))))
+    upsert_remote_user(state, recipient, &answer.display_name, None).await?;
+    sqlx::query("UPDATE dm_pairs SET announced = true WHERE channel_id = $1")
+        .bind(db_id(channel_id))
+        .execute(&state.db)
+        .await?;
+    crate::api::users::publish_new_dm(state, channel_id).await?;
+    Ok(channel_id)
 }

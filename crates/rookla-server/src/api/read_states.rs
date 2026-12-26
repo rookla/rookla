@@ -242,7 +242,7 @@ pub async fn store_mentions(
     if candidates.is_empty() {
         return Ok(());
     }
-    let snapshot = super::perms::GuildSnapshot::load(&state.db, *guild_id).await?;
+    let snapshot = super::perms::GuildSnapshot::load_on(&mut *conn, *guild_id).await?;
     let channel = db_id(channel_id);
     let users: Vec<i64> = candidates
         .into_iter()
