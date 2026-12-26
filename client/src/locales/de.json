@@ -246,6 +246,7 @@
     "e2ee_membership": "Es konnte nicht aktualisiert werden, wer diese Unterhaltung lesen kann. Bitte versuche es erneut.",
     "no_group": "Die Verschlüsselung für dieses Gespräch ist noch nicht eingerichtet.",
     "backup_version": "Das Schlüssel-Backup wurde ersetzt. Lade die Seite neu.",
+    "backup_exists": "Ein anderes Gerät hat inzwischen ein Schlüssel-Backup eingerichtet. Entsperre es mit dessen Wiederherstellungsschlüssel oder ersetze es.",
     "backup_full": "Dein Schlüssel-Backup ist voll.",
     "not_connected": "Keine Verbindung zum Server dieses Gesprächs.",
     "channel_too_large": "Diese Unterhaltung hat zu viele Geräte für die Verschlüsselung (höchstens 200 in einem Kanal). Jemand muss sie erst verlassen oder sich auf einem Gerät abmelden.",

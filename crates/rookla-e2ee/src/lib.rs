@@ -74,7 +74,9 @@ pub mod inspect {
     use openmls::prelude::tls_codec::Deserialize as _;
     use openmls::prelude::*;
 
-    use crate::device::unb64;
+    use rookla_proto::e2ee::DeviceRef;
+
+    use crate::device::{credential_device, unb64};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Kind {
@@ -123,9 +125,10 @@ pub mod inspect {
         }
     }
 
-    /// Number of members in a group info's ratchet tree (Rookla always
-    /// includes the tree), or `None` if it is not a group info with one.
-    pub fn group_info_members(data: &str) -> Option<usize> {
+    /// The members in a group info's ratchet tree (Rookla always includes the
+    /// tree) as they name themselves, `None` for a leaf without a readable
+    /// certificate. `None` as a whole if it is not a group info with a tree.
+    pub fn group_info_members(data: &str) -> Option<Vec<Option<DeviceRef>>> {
         let message = MlsMessageIn::tls_deserialize_exact(unb64(data).ok()?).ok()?;
         match message.extract() {
             MlsMessageBodyIn::GroupInfo(info) => Some(
@@ -133,7 +136,8 @@ pub mod inspect {
                     .ratchet_tree()?
                     .ratchet_tree()
                     .leaves()
-                    .count(),
+                    .map(|leaf| credential_device(leaf.credential()))
+                    .collect(),
             ),
             _ => None,
         }

@@ -1038,9 +1038,8 @@ async function ensureGroup(channel: ChannelEntryLike): Promise<void> {
   const trust = await trustFor(channel, 0);
 
   // Someone may already have added us.
-  const welcomes = await rest.listWelcomes(api);
+  const welcomes = await rest.listWelcomes(api, c.me.device_id, channel.id);
   for (const w of welcomes) {
-    if (w.channel_id !== channel.id || w.device_id !== c.me.device_id) continue;
     try {
       await withKeys(channel, trust, (t) => c.device.joinWelcome(gid, w.welcome, t));
     } catch (err) {
@@ -1171,8 +1170,15 @@ async function sync(channel: ChannelEntryLike): Promise<void> {
   const api = clientFor(channel.server);
   const trust = await trustFor(channel);
   let cursor = await getCursor(channel.key);
+  let after = rest.messagesAfter;
   while (cursor) {
-    const page = await rest.messagesAfter(api, channel.id, cursor, PAGE);
+    const from = cursor;
+    const page = await after(api, channel.id, from, PAGE).catch((err: unknown) => {
+      if (!(err instanceof ApiError && err.status === 403)) throw err;
+      // Without READ_HISTORY: the commits at least, to read what comes next.
+      after = rest.commitsAfter;
+      return after(api, channel.id, from, PAGE);
+    });
     const batch: [Id, Decrypted][] = [];
     try {
       for (const m of page) {
@@ -1616,10 +1622,9 @@ async function processWelcomes(server: string): Promise<void> {
   } catch {
     return;
   }
-  const welcomes = await rest.listWelcomes(api).catch(() => []);
-  for (const w of welcomes) {
-    if (w.device_id !== c.me.device_id) continue;
-    const channel = findChannel(server, w.channel_id);
+  const welcomes = await rest.listWelcomes(api, c.me.device_id).catch(() => []);
+  for (const id of new Set(welcomes.map((w) => w.channel_id))) {
+    const channel = findChannel(server, id);
     if (!channel?.encrypted) continue;
     // ensureGroup consumes the welcome in order with other channel work.
     void openEncryptedChannel(channel);
@@ -1760,14 +1765,33 @@ async function backfill() {
   }
 }
 
-/** Creates a new backup and returns its recovery key (shown once). */
-export async function setupBackup(): Promise<string> {
-  const remote = viaLeader<string>("setupBackup");
+/**
+ * Creates a new backup and returns its recovery key (shown once). `replace`:
+ * the user agreed to delete the backup shown in the settings.
+ */
+export async function setupBackup(replace = false): Promise<string> {
+  const remote = viaLeader<string>("setupBackup", replace);
   if (remote) return remote;
   const c = ctx;
   if (!c) throw new ApiError(0, "e2ee_unavailable", "encryption is not ready");
   const recovery = c.device.generateRecoveryKey();
-  const info = await rest.createBackup(c.home, c.wasm.recoveryKeyCheck(recovery));
+  const replaces = replace ? useE2ee.getState().backup.info?.version : undefined;
+  let info: BackupInfo;
+  try {
+    info = await rest.createBackup(c.home, c.wasm.recoveryKeyCheck(recovery), replaces);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "backup_exists") {
+      // Another device made one meanwhile: show it, to unlock or replace.
+      const other = await rest.getBackup(c.home).catch(() => null);
+      if (other && ctx === c) {
+        await c.store.delete("recovery");
+        c.recoveryKey = null;
+        clearBackupQueue();
+        useE2ee.setState({ backup: { info: other, hasKey: false }, backupSearched: {} });
+      }
+    }
+    throw err;
+  }
   await c.store.put("recovery", recovery);
   c.recoveryKey = recovery;
   useE2ee.setState({ backup: { info, hasKey: true }, backupSearched: {} });

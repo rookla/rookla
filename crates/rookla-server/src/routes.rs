@@ -12,6 +12,7 @@ use rookla_proto::{WellKnown, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -53,6 +54,22 @@ pub fn router(state: Arc<AppState>) -> Router {
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// Runs a request to its end, also when the client goes away or the timeout
+/// strikes: a change that is already in the database must still be announced.
+async fn run(req: Request, next: Next) -> Response {
+    if req.method().is_safe() {
+        return next.run(req).await;
+    }
+    let work = next.run(req).instrument(tracing::Span::current());
+    match tokio::spawn(work).await {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::error!(error = %err, "request handler failed");
+            ApiError::internal().into_response()
+        }
+    }
+}
+
 /// Applies request timeouts, security headers and a uniform JSON error
 /// format for errors produced by the framework itself (malformed JSON,
 /// bad path parameters, unknown routes, oversized bodies, ...).
@@ -70,7 +87,7 @@ async fn harden(req: Request, next: Next) -> Response {
     };
     // WebSocket upgrades too: they answer right away, and the connection
     // lives on in its own task.
-    let mut response = match tokio::time::timeout(timeout, next.run(req)).await {
+    let mut response = match tokio::time::timeout(timeout, run(req, next)).await {
         Ok(response) => response,
         Err(_) => ApiError::new(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,

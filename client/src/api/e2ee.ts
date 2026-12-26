@@ -134,8 +134,29 @@ export const messagesAfter = (api: ApiClient, channelId: Id, after: Id, limit = 
     `/channels/${channelId}/messages?${new URLSearchParams({ after, limit: String(limit) })}`,
   );
 
-export const listWelcomes = (api: ApiClient) =>
-  api.request<PendingWelcome[]>("GET", "/users/@me/mls/welcomes");
+/** Commits after `after`, oldest first; unlike messages also without READ_HISTORY. */
+export const commitsAfter = (api: ApiClient, channelId: Id, after: Id, limit = 100) =>
+  api.request<Message[]>(
+    "GET",
+    `/channels/${channelId}/mls/commits?${new URLSearchParams({ after, limit: String(limit) })}`,
+  );
+
+/** A device's welcomes, oldest first. */
+export async function listWelcomes(api: ApiClient, deviceId: Id, channelId?: Id): Promise<PendingWelcome[]> {
+  const limit = 20;
+  const all: PendingWelcome[] = [];
+  for (;;) {
+    const after = all[all.length - 1]?.id ?? "0";
+    const q = new URLSearchParams({ device_id: deviceId, after, limit: String(limit) });
+    if (channelId) q.set("channel_id", channelId);
+    const page = await api.request<PendingWelcome[]>("GET", `/users/@me/mls/welcomes?${q}`);
+    // Older servers ignore the query and send everything they have.
+    const fresh = page.filter((w) => BigInt(w.id) > BigInt(after));
+    all.push(...fresh);
+    if (page.length !== limit || !fresh.length) break;
+  }
+  return all.filter((w) => w.device_id === deviceId && (!channelId || w.channel_id === channelId));
+}
 
 export const deleteWelcome = (api: ApiClient, id: Id) =>
   api.request<void>("DELETE", `/users/@me/mls/welcomes/${id}`);
@@ -144,8 +165,9 @@ export const deleteWelcome = (api: ApiClient, id: Id) =>
 
 export const getBackup = (api: ApiClient) => api.request<BackupInfo>("GET", "/users/@me/backup");
 
-export const createBackup = (api: ApiClient, keyCheck: string) =>
-  api.request<BackupInfo>("PUT", "/users/@me/backup", { key_check: keyCheck });
+/** `replaces`: version of the backup to replace; without it there must be none. */
+export const createBackup = (api: ApiClient, keyCheck: string, replaces?: Id) =>
+  api.request<BackupInfo>("PUT", "/users/@me/backup", { key_check: keyCheck, replaces });
 
 export const deleteBackup = (api: ApiClient) => api.request<void>("DELETE", "/users/@me/backup");
 

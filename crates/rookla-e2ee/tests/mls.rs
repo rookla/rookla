@@ -449,7 +449,7 @@ fn old_key_packages_are_pruned() {
         .unwrap();
     alice1.device.merge_pending(&group).unwrap();
     assert_eq!(
-        inspect::group_info_members(&add.group_info),
+        inspect::group_info_members(&add.group_info).map(|m| m.len()),
         Some(2),
         "group info counts the members"
     );

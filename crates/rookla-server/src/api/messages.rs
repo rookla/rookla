@@ -117,7 +117,7 @@ async fn with_attachments(
 }
 
 /// One message as sent to clients, with its attachments.
-async fn load_complete(
+pub async fn load_complete(
     state: &AppState,
     conn: &mut PgConnection,
     channel_id: Snowflake,
@@ -246,6 +246,38 @@ pub async fn history(
         .map(|r| to_message(&state, r, None))
         .collect();
     Ok(Json(with_attachments(&state.db, messages).await?))
+}
+
+/// `GET /channels/{id}/mls/commits?after=&limit=`: the commits of an
+/// encrypted channel, oldest first. Unlike the history it doesn't need
+/// READ_HISTORY: without the commits a member can't follow the group and
+/// read what is written from now on.
+pub async fn commits(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<Json<Vec<Message>>> {
+    channel_access(&state, channel_id, me).await?;
+    let limit = query
+        .limit
+        .unwrap_or(limits::HISTORY_LIMIT_DEFAULT)
+        .clamp(1, limits::HISTORY_LIMIT_MAX);
+    let rows: Vec<MessageRow> = sqlx::query_as(AssertSqlSafe(format!(
+        "{MESSAGE_SELECT} WHERE m.channel_id = $1 AND m.id > $2 AND m.mls_kind = $3
+         ORDER BY m.id ASC LIMIT $4"
+    )))
+    .bind(db_id(channel_id))
+    .bind(query.after.map(db_id).unwrap_or(0))
+    .bind(super::e2ee::MLS_COMMIT)
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| to_message(&state, r, None))
+            .collect(),
+    ))
 }
 
 /// Splits a search query into words and `"quoted phrases"`, as escaped

@@ -69,6 +69,7 @@ vi.mock("../api/e2ee", () => ({
   groupState: vi.fn(),
   submitCommit: vi.fn(),
   messagesAfter: vi.fn(),
+  commitsAfter: vi.fn(),
   sendEncrypted: vi.fn(),
   deletedMessages: vi.fn(async () => []),
   channelDevices: vi.fn(async () => []),
@@ -635,6 +636,22 @@ describe("following a channel", () => {
     const m = says(BOB, "hi");
     receive(m);
     await vi.waitFor(() => expect(textOf(m)).toBe("hi"));
+  });
+
+  it("follows the group without READ_HISTORY", async () => {
+    vi.mocked(rest.messagesAfter).mockRejectedValue(new ApiError(403, "forbidden", ""));
+    vi.mocked(rest.commitsAfter).mockImplementation(async (_api, _id, after) =>
+      log.filter((m) => BigInt(m.id) > BigInt(after) && m.encrypted?.kind === "commit"),
+    );
+    await open();
+    await e2ee.stopE2ee(false);
+    commits(BOB, {});
+    await e2ee.startE2ee(home, ACCOUNT);
+    await e2ee.openEncryptedChannel(channel);
+    const m = says(BOB, "after the commit");
+    receive(m);
+    await vi.waitFor(() => expect(textOf(m)).toBe("after the commit"));
+    expect(joins).toBe(1);
   });
 
   it("uses the last known keys of a server that is down", async () => {

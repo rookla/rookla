@@ -851,7 +851,8 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
 | POST | `/channels/{id}/mls/commit` | `{commit, group_info, welcome?, welcome_recipients[], device_id}` |
 | POST | `/channels/{id}/messages` | `{encrypted: {data, device_id}, nonce}` |
 | GET  | `/channels/{id}/messages?after=<id>` | log oldest first, for catching up |
-| GET/DELETE | `/users/@me/mls/welcomes[/{id}]` | welcomes waiting for my devices |
+| GET/DELETE | `/users/@me/mls/welcomes[/{id}]` | welcomes waiting for my devices, oldest first; `GET` takes `?device_id=&channel_id=&after=&limit=` (at most 200) |
+| GET  | `/channels/{id}/mls/commits?after=&limit=` | the channel's commits as messages, oldest first; needs only access to the channel, so members without READ_HISTORY can follow the group |
 | GET  | `/channels/{id}/mls/deleted?after=&limit=` | `[{id, message_id}]`: deleted encrypted messages, oldest first (`id` is the cursor) |
 
 - **Commits are totally ordered**: the server accepts a commit only if its
@@ -896,8 +897,10 @@ The group id of a DM is `"rookla-dm\0<hosting server>\0<channel id>"`.
   and backup entry on `MESSAGE_DELETE` and, when opening a channel, catch
   up with `/mls/deleted` from a stored cursor. Whoever deletes a message
   also deletes the edits of it that their client knows.
-- Welcomes are stored per recipient device and announced with the gateway
-  event `MLS_WELCOME`. Removing a device deletes its welcomes; welcomes of
+- Welcomes wait for each recipient device and are announced with the gateway
+  event `MLS_WELCOME` (with an empty `welcome`: fetch it). Recipients must
+  be in the group after the commit, and a welcome may exceed the group info
+  by at most 8 KiB per recipient (plus 8 KiB). Removing a device deletes its welcomes; welcomes of
   devices that no longer exist and those older than 180 days are purged
   (such a device joins with an external commit instead).
 
@@ -969,7 +972,7 @@ current devices on first use.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET/PUT/DELETE | `/users/@me/backup` | `PUT {key_check}` starts a new backup (old entries are deleted) |
+| GET/PUT/DELETE | `/users/@me/backup` | `PUT {key_check, replaces?}` starts a new backup. If there is one already, `replaces` must be its version (its entries are deleted), else 409 `backup_exists` |
 | PUT | `/users/@me/backup/entries` | `{version, entries: [{server, channel_id, message_id, data}]}` (max 100). 409 `backup_version` if the backup was replaced, `backup_full` if it would exceed the quota (then nothing is stored) |
 | GET | `/users/@me/backup/entries?server=&channel_id=&before=&limit=` | newest first |
 | DELETE | `/users/@me/backup/entries` | `{server, channel_id, message_ids}` (max 100): drop copies of deleted messages, no key needed |

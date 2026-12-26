@@ -69,6 +69,8 @@ pub mod limits {
     pub const TOMBSTONE_RETENTION_DAYS: i64 = 180;
     /// Tombstones per page.
     pub const TOMBSTONES_PER_PAGE: u32 = 500;
+    /// Welcomes per page.
+    pub const WELCOMES_PER_PAGE: u32 = 200;
     /// Backup entries per upload request.
     pub const BACKUP_ENTRIES_PER_UPLOAD: usize = 100;
     /// Encoded size of one backup entry.
@@ -255,10 +257,25 @@ pub struct PendingWelcome {
     pub id: Snowflake,
     pub channel_id: Snowflake,
     pub device_id: Snowflake,
+    /// Empty in the `MLS_WELCOME` event: it is fetched with
+    /// `GET /users/@me/mls/welcomes`.
     pub welcome: String,
     /// Message id of the commit that created the welcome; the joined device
     /// continues with messages after it.
     pub commit_message_id: Snowflake,
+}
+
+/// `GET /users/@me/mls/welcomes`, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WelcomeQuery {
+    /// Only welcomes for this device.
+    pub device_id: Option<Snowflake>,
+    /// Only welcomes for this channel's group.
+    pub channel_id: Option<Snowflake>,
+    /// Only welcomes with a larger id.
+    pub after: Option<Snowflake>,
+    /// At most this many (default and maximum: `limits::WELCOMES_PER_PAGE`).
+    pub limit: Option<u32>,
 }
 
 /// Encrypted body of a message in an encrypted channel.
@@ -304,6 +321,10 @@ pub struct BackupInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateBackupRequest {
     pub key_check: String,
+    /// Version of the backup to replace. Without it the request only
+    /// succeeds if there is none.
+    #[serde(default)]
+    pub replaces: Option<Snowflake>,
 }
 
 /// One backed-up message, encrypted with the backup key.

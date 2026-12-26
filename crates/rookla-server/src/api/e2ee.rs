@@ -34,7 +34,7 @@ use rookla_proto::e2ee::{
     DeviceCertificatePayload, DeviceRef, EncryptedContent, EncryptedKind, GroupState,
     KeysClaimResponse, KeysQueryResponse, KeysRequest, PendingWelcome, PublicDevice,
     RegisterDeviceRequest, Tombstone, TombstoneQuery, UploadBackupRequest,
-    UploadKeyPackagesRequest,
+    UploadKeyPackagesRequest, WelcomeQuery,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::{Snowflake, UserId};
@@ -90,6 +90,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/channels/{channel_id}/mls/commit",
             post(commit).layer(DefaultBodyLimit::max(limits::COMMIT_REQUEST_BYTES_MAX)),
+        )
+        .route(
+            "/channels/{channel_id}/mls/commits",
+            get(super::messages::commits),
         )
         .route("/channels/{channel_id}/mls/deleted", get(tombstones))
         .route("/s2s/keys/query", post(s2s_query))
@@ -148,6 +152,10 @@ const _: () = assert!(limits::KEY_PACKAGE_MAX_AGE_DAYS == 60, "update FRESH");
 /// joins with an external commit instead.
 const WELCOME_RETENTION_DAYS: i32 = 180;
 
+/// SQL condition: every device fetched the welcome `w` (or lost it).
+const UNUSED_WELCOME: &str = "NOT EXISTS (SELECT 1 FROM mls_welcomes p
+     WHERE p.commit_message_id = w.commit_message_id)";
+
 /// Deletes expired one-time key packages (expired last-resort packages stay
 /// until the device replaces them, but are no longer handed out), old
 /// tombstones, also those of deleted channels, and welcomes that no device
@@ -173,6 +181,11 @@ pub async fn purge_expired(state: &AppState) -> ApiResult<u64> {
                 AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id))",
     )
     .bind(WELCOME_RETENTION_DAYS)
+    .execute(&state.db)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM mls_welcome_data w WHERE {UNUSED_WELCOME}"
+    )))
     .execute(&state.db)
     .await?;
     Ok(packages.rows_affected() + tombstones.rows_affected() + welcomes.rows_affected())
@@ -1066,12 +1079,13 @@ async fn group_state(
     }))
 }
 
-/// Checks the device a local user claims to send from.
+/// Checks the device a local user claims to send from. Returns whether it is
+/// known to be the user's.
 async fn check_sender_device(
     state: &AppState,
     me: Snowflake,
     device_id: Snowflake,
-) -> ApiResult<()> {
+) -> ApiResult<bool> {
     let home: Option<String> = sqlx::query_scalar("SELECT home_server FROM users WHERE id = $1")
         .bind(db_id(me))
         .fetch_one(&state.db)
@@ -1079,7 +1093,7 @@ async fn check_sender_device(
     if home.is_some() {
         // Remote users' devices live on their home server; MLS
         // authenticates the real sender anyway.
-        return Ok(());
+        return Ok(false);
     }
     let exists: Option<i64> =
         sqlx::query_scalar("SELECT id FROM devices WHERE id = $1 AND user_id = $2")
@@ -1088,7 +1102,7 @@ async fn check_sender_device(
             .fetch_optional(&state.db)
             .await?;
     exists
-        .map(|_| ())
+        .map(|_| true)
         .ok_or_else(|| bad("invalid_device", "unknown device"))
 }
 
@@ -1098,6 +1112,10 @@ fn stale_epoch() -> ApiError {
         "the group moved to a newer epoch; process pending messages and retry",
     )
 }
+
+/// How much a welcome may be larger than the group info of the same commit:
+/// it repeats the group info and adds the secrets for each new device.
+const WELCOME_BYTES_PER_DEVICE: usize = 8 * 1024;
 
 /// Refused commits a device may send before it is blocked from sending any.
 const FORGED_COMMITS: Rule = Rule::new(5, 5 * 60 * 60);
@@ -1135,8 +1153,13 @@ async fn commit(
 ) -> ApiResult<(StatusCode, Json<CommitResponse>)> {
     state.rate_limit(&format!("keys:{me}"), state.config.limits.keys)?;
     let dm = encrypted_channel(&state, channel_id, me).await?;
-    check_sender_device(&state, me, req.device_id).await?;
-    let forgeries = format!("forged-commits:{}", req.device_id);
+    // Counted per user, so that nobody can use up another one's; per device
+    // only where the device can't be made up.
+    let forgeries = if check_sender_device(&state, me, req.device_id).await? {
+        format!("forged-commits:{me}:{}", req.device_id)
+    } else {
+        format!("forged-commits:{me}")
+    };
     if state.config.limits.enabled {
         state
             .limiter
@@ -1177,14 +1200,15 @@ async fn commit(
     // see otherwise.
     let members = inspect::group_info_members(&req.group_info)
         .ok_or_else(|| bad("invalid_group_info", "group info without ratchet tree"))?;
-    if members > dm.max_devices() {
+    if members.len() > dm.max_devices() {
         return Err(bad(
             "channel_too_large",
             "the conversation has reached its device limit",
         ));
     }
 
-    // Welcome recipients must be devices of participants.
+    // Welcome recipients must be devices of participants that are in the
+    // group now.
     let mut recipients = Vec::with_capacity(req.welcome_recipients.len());
     match &req.welcome {
         Some(welcome) => {
@@ -1196,11 +1220,20 @@ async fn commit(
             {
                 return Err(bad("invalid_welcome", "invalid welcome recipients"));
             }
+            let extra = WELCOME_BYTES_PER_DEVICE * (req.welcome_recipients.len() + 1);
+            if welcome.len() > req.group_info.len() + extra {
+                return Err(bad("invalid_welcome", "the welcome is too large"));
+            }
             for recipient in &req.welcome_recipients {
                 let user = dm
                     .local_id(&recipient.user)
                     .ok_or_else(|| bad("invalid_welcome", "recipient is not a participant"))?;
-                recipients.push((user, recipient.device_id));
+                if !members.iter().flatten().any(|m| m == recipient) {
+                    return Err(bad("invalid_welcome", "recipient is not in the group"));
+                }
+                if !recipients.contains(&(user, recipient.device_id)) {
+                    recipients.push((user, recipient.device_id));
+                }
             }
         }
         None if !req.welcome_recipients.is_empty() => {
@@ -1298,18 +1331,26 @@ async fn commit(
     .await?;
     let mut welcomes = Vec::with_capacity(recipients.len());
     if let Some(welcome) = &req.welcome {
+        sqlx::query(
+            "INSERT INTO mls_welcome_data (commit_message_id, channel_id, data)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(db_id(message_id))
+        .bind(dm.row.id)
+        .bind(welcome)
+        .execute(&mut *tx)
+        .await?;
         for (user, device_id) in recipients {
             let id = state.ids.next();
             sqlx::query(
-                "INSERT INTO mls_welcomes (id, channel_id, user_id, device_id, commit_message_id, data)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                "INSERT INTO mls_welcomes (id, channel_id, user_id, device_id, commit_message_id)
+                 VALUES ($1, $2, $3, $4, $5)",
             )
             .bind(db_id(id))
             .bind(dm.row.id)
             .bind(db_id(user))
             .bind(db_id(device_id))
             .bind(db_id(message_id))
-            .bind(welcome)
             .execute(&mut *tx)
             .await?;
             welcomes.push((
@@ -1318,16 +1359,29 @@ async fn commit(
                     id,
                     channel_id,
                     device_id,
-                    welcome: welcome.clone(),
+                    // Up to a megabyte for each device: fetched on demand.
+                    welcome: String::new(),
                     commit_message_id: message_id,
                 },
             ));
         }
     }
-    tx.commit().await?;
-
-    let message = super::messages::load_message(&state, channel_id, message_id).await?;
-    dm.publish(&state, ServerEvent::MessageCreate(message.clone()));
+    // Loaded before the commit counts: once it does, everyone has to hear of
+    // it, or they lose track of the group.
+    let message =
+        super::messages::load_complete(&state, &mut tx, channel_id, message_id, None).await?;
+    if let Err(err) = tx.commit().await {
+        // The connection may have broken after the database was done.
+        let stored: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1)")
+                .bind(db_id(message_id))
+                .fetch_one(&state.db)
+                .await?;
+        if !stored {
+            return Err(err.into());
+        }
+    }
+    dm.publish(&state, ServerEvent::MessageCreate(message));
     for (user, welcome) in welcomes {
         state
             .bus
@@ -1433,12 +1487,25 @@ pub fn encrypted_content(
 async fn list_welcomes(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
+    Query(query): Query<WelcomeQuery>,
 ) -> ApiResult<Json<Vec<PendingWelcome>>> {
+    let limit = query
+        .limit
+        .unwrap_or(limits::WELCOMES_PER_PAGE)
+        .clamp(1, limits::WELCOMES_PER_PAGE);
     let rows: Vec<(i64, i64, i64, String, i64)> = sqlx::query_as(
-        "SELECT id, channel_id, device_id, data, commit_message_id FROM mls_welcomes
-         WHERE user_id = $1 ORDER BY id LIMIT 200",
+        "SELECT w.id, w.channel_id, w.device_id, d.data, w.commit_message_id
+         FROM mls_welcomes w JOIN mls_welcome_data d USING (commit_message_id)
+         WHERE w.user_id = $1 AND w.id > $2
+           AND ($3::BIGINT IS NULL OR w.device_id = $3)
+           AND ($4::BIGINT IS NULL OR w.channel_id = $4)
+         ORDER BY w.id LIMIT $5",
     )
     .bind(db_id(me))
+    .bind(query.after.map(db_id).unwrap_or(0))
+    .bind(query.device_id.map(db_id))
+    .bind(query.channel_id.map(db_id))
+    .bind(i64::from(limit))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
@@ -1461,11 +1528,21 @@ async fn delete_welcome(
     AuthUser(me): AuthUser,
     Path(welcome_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
-    sqlx::query("DELETE FROM mls_welcomes WHERE id = $1 AND user_id = $2")
-        .bind(db_id(welcome_id))
-        .bind(db_id(me))
+    let commit: Option<i64> = sqlx::query_scalar(
+        "DELETE FROM mls_welcomes WHERE id = $1 AND user_id = $2 RETURNING commit_message_id",
+    )
+    .bind(db_id(welcome_id))
+    .bind(db_id(me))
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(commit) = commit {
+        sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM mls_welcome_data w WHERE w.commit_message_id = $1 AND {UNUSED_WELCOME}"
+        )))
+        .bind(commit)
         .execute(&state.db)
         .await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1495,8 +1572,9 @@ async fn get_backup(
         .ok_or_else(|| ApiError::not_found("backup"))
 }
 
-/// `PUT /users/@me/backup`: starts a new backup, replacing the old one
-/// (whose entries are deleted: they are sealed with the old key).
+/// `PUT /users/@me/backup`: starts a new backup. An existing one is only
+/// replaced if the client names its version, so a device that doesn't know
+/// of it can't delete it (its entries go: they are sealed with the old key).
 async fn create_backup(
     State(state): State<Arc<AppState>>,
     AuthUser(me): AuthUser,
@@ -1512,16 +1590,28 @@ async fn create_backup(
     }
     let version = state.ids.next();
     let mut tx = state.db.begin().await?;
-    sqlx::query("DELETE FROM key_backups WHERE user_id = $1")
-        .bind(db_id(me))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO key_backups (user_id, version, key_check) VALUES ($1, $2, $3)")
-        .bind(db_id(me))
-        .bind(db_id(version))
-        .bind(&req.key_check)
-        .execute(&mut *tx)
-        .await?;
+    if let Some(replaces) = req.replaces {
+        sqlx::query("DELETE FROM key_backups WHERE user_id = $1 AND version = $2")
+            .bind(db_id(me))
+            .bind(db_id(replaces))
+            .execute(&mut *tx)
+            .await?;
+    }
+    let created = sqlx::query(
+        "INSERT INTO key_backups (user_id, version, key_check) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(db_id(me))
+    .bind(db_id(version))
+    .bind(&req.key_check)
+    .execute(&mut *tx)
+    .await?;
+    if created.rows_affected() == 0 {
+        return Err(ApiError::conflict(
+            "backup_exists",
+            "there is another backup already",
+        ));
+    }
     tx.commit().await?;
     backup_info(&state, me)
         .await?

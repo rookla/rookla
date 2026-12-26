@@ -780,13 +780,30 @@ async fn key_backup(db: PgPool) {
         b"{\"body\":\"hi\"}"
     );
 
+    // A device that doesn't know of the backup can't replace it.
+    let other = rookla_e2ee::BackupKey::from_bytes([4; 32]).key_check();
+    for replaces in [None, Some("1")] {
+        let (s, body) = srv
+            .call(
+                Method::PUT,
+                "/users/@me/backup",
+                Some(&alice.token),
+                Some(json!({"key_check": other, "replaces": replaces})),
+            )
+            .await;
+        assert_eq!(
+            (s, body["code"].as_str()),
+            (StatusCode::CONFLICT, Some("backup_exists"))
+        );
+    }
+
     // A new backup (new key) replaces the old one and its entries.
     let renewed: BackupInfo = srv
         .ok(
             Method::PUT,
             "/users/@me/backup",
             &alice.token,
-            Some(json!({"key_check": rookla_e2ee::BackupKey::from_bytes([4; 32]).key_check()})),
+            Some(json!({"key_check": other, "replaces": backup.version})),
             StatusCode::OK,
         )
         .await;
@@ -1710,8 +1727,17 @@ async fn unused_welcomes_are_cleaned_up(db: PgPool) {
         let pool = pool.clone();
         async move {
             sqlx::query(
-                "INSERT INTO mls_welcomes (id, channel_id, user_id, device_id, commit_message_id, data, created_at)
-                 VALUES ($1, $2, $3, $4, 1, 'w', now() - make_interval(days => $5))",
+                "INSERT INTO mls_welcome_data (commit_message_id, channel_id, data)
+                 VALUES ($1, $2, 'w')",
+            )
+            .bind(id)
+            .bind(dm.id.0 as i64)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO mls_welcomes (id, channel_id, user_id, device_id, commit_message_id, created_at)
+                 VALUES ($1, $2, $3, $4, $1, now() - make_interval(days => $5))",
             )
             .bind(id)
             .bind(dm.id.0 as i64)
@@ -1751,6 +1777,160 @@ async fn unused_welcomes_are_cleaned_up(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(left().await, vec![2]);
+    let data: Vec<i64> = sqlx::query_scalar("SELECT commit_message_id FROM mls_welcome_data")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(data, vec![2]);
+}
+
+/// A welcome is stored once for all its devices, goes only to devices in
+/// the group, and each device can ask for its own.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn welcomes_are_shared_and_filtered(db: PgPool) {
+    let pool = db.clone();
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let keys = server_keys(&[&srv]).await;
+    let mut alice1 = device(&srv, &alice, "laptop").await;
+    let bob1 = device(&srv, &bob, "phone").await;
+    let bob2 = device(&srv, &bob, "tablet").await;
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+    let dm: Channel = srv
+        .ok(
+            Method::POST,
+            "/users/@me/channels",
+            &alice.token,
+            Some(json!({"recipient": bob.handle})),
+            StatusCode::OK,
+        )
+        .await;
+    let group = dm_group_id(&srv.server_name, dm.id);
+    let claim: KeysClaimResponse = srv
+        .ok(
+            Method::POST,
+            &format!("/channels/{}/mls/claim", dm.id),
+            &alice.token,
+            Some(json!({"users": [], "exclude_device": alice1.me})),
+            StatusCode::OK,
+        )
+        .await;
+    let create = alice1
+        .mls
+        .create_group(&group, &claim.key_packages, &trust)
+        .unwrap();
+
+    let mut unknown = create.clone();
+    unknown.welcome_recipients[0].device_id = Snowflake(12345);
+    let mut padded = create.clone();
+    padded.welcome = Some("A".repeat(create.group_info.len() + 25 * 1024));
+    for forged in [&unknown, &padded] {
+        let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, forged).await;
+        assert_eq!(
+            (s, body["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_welcome"))
+        );
+    }
+    // Naming a device twice doesn't store it twice.
+    let mut twice = create.clone();
+    twice
+        .welcome_recipients
+        .extend(create.welcome_recipients.clone());
+    let (s, body) = submit(&srv, &alice.token, dm.id, &alice1, &twice).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let count = |table: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table}"
+            )))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(count("mls_welcomes").await, 2);
+    assert_eq!(count("mls_welcome_data").await, 1);
+
+    for client in [&bob1, &bob2] {
+        let path = format!("/users/@me/mls/welcomes?device_id={}", client.device.id);
+        let mine: Vec<PendingWelcome> = srv
+            .ok(Method::GET, &path, &bob.token, None, StatusCode::OK)
+            .await;
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].device_id, client.device.id);
+        assert_eq!(Some(&mine[0].welcome), create.welcome.as_ref());
+        let path = format!("{path}&after={}", mine[0].id);
+        let rest: Vec<PendingWelcome> = srv
+            .ok(Method::GET, &path, &bob.token, None, StatusCode::OK)
+            .await;
+        assert!(rest.is_empty());
+        let (s, _) = srv
+            .call(
+                Method::DELETE,
+                &format!("/users/@me/mls/welcomes/{}", mine[0].id),
+                Some(&bob.token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(count("mls_welcome_data").await, 0);
+}
+
+/// Without READ_HISTORY a member still gets the commits, but no messages.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn commits_need_no_history_permission(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register_open("alice").await;
+    let bob = srv.register_open("bob").await;
+    let keys = server_keys(&[&srv]).await;
+    let mut alice1 = device(&srv, &alice, "laptop").await;
+    let (gid, channel) = encrypted_channel(&srv, &alice).await;
+    join_guild(&srv, &alice, &gid, &bob).await;
+    let _: Channel = srv
+        .ok(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{gid}", channel.id),
+            &alice.token,
+            Some(json!({
+                "kind": "role",
+                "deny": rookla_proto::Permissions::READ_HISTORY.to_string(),
+            })),
+            StatusCode::OK,
+        )
+        .await;
+    let group = channel_group_id(&srv.server_name, channel.id);
+    let trust = trust(&[&alice.handle, &bob.handle], &keys);
+    let create = alice1.mls.create_group(&group, &[], &trust).unwrap();
+    let (s, body) = submit(&srv, &alice.token, channel.id, &alice1, &create).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    alice1.mls.merge_pending(&group).unwrap();
+    send(&srv, &alice.token, channel.id, &mut alice1, &group, "hi").await;
+
+    let (s, _) = srv
+        .call(
+            Method::GET,
+            &format!("/channels/{}/messages?after=0", channel.id),
+            Some(&bob.token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let path = format!("/channels/{}/mls/commits?after=0", channel.id);
+    let commits: Vec<Message> = srv
+        .ok(Method::GET, &path, &bob.token, None, StatusCode::OK)
+        .await;
+    assert_eq!(commits.len(), 1);
+    assert_eq!(
+        commits[0].encrypted.as_ref().unwrap().kind,
+        EncryptedKind::Commit
+    );
+    // Hidden like the channel itself.
+    set_view(&srv, &alice, &channel, &gid, "role", false).await;
+    let (s, _) = srv.call(Method::GET, &path, Some(&bob.token), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 /// Lets someone see a guild's channels at `srv` without joining through an
@@ -1925,19 +2105,20 @@ async fn parallel_uploads_respect_the_key_package_limit(db: PgPool) {
 async fn key_backup_quota(db: PgPool) {
     let srv = spawn_with(db.clone(), |c| c.uploads.backup_quota = Some(10_000)).await;
     let alice = srv.register("alice").await;
-    let start = || async {
+    let (srv, alice) = (&srv, &alice);
+    let start = |replaces: Option<Snowflake>| async move {
         let backup: BackupInfo = srv
             .ok(
                 Method::PUT,
                 "/users/@me/backup",
                 &alice.token,
-                Some(json!({"key_check": rookla_e2ee::BackupKey::from_bytes([3; 32]).key_check()})),
+                Some(json!({"key_check": rookla_e2ee::BackupKey::from_bytes([3; 32]).key_check(), "replaces": replaces})),
                 StatusCode::OK,
             )
             .await;
         backup.version
     };
-    let version = start().await;
+    let version = start(None).await;
     let put = |version: Snowflake, entries: Vec<(&'static str, usize)>| {
         let entries: Vec<Value> = entries
             .into_iter()
@@ -1946,7 +2127,7 @@ async fn key_backup_quota(db: PgPool) {
                        "data": "A".repeat(size)})
             })
             .collect();
-        let (srv, token) = (&srv, &alice.token);
+        let token = &alice.token;
         async move {
             let (status, body) = srv
                 .call(
@@ -2007,7 +2188,7 @@ async fn key_backup_quota(db: PgPool) {
     assert_eq!(size().await, 5212);
 
     // So does a new backup.
-    let version = start().await;
+    let version = start(Some(version)).await;
     assert_eq!(size().await, 0);
     assert_eq!(put(version, vec![("1", 9000)]).await, ok);
 }

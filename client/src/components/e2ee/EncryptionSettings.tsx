@@ -119,7 +119,7 @@ function Backup() {
         });
         if (!ok) return;
       }
-      setShown(await setupBackup());
+      setShown(await setupBackup(replace));
     });
 
   const remove = () =>
