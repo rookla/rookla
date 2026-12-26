@@ -9,6 +9,7 @@ import { Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
 import { applyChannel, moveChannel } from "../moveChannel";
 import { OverwritePanel, useAction } from "./OverwritePanel";
+import { useEdits } from "./useEdits";
 
 type Tab = "overview" | "permissions";
 
@@ -28,23 +29,30 @@ function Overview({
 }) {
   const { t } = useTranslation();
   const api = useApiFor(channel.server);
-  const [name, setName] = useState(channel.name ?? "");
-  const [topic, setTopic] = useState(channel.topic ?? "");
-  const [limit, setLimit] = useState(channel.user_limit ?? 0);
-  const [bitrate, setBitrate] = useState(channel.bitrate ?? 0);
   const currentCategory = guild.categories.some((c) => c.id === channel.category_id) ? channel.category_id! : "";
-  const [category, setCategory] = useState(currentCategory);
+  const { values, changes, edit, done } = useEdits({
+    name: channel.name ?? "",
+    topic: channel.topic ?? "",
+    user_limit: channel.user_limit ?? 0,
+    bitrate: channel.bitrate ?? 0,
+    category: currentCategory,
+  });
+  const { name, topic, user_limit: limit, bitrate, category } = values;
   const voice = channel.kind === "voice";
   const { error, busy, run } = useAction();
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const patch = voice ? { name, topic, user_limit: limit, bitrate } : { name, topic };
+    const { category: moved, ...patch } = changes;
     void run(async () => {
-      applyChannel(await api.updateChannel(channel.id, patch), channel.server);
-      if (category !== currentCategory) {
+      if (Object.keys(patch).length) {
+        applyChannel(await api.updateChannel(channel.id, patch), channel.server);
+        done(patch);
+      }
+      if (moved !== undefined) {
         // To the end of the chosen category.
-        await moveChannel(t, api, guild, channel.id, { categoryId: category || null, beforeId: null });
+        await moveChannel(t, api, guild, channel.id, { categoryId: moved || null, beforeId: null });
+        done({ category: moved });
       }
     });
   };
@@ -74,17 +82,17 @@ function Overview({
           required
           maxLength={100}
           disabled={!canManage}
-          onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+          onChange={(e) => edit({ name: e.target.value.toLowerCase().replace(/\s+/g, "-") })}
         />
       </label>
       <label>
         {t("modal.createChannel.topic")}
-        <input value={topic} maxLength={1024} disabled={!canManage} onChange={(e) => setTopic(e.target.value)} />
+        <input value={topic} maxLength={1024} disabled={!canManage} onChange={(e) => edit({ topic: e.target.value })} />
       </label>
       {(guild.categories.length > 0 || currentCategory) && (
         <label>
           {t("settings.channel.category")}
-          <select value={category} disabled={!canManage} onChange={(e) => setCategory(e.target.value)}>
+          <select value={category} disabled={!canManage} onChange={(e) => edit({ category: e.target.value })}>
             <option value="">{t("settings.channel.noCategory")}</option>
             {sortCategories(guild.categories).map((c) => (
               <option key={c.id} value={c.id}>
@@ -104,7 +112,7 @@ function Overview({
               max={99}
               value={limit}
               disabled={!canManage}
-              onChange={(e) => setLimit(Number(e.target.value))}
+              onChange={(e) => edit({ user_limit: Number(e.target.value) })}
               aria-valuetext={limit ? String(limit) : t("settings.channel.noLimit")}
             />
             <span className="limit-value">{limit ? limit : t("settings.channel.noLimit")}</span>
@@ -114,7 +122,7 @@ function Overview({
       {voice && (
         <label>
           {t("settings.channel.bitrate")}
-          <select value={bitrate} disabled={!canManage} onChange={(e) => setBitrate(Number(e.target.value))}>
+          <select value={bitrate} disabled={!canManage} onChange={(e) => edit({ bitrate: Number(e.target.value) })}>
             {(BITRATE_CHOICES.includes(bitrate) ? BITRATE_CHOICES : [...BITRATE_CHOICES, bitrate].sort((a, b) => a - b)).map((kbps) => (
               <option key={kbps} value={kbps}>
                 {kbps ? t("settings.channel.kbps", { kbps }) : t("settings.channel.bitrateDefault")}
@@ -130,7 +138,7 @@ function Overview({
           <button type="button" className="danger" onClick={remove} disabled={busy}>
             {t("settings.channel.delete")}
           </button>
-          <button type="submit" disabled={busy || !name.trim()}>
+          <button type="submit" disabled={busy || !name.trim() || !Object.keys(changes).length}>
             {t("common.save")}
           </button>
         </div>

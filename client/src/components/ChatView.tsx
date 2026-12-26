@@ -29,7 +29,7 @@ import {
   useChangedContacts,
   useE2ee,
 } from "../store/e2ee";
-import { attemptFor, forgetAttempt, patchComposer, useComposer, type PendingFile } from "../store/composer";
+import { attemptFor, composerSession, forgetAttempt, patchComposer, useComposer, type PendingFile } from "../store/composer";
 import { useIsBlocked } from "../store/privacy";
 import { useApi } from "../store/session";
 import { BackButton } from "./BackButton";
@@ -716,10 +716,13 @@ export function ChatView() {
     const files = pending;
     // Sending the same again after a lost answer must not send it twice.
     const { nonce, uploads } = attemptFor(channel.key, content, files);
+    // After a sign-out the composer belongs to the next session.
+    const signedOut = composerSession();
     patchComposer(channel.key, { error: null, sending: true });
     stickToBottom.current = true;
-    const progress = (key: string, value: number) =>
-      setPending((p) => p.map((f) => (f.key === key ? { ...f, progress: value } : f)));
+    const progress = (key: string, value: number) => {
+      if (!signedOut()) setPending((p) => p.map((f) => (f.key === key ? { ...f, progress: value } : f)));
+    };
     try {
       // Upload first; the message refers to the uploaded files.
       const ids: string[] = [];
@@ -784,6 +787,7 @@ export function ChatView() {
             nonce,
           )
         : await api.sendMessage(channel.id, content, nonce, ids);
+      if (signedOut()) return;
       forgetAttempt(channel.key);
       useChat.getState().upsertMessage(sent, channel.server);
       resetTyping(api, channel.id);
@@ -793,12 +797,13 @@ export function ChatView() {
         setLimitsVersion((v) => v + 1);
       }
     } catch (err) {
+      if (signedOut()) return;
       // Refused for sure: start over (an upload may be gone, for example).
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) forgetAttempt(channel.key);
       setPending((p) => p.map((f) => ({ ...f, progress: null })));
       setSendError(`${t("chat.sendFailed")} ${errorText(t, err)}`);
     } finally {
-      patchComposer(channel.key, { sending: false });
+      if (!signedOut()) patchComposer(channel.key, { sending: false });
     }
   }
 

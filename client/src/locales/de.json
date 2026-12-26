@@ -23,6 +23,8 @@
     "error": "Fehler"
   },
   "auth": {
+    "replacedTitle": "Mit anderem Konto angemeldet",
+    "replaced": "In einem anderen Tab dieses Browsers wurde ein anderes Konto angemeldet. Dieser Tab nutzt jetzt ebenfalls dieses Konto.",
     "server": "Server",
     "serverPlaceholder": "chat.example.org",
     "username": "Benutzername",
@@ -446,6 +448,7 @@
     }
   },
   "moderation": {
+    "inGuild": "Community: {{name}}",
     "title": "{{name}} moderieren",
     "kick": "Entfernen",
     "ban": "Sperren",

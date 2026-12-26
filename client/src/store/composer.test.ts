@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
 
-import { attemptFor, clearComposers, composerOf, forgetAttempt, patchComposer } from "./composer";
+import { attemptFor, clearComposers, composerOf, composerSession, forgetAttempt, patchComposer } from "./composer";
 
 beforeEach(clearComposers);
 
@@ -23,4 +23,12 @@ it("repeats the same content with the same nonce", () => {
   const again = attemptFor("s|1", "hi", []);
   forgetAttempt("s|1");
   expect(attemptFor("s|1", "hi", []).nonce).not.toBe(again.nonce);
+});
+
+it("knows when a sign-out came in between", () => {
+  const signedOut = composerSession();
+  expect(signedOut()).toBe(false);
+  clearComposers();
+  expect(signedOut()).toBe(true);
+  expect(composerSession()()).toBe(false);
 });

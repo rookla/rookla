@@ -268,7 +268,9 @@ export const useVoice = create<VoiceState>((set, get) => {
 
     join: async (channel, guildKey, api, preGrant) => {
       if (get().channelKey === channel.key) return;
-      await get().leave();
+      // Both take effect right away: of several joins in a row only the last
+      // one goes on.
+      const left = get().leave();
       const gen = ++generation;
       set({
         status: "connecting",
@@ -279,6 +281,8 @@ export const useVoice = create<VoiceState>((set, get) => {
       });
       let room: Room | null = null;
       try {
+        await left;
+        if (gen !== generation) return;
         const [grant, lk] = await Promise.all([preGrant ?? api.joinVoice(channel.id), loadLiveKit()]);
         if (gen !== generation) return;
         const server = serverOf(channel.key);
@@ -349,6 +353,9 @@ export const useVoice = create<VoiceState>((set, get) => {
           const r = room;
           void (ptt ? lk.publishMutedMic(r, loadDevices(), get().input.noise) : r.localParticipant.setMicrophoneEnabled(true))
             .catch((err: unknown) => set({ error: voiceError("voice_mic_denied", err) }))
+            // Deafened while the prompt was open.
+            .then(() => (get().room === r && get().deafened ? r.localParticipant.setMicrophoneEnabled(false) : undefined))
+            .catch(() => {})
             .then(refresh);
         }
       } catch (err) {
@@ -453,13 +460,23 @@ export const useVoice = create<VoiceState>((set, get) => {
     setInput: async (input) => {
       const before = get().input;
       saveJson(INPUT_KEY, input);
-      set({ input, pttActive: false });
-      clearTimeout(pttRelease);
-      const { room, deafened, canSpeak } = get();
+      set({ input });
+      const { room } = get();
+      if (before.mode !== input.mode || before.pttKey !== input.pttKey) {
+        // The release of the old key isn't noticed any more: stop now.
+        const talking = get().pttActive;
+        clearTimeout(pttRelease);
+        set({ pttActive: false });
+        if (room && talking) {
+          await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+          await refresh();
+        }
+      }
       if (room && before.noise !== input.noise) {
         await (await loadLiveKit()).applyNoise(room, loadDevices(), input.noise);
       }
       if (!room || before.mode === input.mode) return;
+      const { deafened, canSpeak } = get();
       if (input.mode === "ptt") {
         // Talking stops until the key is pressed; an explicit mute carries over.
         set({ pttMuted: !room.localParticipant.isMicrophoneEnabled && !deafened });

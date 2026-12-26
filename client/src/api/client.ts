@@ -43,6 +43,10 @@ export interface StoredSession {
   refreshToken: string;
   /** Server name as published in its discovery document. */
   serverName?: string;
+  /** The account's user id on that server (missing in older entries). */
+  userId?: string;
+  /** Sessions at other servers: the home account they belong to. */
+  owner?: string;
 }
 
 /** Storage key of the home session (the account the user logged in with). */
@@ -145,7 +149,16 @@ export class ApiClient {
    * If it was and is gone, another tab signed out.
    */
   private persisted: boolean;
+  /**
+   * Another account signed in with this browser: its session is in the
+   * storage now. This client goes on with its own tokens, in memory only.
+   */
+  private replaced = false;
+  private userId: string | undefined;
+  private readonly owner: string | undefined;
   onSessionLost: () => void = () => {};
+  /** Another account took this session's place in the storage. */
+  onReplaced: () => void = () => {};
 
   constructor(
     public readonly serverUrl: string,
@@ -155,7 +168,11 @@ export class ApiClient {
     public readonly serverName: string = new URL(apiBaseUrl).host,
     /** Where this session's refresh token is persisted. */
     private readonly storageKey: string = HOME_SESSION_KEY,
+    /** Whose session it is, as far as known (see `StoredSession`). */
+    identity: Pick<StoredSession, "userId" | "owner"> = {},
   ) {
+    this.userId = identity.userId;
+    this.owner = identity.owner;
     // A token passed in comes from the storage.
     this.persisted = refreshToken !== null;
   }
@@ -164,16 +181,53 @@ export class ApiClient {
     return this.refreshToken !== null;
   }
 
+  /** Names the account, to tell whose sessions at other servers are stored. */
+  get account(): string | undefined {
+    return this.userId && `${this.userId}@${this.serverName}`;
+  }
+
+  /** Whether a stored session is another account's (or at another server). */
+  private isForeign(stored: StoredSession): boolean {
+    const differs = (a?: string, b?: string) => a !== undefined && b !== undefined && a !== b;
+    return (
+      stored.apiBaseUrl !== this.apiBaseUrl ||
+      differs(stored.userId, this.userId) ||
+      differs(stored.owner, this.owner)
+    );
+  }
+
+  /** Notices when another account's session replaced this one in the storage. */
+  checkReplaced(): boolean {
+    if (this.replaced || !this.persisted) return this.replaced;
+    const stored = loadSession(this.storageKey);
+    if (stored && this.isForeign(stored)) {
+      this.replaced = true;
+      this.persisted = false;
+      this.onReplaced();
+    }
+    return this.replaced;
+  }
+
+  /** Removes this session from the storage, but never another account's. */
+  private removeStored() {
+    const stored = loadSession(this.storageKey);
+    if (!this.replaced && !(stored && this.isForeign(stored))) saveSession(this.storageKey, null);
+  }
+
   private acceptTokens(tokens: TokenResponse) {
     this.accessToken = tokens.access_token;
     // Refresh one minute early to avoid racing the expiry.
     this.accessExpiresAt = Date.now() + (tokens.expires_in - 60) * 1000;
     this.refreshToken = tokens.refresh_token;
+    this.userId = tokens.user.id;
+    if (this.replaced) return;
     this.persisted = saveSession(this.storageKey, {
       serverUrl: this.serverUrl,
       apiBaseUrl: this.apiBaseUrl,
       refreshToken: tokens.refresh_token,
       serverName: this.serverName,
+      userId: this.userId,
+      ...(this.owner ? { owner: this.owner } : {}),
     });
   }
 
@@ -186,7 +240,7 @@ export class ApiClient {
     this.accessToken = null;
     this.refreshToken = null;
     this.persisted = false;
-    saveSession(this.storageKey, null);
+    this.removeStored();
     this.onSessionLost();
   }
 
@@ -211,19 +265,24 @@ export class ApiClient {
     // refresh tokens are single use: reusing one revokes the session.
     this.refreshing ??= withLock(`rookla.refresh:${this.storageKey}`, async () => {
       // Another tab may have rotated the token meanwhile.
-      const stored = loadSession(this.storageKey);
-      if (stored && stored.apiBaseUrl === this.apiBaseUrl) {
-        this.refreshToken = stored.refreshToken;
-      } else if (!stored && this.persisted && this.refreshToken) {
-        // Another tab signed out (maybe offline, so the server may still
-        // accept the token): this tab must not refresh and bring it back.
-        this.clearSession();
+      if (this.persisted && !this.checkReplaced()) {
+        const stored = loadSession(this.storageKey);
+        if (stored) {
+          this.refreshToken = stored.refreshToken;
+          this.userId ??= stored.userId;
+        } else {
+          // Another tab signed out (maybe offline, so the server may still
+          // accept the token): this tab must not refresh and bring it back.
+          this.clearSession();
+        }
       }
       if (!this.refreshToken) throw new ApiError(401, "unauthorized", "not logged in");
       try {
         const tokens = await this.raw<TokenResponse>("POST", "/auth/refresh", {
           refresh_token: this.refreshToken,
         });
+        // Someone may have signed in while the request was under way.
+        this.checkReplaced();
         this.acceptTokens(tokens);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) this.clearSession();
@@ -355,7 +414,7 @@ export class ApiClient {
     this.accessToken = null;
     this.refreshToken = null;
     this.persisted = false;
-    saveSession(this.storageKey, null);
+    this.removeStored();
     if (token) {
       await this.raw("POST", "/auth/logout", { refresh_token: token }).catch(() => {});
     }

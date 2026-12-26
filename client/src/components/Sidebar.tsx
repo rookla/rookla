@@ -12,10 +12,11 @@ import {
   type ChannelEntry,
   type GuildEntry,
   type Key,
+  selectedServer,
 } from "../store/chat";
 import { categoryMove, sidebarGroups, sortCategories, type ChannelDrop } from "../store/layout";
 import { GuildMenuItems, GuildModals, guildAbilities, type GuildModal } from "./GuildMenu";
-import { useApiFor, useSession, type RemoteFailure } from "../store/session";
+import { ApiServer, useApiFor, useSession, type RemoteFailure } from "../store/session";
 import { Avatar, errorText } from "./common";
 import { Nameplate } from "./Decor";
 import { alertDialog, confirmDialog } from "./dialogs";
@@ -760,7 +761,8 @@ function UserPanel() {
   const pref = usePresence((s) => s.pref);
   const away = usePresence((s) => s.away);
   const setPref = usePresence((s) => s.setPref);
-  const [panel, setPanel] = useState<{ kind: "account"; tab: AccountTab } | { kind: "admin" } | null>(null);
+  const [panel, setPanel] = useState<{ kind: "account"; tab: AccountTab } | { kind: "admin"; server: string } | null>(null);
+  const server = useChat(selectedServer);
   const menu = useMenu();
   const shown = effectiveStatus(pref, away);
 
@@ -834,8 +836,8 @@ function UserPanel() {
           <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "privacy" })}>
             {t("userMenu.settings")}
           </button>
-          {account?.is_admin && (
-            <button type="button" role="menuitem" onClick={() => open({ kind: "admin" })}>
+          {account?.is_admin && server && (
+            <button type="button" role="menuitem" onClick={() => open({ kind: "admin", server })}>
               {t("admin.open")}
             </button>
           )}
@@ -854,7 +856,11 @@ function UserPanel() {
         </div>
       )}
       {panel?.kind === "account" && <AccountModal initialTab={panel.tab} onClose={() => setPanel(null)} />}
-      {panel?.kind === "admin" && <AdminModal onClose={() => setPanel(null)} />}
+      {panel?.kind === "admin" && (
+        <ApiServer.Provider value={panel.server}>
+          <AdminModal onClose={() => setPanel(null)} />
+        </ApiServer.Provider>
+      )}
     </footer>
   );
 }
@@ -865,7 +871,8 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
-      {guild ? <GuildChannels guild={guild} /> : <DirectMessages />}
+      {/* Keyed: a dialog opened there must not move on to the next guild. */}
+      {guild ? <GuildChannels key={guild.key} guild={guild} /> : <DirectMessages />}
       <VoicePanel />
       <UserPanel />
     </aside>

@@ -20,14 +20,14 @@ import type { GuildInvite } from "../../api/types";
 import type { GuildEntry } from "../../store/chat";
 import { useGuildMembers } from "../../store/hooks";
 import { useEnsureMembers } from "../../store/members";
-import { useApi } from "../../store/session";
+import { useApiFor } from "../../store/session";
 import { Avatar } from "../common";
 import { useAction } from "../useAction";
 import { ReportList } from "./ReportList";
 
 export function ReportsTab({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [status, setStatus] = useState<ReportStatus>("open");
   const [reports, setReports] = useState<Report[] | null>(null);
   const { error, run } = useAction();
@@ -67,7 +67,7 @@ export function ReportsTab({ guild }: { guild: GuildEntry }) {
 
 export function BansTab({ guild }: { guild: GuildEntry }) {
   const { t, i18n } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [bans, setBans] = useState<Ban[] | null>(null);
   const { error, busy, run } = useAction();
   const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short" });
@@ -118,7 +118,7 @@ export function BansTab({ guild }: { guild: GuildEntry }) {
 /** Invite links that still work, with who created them. */
 export function InvitesTab({ guild }: { guild: GuildEntry }) {
   const { t, i18n } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [invites, setInvites] = useState<GuildInvite[] | null>(null);
   const { error, busy, run } = useAction();
   const date = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
@@ -168,7 +168,7 @@ export function InvitesTab({ guild }: { guild: GuildEntry }) {
 
 export function AuditLogTab({ guild }: { guild: GuildEntry }) {
   const { t, i18n } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const members = useGuildMembers(guild.key) ?? [];
   const [entries, setEntries] = useState<AuditLogEntry[] | null>(null);
   const [hasMore, setHasMore] = useState(true);

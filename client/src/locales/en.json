@@ -23,6 +23,8 @@
     "error": "Error"
   },
   "auth": {
+    "replacedTitle": "Signed in with another account",
+    "replaced": "Another tab of this browser signed in with a different account. This tab now uses that account too.",
     "server": "Server",
     "serverPlaceholder": "chat.example.org",
     "username": "Username",
@@ -446,6 +448,7 @@
     }
   },
   "moderation": {
+    "inGuild": "Community: {{name}}",
     "title": "Moderate {{name}}",
     "kick": "Kick",
     "ban": "Ban",

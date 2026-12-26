@@ -14,7 +14,7 @@ import {
 } from "../../store/notifications";
 import { setPreviewPrefs, usePreviewPrefs } from "../../store/previews";
 import { setBlocked, setDmPolicy } from "../../store/privacy";
-import { BIO_MAX, myProfile, updateMyProfile } from "../../store/profiles";
+import { applyMe, BIO_MAX, myProfile, updateMyProfile } from "../../store/profiles";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { AvatarCropper } from "./AvatarCropper";
 import { Appearance } from "./Appearance";
@@ -178,11 +178,7 @@ function AvatarEditor() {
   const [picked, setPicked] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  const apply = (user: User) =>
-    useChat.setState((s) => ({
-      me: user,
-      meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
-    }));
+  const apply = (user: User) => applyMe(api, user);
 
   const pick = (file: File | undefined) => {
     if (!file) return;
@@ -312,14 +308,10 @@ function Profile() {
     setDone(false);
     void run(async () => {
       if (nameChanged) {
-        const user = await updateMe(api, trimmed);
-        useChat.setState((s) => ({
-          me: user,
-          meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
-        }));
+        applyMe(api, await updateMe(api, trimmed));
       }
       if (profileChanged && me) {
-        const profile = await updateMyProfile(me.handle, patch);
+        const profile = await updateMyProfile(api, me.handle, patch);
         setSaved(profile);
         setDraft(profile);
       }

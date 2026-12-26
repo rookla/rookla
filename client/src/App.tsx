@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatView } from "./components/ChatView";
-import { DialogHost } from "./components/dialogs";
+import { alertDialog, DialogHost } from "./components/dialogs";
 import { OwnDeviceAlert } from "./components/e2ee/OwnDeviceAlert";
 import { GuildRail } from "./components/GuildRail";
 import { GlobalContextMenu } from "./components/Menu";
@@ -101,8 +101,9 @@ function Shell() {
       ) : (
         <ChatView key={channelId ?? "none"} />
       )}
-      {guildId !== "@me" && <MemberList guildId={guildId} />}
-      {guildId !== "@me" && membersOpen && <MemberList guildId={guildId} onClose={closeMembers} />}
+      {/* Keyed: a dialog opened there must not move on to the next guild. */}
+      {guildId !== "@me" && <MemberList key={guildId} guildId={guildId} />}
+      {guildId !== "@me" && membersOpen && <MemberList key={`${guildId} drawer`} guildId={guildId} onClose={closeMembers} />}
       <OwnDeviceAlert />
       <IncomingCalls />
     </div>
@@ -119,6 +120,14 @@ export function App() {
   }, [i18n.resolvedLanguage]);
 
   useEffect(() => restore(), [restore]);
+
+  const { t } = useTranslation();
+  const accountReplaced = useSession((s) => s.accountReplaced);
+  useEffect(() => {
+    if (!accountReplaced) return;
+    useSession.setState({ accountReplaced: false });
+    void alertDialog(t("auth.replacedTitle"), t("auth.replaced"));
+  }, [accountReplaced, t]);
 
   return (
     <>

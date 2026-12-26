@@ -55,6 +55,14 @@ export interface Attempt {
 
 const attempts = new Map<Key, Attempt>();
 
+let session = 0;
+
+/** Tells whether the user signed out since this call. */
+export function composerSession(): () => boolean {
+  const mine = session;
+  return () => mine !== session;
+}
+
 /**
  * The attempt to send this content: the previous one if it is the same
  * again, so that a repetition after a lost answer isn't stored twice.
@@ -75,6 +83,7 @@ export function forgetAttempt(channel: Key): void {
 
 /** On sign-out. */
 export function clearComposers(): void {
+  session += 1;
   attempts.clear();
   useComposers.setState({ byChannel: {} });
 }

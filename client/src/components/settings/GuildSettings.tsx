@@ -10,6 +10,7 @@ import { Avatar, errorText, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
 import { AuditLogTab, BansTab, InvitesTab, ReportsTab } from "../moderation/GuildModerationTabs";
 import { parseRoleColor, rankOf, reorderedRoleIds, roleColorCss } from "../../roles";
+import { applyBits, editBits, NO_BITS, useEdits } from "./useEdits";
 import { PermissionChecklist } from "./PermissionControls";
 import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberFilter";
 import { Icon } from "../icons";
@@ -142,11 +143,15 @@ function GuildIconEditor({ guild, canEdit }: { guild: GuildEntry; canEdit: boole
 function Overview({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
-  const [name, setName] = useState(guild.name);
-  const [isPublic, setPublic] = useState(!!guild.public);
-  const [systemChannel, setSystemChannel] = useState(guild.system_channel_id ?? "");
-  const [description, setDescription] = useState(guild.description ?? "");
-  const [welcome, setWelcome] = useState(guild.welcome_message ?? "");
+  const current = {
+    name: guild.name,
+    isPublic: !!guild.public,
+    systemChannel: guild.system_channel_id ?? "",
+    description: guild.description ?? "",
+    welcome: guild.welcome_message ?? "",
+  };
+  const { values, changes: edited, edit, done } = useEdits(current);
+  const { name, isPublic, systemChannel, description, welcome } = values;
   const { error, busy, run } = useAction();
   const canEdit = hasPermission(guild.my_permissions, Permission.MANAGE_GUILD);
   // Join notices are plaintext: only unencrypted text channels.
@@ -154,11 +159,11 @@ function Overview({ guild }: { guild: GuildEntry }) {
     .filter((c) => c.kind === "text" && !c.encrypted)
     .sort((a, b) => a.position - b.position);
   const changes: GuildChanges = {};
-  if (name.trim() !== guild.name) changes.name = name.trim();
-  if (isPublic !== !!guild.public) changes.public = isPublic;
-  if (systemChannel !== (guild.system_channel_id ?? "")) changes.system_channel_id = systemChannel || null;
-  if (description.trim() !== (guild.description ?? "")) changes.description = description.trim();
-  if (welcome.trim() !== (guild.welcome_message ?? "")) changes.welcome_message = welcome.trim();
+  if (edited.name !== undefined && name.trim() !== current.name) changes.name = name.trim();
+  if (edited.isPublic !== undefined) changes.public = isPublic;
+  if (edited.systemChannel !== undefined) changes.system_channel_id = systemChannel || null;
+  if (edited.description !== undefined && description.trim() !== current.description) changes.description = description.trim();
+  if (edited.welcome !== undefined && welcome.trim() !== current.welcome) changes.welcome_message = welcome.trim();
   const dirty = Object.keys(changes).length > 0;
 
   const onSubmit = (e: FormEvent) => {
@@ -166,6 +171,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
     void run(async () => {
       const updated = await api.updateGuild(guild.id, changes);
       useChat.getState().apply({ t: "GUILD_UPDATE", d: updated }, guild.server);
+      done(edited);
     });
   };
 
@@ -174,7 +180,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
       <GuildIconEditor guild={guild} canEdit={canEdit} />
       <label>
         {t("modal.createGuild.name")}
-        <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => setName(e.target.value)} />
+        <input value={name} maxLength={100} required disabled={!canEdit} onChange={(e) => edit({ name: e.target.value })} />
       </label>
       <label>
         {t("settings.description")}
@@ -183,7 +189,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
           maxLength={300}
           rows={3}
           disabled={!canEdit}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => edit({ description: e.target.value })}
         />
         <span className="muted small">{t("settings.descriptionHint")}</span>
       </label>
@@ -192,7 +198,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
           type="checkbox"
           checked={isPublic}
           disabled={!canEdit}
-          onChange={(e) => setPublic(e.target.checked)}
+          onChange={(e) => edit({ isPublic: e.target.checked })}
         />
         <span>
           {t("settings.public")}
@@ -201,7 +207,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
       </label>
       <label>
         {t("settings.systemChannel")}
-        <select value={systemChannel} disabled={!canEdit} onChange={(e) => setSystemChannel(e.target.value)}>
+        <select value={systemChannel} disabled={!canEdit} onChange={(e) => edit({ systemChannel: e.target.value })}>
           <option value="">{t("settings.systemChannelOff")}</option>
           {systemChannel && !textChannels.some((c) => c.id === systemChannel) && (
             <option value={systemChannel}>{t("settings.systemChannelHidden")}</option>
@@ -222,7 +228,7 @@ function Overview({ guild }: { guild: GuildEntry }) {
             maxLength={200}
             disabled={!canEdit}
             placeholder={t("settings.welcomeMessagePlaceholder")}
-            onChange={(e) => setWelcome(e.target.value)}
+            onChange={(e) => edit({ welcome: e.target.value })}
           />
           <span className="muted small">
             {t("settings.welcomeMessageHint", { example: t("chat.memberJoinText", { name: "{user}" }) })}
@@ -299,27 +305,29 @@ function TransferOwnership({ guild }: { guild: GuildEntry }) {
 function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role; canManage: boolean }) {
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
-  const [name, setName] = useState(role.name);
-  const [permissions, setPermissions] = useState(role.permissions);
-  const [mentionable, setMentionable] = useState(!!role.mentionable);
-  const [color, setColor] = useState(role.color ?? 0);
+  const { values, changes, edit, done } = useEdits({
+    name: role.name,
+    mentionable: !!role.mentionable,
+    color: role.color ?? 0,
+  });
+  const { name, mentionable, color } = values;
+  // By bit, so that saving keeps what someone else granted or took away.
+  const [bits, setBits] = useState(NO_BITS);
+  const permissions = applyBits(role.permissions, bits);
   const { error, busy, run } = useAction();
   const isEveryone = role.id === guild.id;
-  const dirty =
-    name !== role.name ||
-    permissions !== role.permissions ||
-    mentionable !== !!role.mentionable ||
-    color !== (role.color ?? 0);
+  const dirty = Object.keys(changes).length > 0 || permissions !== role.permissions;
 
   const save = () =>
     void run(async () => {
       const updated = await api.updateRole(guild.id, role.id, {
-        name: isEveryone || name === role.name ? undefined : name.trim(),
-        permissions,
-        mentionable: isEveryone ? undefined : mentionable,
-        color: isEveryone ? undefined : color,
+        ...changes,
+        ...(changes.name !== undefined ? { name: name.trim() } : {}),
+        ...(permissions !== role.permissions ? { permissions } : {}),
       });
       useChat.getState().apply({ t: "ROLE_UPDATE", d: updated }, guild.server);
+      done(changes);
+      setBits((b) => (b === bits ? NO_BITS : b));
     });
 
   const remove = () =>
@@ -343,7 +351,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
           value={name}
           maxLength={100}
           disabled={!canManage || isEveryone}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => edit({ name: e.target.value })}
         />
       </label>
       {isEveryone && <p className="muted small">{t("settings.roles.everyoneHint")}</p>}
@@ -355,11 +363,11 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
               type="color"
               value={roleColorCss(color) ?? "#99aab5"}
               disabled={!canManage}
-              onChange={(e) => setColor(parseRoleColor(e.target.value) || 1)}
+              onChange={(e) => edit({ color: parseRoleColor(e.target.value) || 1 })}
             />
           </label>
           {color !== 0 && canManage && (
-            <button type="button" className="link-button" onClick={() => setColor(0)}>
+            <button type="button" className="link-button" onClick={() => edit({ color: 0 })}>
               {t("settings.roles.noColor")}
             </button>
           )}
@@ -371,7 +379,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
             type="checkbox"
             checked={mentionable}
             disabled={!canManage}
-            onChange={(e) => setMentionable(e.target.checked)}
+            onChange={(e) => edit({ mentionable: e.target.checked })}
           />
           <span>
             {t("settings.roles.mentionable")}
@@ -381,7 +389,7 @@ function RoleEditor({ guild, role, canManage }: { guild: GuildEntry; role: Role;
       )}
       <PermissionChecklist
         value={permissions}
-        onChange={setPermissions}
+        onChange={(next) => setBits((b) => editBits(b, permissions, next))}
         disabled={!canManage}
         grantable={(name) => hasPermission(guild.my_permissions, Permission[name])}
       />

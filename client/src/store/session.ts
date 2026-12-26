@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import { create } from "zustand";
 
 import {
@@ -37,6 +38,8 @@ interface SessionState {
   statuses: Record<string, GatewayStatus>;
   /** Other servers that could not be reached, retried in the background. */
   remoteFailures: Record<string, RemoteFailure>;
+  /** Another tab signed in with another account, which this tab now uses. */
+  accountReplaced: boolean;
   /** Retries a failed server right away. */
   retryRemote: (server: string) => void;
   /** Reconnects to the home server right away (while it is unreachable). */
@@ -206,9 +209,10 @@ export const useSession = create<SessionState>((set, get) => {
   // anything and this tab gets no SESSION_REVOKED): sign out here too.
   if (typeof window !== "undefined") {
     window.addEventListener("storage", (e) => {
-      if ((e.key === HOME_SESSION_KEY || e.key === null) && e.newValue === null && get().api) {
-        void get().signOut();
-      }
+      if (e.key !== HOME_SESSION_KEY && e.key !== null) return;
+      if (e.newValue === null && get().api) void get().signOut();
+      // Another account signed in: `onReplaced` signs this one out.
+      else get().api?.checkReplaced();
     });
   }
   function onEvent(api: ApiClient, server: string, event: ServerEvent) {
@@ -300,6 +304,8 @@ export const useSession = create<SessionState>((set, get) => {
       stopServer(server);
       ensureRemote(server);
     };
+    // Signs out here and goes on with the account that is stored now.
+    if (isHome) api.onReplaced = () => void get().signOut();
     const gateway = new Gateway(
       api,
       (event) => onEvent(api, server, event),
@@ -409,14 +415,17 @@ export const useSession = create<SessionState>((set, get) => {
       throw new SignedOutError();
     };
 
+    const owner = home.account;
     const stored = loadSession(storageKey);
-    if (stored) {
+    // Never one another home account opened.
+    if (stored && (!stored.owner || !owner || stored.owner === owner)) {
       const client = new ApiClient(
         stored.serverUrl,
         stored.apiBaseUrl,
         stored.refreshToken,
         server,
         storageKey,
+        { userId: stored.userId, owner: owner ?? stored.owner },
       );
       try {
         await client.getAccessToken();
@@ -436,7 +445,9 @@ export const useSession = create<SessionState>((set, get) => {
       throw new Error("server name mismatch");
     }
     if (gen !== generation) throw new SignedOutError();
-    const client = new ApiClient(serverUrl, wellKnown.api_base_url, null, server, storageKey);
+    const client = new ApiClient(serverUrl, wellKnown.api_base_url, null, server, storageKey, {
+      owner: home.account,
+    });
     const { token } = await home.federationToken(server);
     if (gen !== generation) throw new SignedOutError();
     await client.federatedLogin(token);
@@ -445,8 +456,53 @@ export const useSession = create<SessionState>((set, get) => {
     return client;
   }
 
+  async function endSession(): Promise<void> {
+    generation += 1;
+    connecting.clear();
+    // Removes this device: a logged-out browser must not keep reading.
+    await stopE2ee(true);
+    const { api, clients, gateways } = get();
+    for (const gateway of Object.values(gateways)) gateway.stop();
+    // Logging out locally must work while servers are unreachable, so
+    // don't wait long for them.
+    await settleWithin(
+      Promise.all([
+        ...Object.values(clients)
+          .filter((c) => c !== api)
+          .map((c) => c.logout()),
+        api?.logout(),
+        forgetPushDevice(),
+      ]),
+      SIGN_OUT_WAIT_MS,
+    );
+    // Another account signed in from another tab meanwhile: the stored
+    // sessions are its own.
+    const next = loadSession();
+    if (!next) clearRemoteSessions();
+    for (const timer of retryTimers.values()) clearTimeout(timer);
+    retryTimers.clear();
+    restoring.clear();
+    guildReloads.clear();
+    clearClosedRemoteDms();
+    clearLocalMentions();
+    clearComposers();
+    clearFiles();
+    clearDecorationImages();
+    for (const server of Object.keys(clients)) forgetMembers(server);
+    useChat.getState().reset();
+    set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
+    if (next) {
+      get().restore();
+      set({ accountReplaced: `${next.userId}@${next.serverName}` !== api?.account });
+    }
+  }
+
+  /** One sign-out at a time: a second one must not end the session that follows. */
+  let signingOut: Promise<void> | null = null;
+
   return {
     api: null,
+    accountReplaced: false,
     clients: {},
     gateways: {},
     status: "closed",
@@ -472,7 +528,7 @@ export const useSession = create<SessionState>((set, get) => {
       if (get().api) return;
       const stored = loadSession();
       if (!stored) return;
-      startHome(new ApiClient(stored.serverUrl, stored.apiBaseUrl, stored.refreshToken, stored.serverName));
+      startHome(new ApiClient(stored.serverUrl, stored.apiBaseUrl, stored.refreshToken, stored.serverName, HOME_SESSION_KEY, stored));
     },
 
     signIn: async ({ serverUrl, username, password, displayName, register, invite, twoFactorCode, newPassword }) => {
@@ -492,39 +548,7 @@ export const useSession = create<SessionState>((set, get) => {
       return new ApiClient(url, wellKnown.api_base_url, null, wellKnown.server_name).resetPassword(token, newPassword);
     },
 
-    signOut: async () => {
-      generation += 1;
-      connecting.clear();
-      // Removes this device: a logged-out browser must not keep reading.
-      await stopE2ee(true);
-      const { api, clients, gateways } = get();
-      for (const gateway of Object.values(gateways)) gateway.stop();
-      // Logging out locally must work while servers are unreachable, so
-      // don't wait long for them.
-      await settleWithin(
-        Promise.all([
-          ...Object.values(clients)
-            .filter((c) => c !== api)
-            .map((c) => c.logout()),
-          api?.logout(),
-          forgetPushDevice(),
-        ]),
-        SIGN_OUT_WAIT_MS,
-      );
-      clearRemoteSessions();
-      for (const timer of retryTimers.values()) clearTimeout(timer);
-      retryTimers.clear();
-      restoring.clear();
-      guildReloads.clear();
-      clearClosedRemoteDms();
-      clearLocalMentions();
-      clearComposers();
-      clearFiles();
-      clearDecorationImages();
-      for (const server of Object.keys(clients)) forgetMembers(server);
-      useChat.getState().reset();
-      set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
-    },
+    signOut: () => (signingOut ??= endSession().finally(() => (signingOut = null))),
 
     connectRemote: (server) => {
       const existing = get().clients[server];
@@ -559,12 +583,18 @@ export function useApiFor(server: string): ApiClient {
   return api;
 }
 
+/** Fixes `useApi` to a server for a dialog that outlives the selection it was opened from. */
+export const ApiServer = createContext<string | null>(null);
+
 /**
- * The client of the server hosting the current selection (guild or DM),
- * falling back to the home server. Only call inside the logged-in app.
+ * The client of the server hosting the current selection (guild or DM) or
+ * the one set by `ApiServer`, falling back to the home server. Only call
+ * inside the logged-in app.
  */
 export function useApi(): ApiClient {
-  const server = useChat(selectedServer);
+  const fixed = useContext(ApiServer);
+  const selected = useChat(selectedServer);
+  const server = fixed ?? selected;
   const api = useSession((s) => (server && s.clients[server]) || s.api);
   if (!api) throw new Error("useApi used without a session");
   return api;

@@ -2,8 +2,9 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ban, kick } from "../../api/moderation";
-import type { GuildDetail, User } from "../../api/types";
-import { useApi } from "../../store/session";
+import type { User } from "../../api/types";
+import type { GuildEntry } from "../../store/chat";
+import { useApiFor } from "../../store/session";
 import { Modal, onTabListKey } from "../common";
 import { useAction } from "../useAction";
 
@@ -17,14 +18,14 @@ export function ModerateMemberModal({
   canBan,
   onClose,
 }: {
-  guild: GuildDetail;
+  guild: GuildEntry;
   user: User;
   canKick: boolean;
   canBan: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const api = useApi();
+  const api = useApiFor(guild.server);
   const [mode, setMode] = useState<"kick" | "ban">(canKick ? "kick" : "ban");
   const [reason, setReason] = useState("");
   const [purge, setPurge] = useState<number>(0);
@@ -43,6 +44,7 @@ export function ModerateMemberModal({
     <Modal title={t("moderation.title", { name: user.display_name })} onClose={onClose}>
       <form className="stack" onSubmit={onSubmit}>
         <p className="muted small">{user.handle}</p>
+        <p className="muted small">{t("moderation.inGuild", { name: guild.name })}</p>
         <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
           {canKick && (
             <button

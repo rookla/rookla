@@ -3,7 +3,9 @@
 
 import { useEffect, useState } from "react";
 
-import type { UpdateProfileRequest, UserProfile } from "../api/types";
+import type { ApiClient } from "../api/client";
+import type { UpdateProfileRequest, User, UserProfile } from "../api/types";
+import { useChat } from "./chat";
 import { useSession } from "./session";
 
 export const BIO_MAX = 500;
@@ -45,10 +47,20 @@ export function myProfile(): Promise<UserProfile> {
   return homeApi().request<UserProfile>("GET", "/users/@me/profile");
 }
 
-export async function updateMyProfile(handle: string, patch: UpdateProfileRequest): Promise<UserProfile> {
-  const profile = await homeApi().request<UserProfile>("PATCH", "/users/@me/profile", patch);
+/** `api`: the home client the form was opened with, so the account can't change in between. */
+export async function updateMyProfile(api: ApiClient, handle: string, patch: UpdateProfileRequest): Promise<UserProfile> {
+  const profile = await api.request<UserProfile>("PATCH", "/users/@me/profile", patch);
   rememberProfile(handle, profile);
   return profile;
+}
+
+/** Shows my own user as `api` just returned it, unless another account is signed in by now. */
+export function applyMe(api: ApiClient, user: User): void {
+  if (useSession.getState().api !== api) return;
+  useChat.setState((s) => ({
+    me: user,
+      meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: user } : s.meByServer,
+  }));
 }
 
 /** Puts a profile the server just returned into the cache. */

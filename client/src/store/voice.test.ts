@@ -15,6 +15,7 @@ const lk = vi.hoisted(() => ({
     room.connect(url, token).then(() => true),
   ),
   clearAudio: vi.fn(),
+  applyNoise: vi.fn(() => Promise.resolve()),
   snapshot: vi.fn(() => ({
     participants: [],
     micEnabled: false,
@@ -188,5 +189,39 @@ describe("voice", () => {
     await join(music, "a|1", api);
     expect(lk.createRoom.mock.calls[0]?.[2]).toEqual({ video, bitrate: 96 });
     await useVoice.getState().leave();
+  });
+
+  it("goes on only with the last of several joins in a row", async () => {
+    const channel = (id: string) => ({ key: `a|${id}`, server: "a", id, kind: "voice", name: id }) as unknown as ChannelEntry;
+    const api = { joinVoice: vi.fn(() => Promise.resolve(listener)) } as unknown as ApiClient;
+    lk.callEncryption.mockReturnValue(null);
+    lk.createRoom.mockImplementation(fakeRoom);
+    await join(channel("1"), "a|1", api);
+    lk.createRoom.mockClear();
+    await Promise.all([join(channel("2"), "a|1", api), join(channel("3"), "a|1", api)]);
+    expect(useVoice.getState()).toMatchObject({ channelKey: "a|3", status: "connected" });
+    expect(lk.createRoom).toHaveBeenCalledTimes(1);
+    await useVoice.getState().leave();
+  });
+
+  it("closes the microphone when the push-to-talk key changes while talking", async () => {
+    const setMicrophoneEnabled = vi.fn<(on: boolean) => Promise<void>>(() => Promise.resolve());
+    const room = { ...fakeRoom(), localParticipant: { setMicrophoneEnabled, setScreenShareEnabled: vi.fn(() => Promise.resolve()) } };
+    const input = { mode: "ptt", pttKey: "KeyT", noise: "standard" } as const;
+    useVoice.setState({ input, pttMuted: false, pttActive: false, deafened: false, canSpeak: true, room: room as never });
+    useVoice.getState().setPtt(true);
+    expect(useVoice.getState().pttActive).toBe(true);
+    await useVoice.getState().setInput({ ...input, pttKey: "KeyU" });
+    expect(useVoice.getState().pttActive).toBe(false);
+    expect(setMicrophoneEnabled).toHaveBeenLastCalledWith(false);
+
+    // The noise filter doesn't touch the key: releasing it still counts.
+    useVoice.setState({ canSpeak: true });
+    useVoice.getState().setPtt(true);
+    await useVoice.getState().setInput({ ...input, pttKey: "KeyU", noise: "off" });
+    expect(useVoice.getState().pttActive).toBe(true);
+    useVoice.getState().setPtt(false);
+    await vi.waitFor(() => expect(setMicrophoneEnabled).toHaveBeenLastCalledWith(false));
+    useVoice.setState({ room: null });
   });
 });

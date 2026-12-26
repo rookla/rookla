@@ -41,7 +41,7 @@ import {
   useDecorationPrefs,
 } from "../../store/decorations";
 import { formatSize, saveBlob } from "../../store/files";
-import { myProfile, rememberProfile } from "../../store/profiles";
+import { applyMe, myProfile, rememberProfile } from "../../store/profiles";
 import { Avatar, onTabListKey } from "../common";
 import { DecorationPicture, Nameplate } from "../Decor";
 import { confirmDialog } from "../dialogs";
@@ -695,10 +695,7 @@ export function Decorations({ api }: { api: ApiClient }) {
       const result = await wearDecorations(api, change);
       setProfile(result.profile);
       rememberProfile(result.user.handle, result.profile);
-      useChat.setState((s) => ({
-        me: result.user,
-        meByServer: s.homeServer ? { ...s.meByServer, [s.homeServer]: result.user } : s.meByServer,
-      }));
+      applyMe(api, result.user);
     });
   };
   const tabs: SubTab[] = mine?.can_review ? ["gallery", "mine", "review"] : ["gallery", "mine"];

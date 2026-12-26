@@ -86,6 +86,29 @@ describe("ApiClient refresh across tabs", () => {
     await expect(client.getAccessToken()).resolves.toBe("access-x++");
   });
 
+  it("never takes over another account's session", async () => {
+    const as = (id: string) => ({ ...tokens(`${id}-next`), user: { ...tokens("").user, id } });
+    const alice = new ApiClient("https://chat.example", API, null, "chat.example");
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(as("1"))));
+    await alice.login("alice", "pw");
+    const replaced = vi.fn();
+    alice.onReplaced = replaced;
+    // Another tab signs in as someone else at the same server.
+    const bob = new ApiClient("https://chat.example", API, null, "chat.example");
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(as("2"))));
+    await bob.login("bob", "pw");
+
+    (alice as unknown as { accessToken: string | null }).accessToken = null;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(as("1"))));
+    await alice.getAccessToken();
+    const sent = JSON.parse(String((fetchMock.mock.calls.at(-1)![1] as RequestInit).body)) as { refresh_token: string };
+    expect(sent.refresh_token).toBe("1-next");
+    expect(replaced).toHaveBeenCalledTimes(1);
+    expect(loadSession()).toMatchObject({ refreshToken: "2-next", userId: "2" });
+    await alice.logout();
+    expect(loadSession()?.userId).toBe("2");
+  });
+
   it("discard leaves a newer stored session alone", async () => {
     store("old");
     const stale = new ApiClient("https://chat.example", API, "old", "chat.example");
