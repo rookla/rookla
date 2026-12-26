@@ -11,6 +11,7 @@
 //! through the shared event bus (planned together with the NATS bus).
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -47,8 +48,15 @@ pub struct Guard {
     suspended: RwLock<HashSet<Snowflake>>,
     revoked: Mutex<HashMap<Snowflake, Instant>>,
     gateway: Arc<Mutex<HashMap<Snowflake, u32>>>,
+    /// Addresses each user signed in from or refreshed a session on, the
+    /// latest last.
+    addresses: Mutex<HashMap<Snowflake, Vec<IpAddr>>>,
     control: broadcast::Sender<Control>,
 }
+
+/// Addresses remembered per user, and users with remembered addresses.
+const ADDRESSES_PER_USER: usize = 8;
+const ADDRESS_USERS_MAX: usize = 200_000;
 
 impl Default for Guard {
     fn default() -> Self {
@@ -63,6 +71,7 @@ impl Guard {
             suspended: RwLock::default(),
             revoked: Mutex::default(),
             gateway: Arc::default(),
+            addresses: Mutex::default(),
             control,
         }
     }
@@ -108,6 +117,30 @@ impl Guard {
                 .control
                 .send(Control::RevokeUser { user, except: None });
         }
+    }
+
+    /// Remembers that the user has a session at this address, so attempts
+    /// from elsewhere can't use up their sign-in attempts there. Only in
+    /// memory: after a restart, the refreshes of open apps bring it back.
+    pub fn remember_address(&self, user: Snowflake, ip: IpAddr) {
+        let mut all = self.addresses.lock().unwrap_or_else(|e| e.into_inner());
+        if all.len() >= ADDRESS_USERS_MAX && !all.contains_key(&user) {
+            return;
+        }
+        let known = all.entry(user).or_default();
+        known.retain(|a| *a != ip);
+        if known.len() >= ADDRESSES_PER_USER {
+            known.remove(0);
+        }
+        known.push(ip);
+    }
+
+    pub fn knows_address(&self, user: Snowflake, ip: IpAddr) -> bool {
+        self.addresses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&user)
+            .is_some_and(|known| known.contains(&ip))
     }
 
     pub fn load_suspended(&self, users: impl IntoIterator<Item = Snowflake>) {

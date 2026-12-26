@@ -255,6 +255,14 @@ pub async fn accept(
     Path(code): Path<String>,
 ) -> ApiResult<Json<GuildDetail>> {
     let mut tx = state.db.begin().await?;
+    // The guild before the invite, like a deletion of the guild does.
+    let guild: Option<i64> = sqlx::query_scalar("SELECT guild_id FROM invites WHERE code = $1")
+        .bind(&code)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(guild) = guild {
+        super::guilds::lock_owner(&mut tx, sf(guild)).await?;
+    }
     let row: Option<LockedInvite> = sqlx::query_as(
         "SELECT guild_id, expires_at, max_uses, uses FROM invites WHERE code = $1 FOR UPDATE",
     )

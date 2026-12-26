@@ -169,6 +169,11 @@ pub async fn change_password(
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
+    // A reset link still around belongs to the old password.
+    sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
+        .bind(db_id(me))
+        .execute(&mut *tx)
+        .await?;
     let revoked = delete_other_sessions(&mut tx, me, session.session).await?;
     tx.commit().await?;
 

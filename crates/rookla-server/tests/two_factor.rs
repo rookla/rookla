@@ -640,7 +640,7 @@ async fn login_is_limited_per_account(db: PgPool) {
         let (s, _) = attempt("alice", "wrongwrong").await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
-    // Every address shares the account's limit, the right password included.
+    // The limit counts every attempt, the right password included.
     let (s, b) = attempt("alice", PASSWORD).await;
     assert_eq!(
         (s, code_of(&b)),
@@ -656,6 +656,82 @@ async fn login_is_limited_per_account(db: PgPool) {
     }
     let (s, _) = attempt("nobody", "wrongwrong").await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Strangers trying a password don't keep the owner from signing in where
+/// they are signed in already.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn known_addresses_have_their_own_login_limit(db: PgPool) {
+    let srv = spawn_with(db, |c| {
+        c.limits.login = rookla_server::ratelimit::Rule::new(2, 600);
+        c.trusted_proxy = Some("127.0.0.1".parse().unwrap());
+    })
+    .await;
+    srv.register("alice").await;
+    let attempt = |ip: &'static str, password: &'static str| {
+        let req = srv
+            .http
+            .post(srv.url("/api/v0/auth/login"))
+            .header("x-forwarded-for", ip)
+            .json(&json!({ "username": "alice", "password": password }));
+        async move { req.send().await.unwrap().status() }
+    };
+    assert_eq!(attempt("192.0.2.1", PASSWORD).await, StatusCode::OK);
+    // From elsewhere: one shared limit for all addresses.
+    assert_eq!(
+        attempt("192.0.2.7", "wrongwrong").await,
+        StatusCode::UNAUTHORIZED
+    );
+    for ip in ["192.0.2.8", "192.0.2.9"] {
+        assert_eq!(attempt(ip, PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // At home: limited too, but separately.
+    assert_eq!(attempt("192.0.2.1", PASSWORD).await, StatusCode::OK);
+    assert_eq!(
+        attempt("192.0.2.1", "wrongwrong").await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        attempt("192.0.2.1", PASSWORD).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_password_change_ends_open_reset_links(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let admin = srv.register("admin").await;
+    let alice = srv.register("alice").await;
+    let link: PasswordResetToken = srv
+        .ok(
+            Method::POST,
+            &format!("/admin/users/{}/password-reset", alice.id),
+            &admin.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    let (s, _) = srv
+        .call(
+            Method::POST,
+            "/users/@me/password",
+            Some(&alice.token),
+            Some(json!({ "current_password": PASSWORD, "new_password": "newpassword1" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            "/auth/password-reset",
+            None,
+            Some(json!({ "token": link.token, "new_password": "newpassword2" })),
+        )
+        .await;
+    assert_eq!(
+        (s, code_of(&b)),
+        (StatusCode::BAD_REQUEST, Some("invalid_reset_token"))
+    );
 }
 
 #[sqlx::test(migrator = "rookla_server::MIGRATOR")]

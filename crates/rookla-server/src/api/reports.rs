@@ -146,6 +146,8 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<Report>)> {
     state.rate_limit(&format!("report:{me}"), state.config.limits.reports)?;
     let (_, access) = channel_access(&state, channel_id, me).await?;
+    // The report contains the message, so the reporter must be able to read it.
+    access.require(Permissions::READ_HISTORY)?;
     let reason = req.reason.trim();
     if reason.chars().count() > limits::REASON_MAX {
         return Err(ApiError::bad_request(

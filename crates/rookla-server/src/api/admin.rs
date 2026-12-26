@@ -782,7 +782,7 @@ pub async fn delete_guild(
     Path(guild_id): Path<Snowflake>,
 ) -> ApiResult<StatusCode> {
     require_admin(&state, me).await?;
-    let name = super::guilds::remove(&state, guild_id)
+    let name = super::guilds::remove(&state, guild_id, None)
         .await?
         .ok_or_else(|| ApiError::not_found("guild"))?;
     state.bus.publish(

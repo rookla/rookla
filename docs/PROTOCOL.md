@@ -653,7 +653,7 @@ Delivery by the home server:
 
 | Method | Path | Permission |
 |--------|------|------------|
-| POST   | `/channels/{c}/messages/{m}/report` `{category, reason?, escalate?}` | can view the message |
+| POST   | `/channels/{c}/messages/{m}/report` `{category, reason?, escalate?}` | can read the message (READ_HISTORY) |
 | GET    | `/guilds/{id}/reports?status=&before=` | MANAGE_MESSAGES; only reports from channels where the caller has it too, and none about themselves (except the owner). The same goes for the next two |
 | POST   | `/guilds/{id}/reports/{r}/resolve` `{status, resolution?, delete_message?}` | MANAGE_MESSAGES |
 | POST   | `/guilds/{id}/reports/{r}/escalate` | MANAGE_MESSAGES |
@@ -721,7 +721,7 @@ address).
 | register, password reset | client IP | 10/60 |
 | login | client IP | 10/60 |
 | refresh | client IP | 120/60 |
-| login | username (also unknown ones) | 10/600 |
+| login | username (also unknown ones); addresses the account is signed in at are counted separately, each on its own | 10/600 |
 | password change | user | 10/60 |
 | every request that changes something | user | 300/60 |
 | send or edit a message | user | 10/10 |
@@ -1096,7 +1096,7 @@ to each other only through **signed S2S requests**.
 |----------|---------|
 | `ROOKLA_FEDERATION` | `open` (default), `allowlist` or `closed` |
 | `ROOKLA_FEDERATION_ALLOWLIST` | comma-separated server names (mode `allowlist`) |
-| `ROOKLA_FEDERATION_BLOCKLIST` | comma-separated server names, always refused |
+| `ROOKLA_FEDERATION_BLOCKLIST` | comma-separated server names, always refused; sessions of their users end when the server starts with the new setting (they sign in again if it is taken back) |
 | `ROOKLA_FEDERATION_INSECURE_HTTP` | `true` only for development: allows `http` and private/loopback targets |
 
 The policy applies in both directions: issuing tokens, accepting sessions,

@@ -724,12 +724,22 @@ pub async fn load_member(
     guild_id: Snowflake,
     user_id: Snowflake,
 ) -> ApiResult<Member> {
+    load_member_on(state, &state.db, guild_id, user_id).await
+}
+
+/// Like [`load_member`], on the caller's connection.
+pub async fn load_member_on(
+    state: &AppState,
+    db: impl sqlx::PgExecutor<'_>,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+) -> ApiResult<Member> {
     let row: MemberRow = sqlx::query_as(AssertSqlSafe(format!(
         "{MEMBER_SELECT} WHERE m.guild_id = $1 AND m.user_id = $2 {MEMBER_GROUP}"
     )))
     .bind(db_id(guild_id))
     .bind(db_id(user_id))
-    .fetch_optional(&state.db)
+    .fetch_optional(db)
     .await?
     .ok_or_else(|| ApiError::not_found("member"))?;
     Ok(state.member_from_row(row))

@@ -429,7 +429,7 @@ async fn hand_over_guilds(state: &Arc<AppState>, owner: Snowflake) -> ApiResult<
                 crate::api::guilds::set_owner(state, guild_id, owner, sf(new_owner)).await?;
             }
             None => {
-                crate::api::guilds::remove(state, guild_id).await?;
+                crate::api::guilds::remove(state, guild_id, Some(owner)).await?;
                 state.bus.publish(
                     crate::events::Topic::Guild(guild_id),
                     rookla_proto::gateway::ServerEvent::GuildDelete { id: guild_id },
@@ -536,6 +536,38 @@ async fn open_session(
     tx.commit().await?;
     tracing::info!(handle = %verified.handle, "federated session opened");
     Ok(Json(tokens))
+}
+
+/// Ends the sessions of users whose home server isn't allowed (anymore).
+/// Runs on start, before [`crate::load_guard`]: the federation settings only
+/// change with a restart. Returns how many sessions ended.
+pub async fn end_denied_sessions(state: &AppState) -> ApiResult<usize> {
+    let mut tx = state.db.begin().await?;
+    let servers: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT u.home_server FROM users u JOIN refresh_tokens t ON t.user_id = u.id
+         WHERE u.home_server IS NOT NULL",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let denied: Vec<String> = servers
+        .into_iter()
+        .filter(|server| !state.config.federation.allows(server))
+        .collect();
+    if denied.is_empty() {
+        return Ok(0);
+    }
+    let mut sessions: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM refresh_tokens t USING users u
+         WHERE u.id = t.user_id AND u.home_server = ANY($1) RETURNING t.family_id",
+    )
+    .bind(&denied)
+    .fetch_all(&mut *tx)
+    .await?;
+    sessions.sort_unstable();
+    sessions.dedup();
+    crate::guard::persist_revoked(&mut tx, &sessions).await?;
+    tx.commit().await?;
+    Ok(sessions.len())
 }
 
 /// DMs of one user that one other server may host.

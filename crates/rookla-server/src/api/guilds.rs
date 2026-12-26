@@ -236,7 +236,22 @@ pub async fn lock_owner(
     Ok(owner.map(sf))
 }
 
-/// Makes `new_owner` (a member) the owner of the guild and tells everyone.
+/// Like [`lock_owner`], for changing the guild: nobody else can change it,
+/// join it or remove members until the transaction ends.
+pub async fn lock_guild(
+    conn: &mut sqlx::PgConnection,
+    guild_id: Snowflake,
+) -> ApiResult<Option<Snowflake>> {
+    let owner: Option<i64> =
+        sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(db_id(guild_id))
+            .fetch_optional(conn)
+            .await?;
+    Ok(owner.map(sf))
+}
+
+/// Makes `new_owner` (a member) the owner of the guild, which `me` owns, and
+/// tells everyone.
 pub async fn set_owner(
     state: &Arc<AppState>,
     guild_id: Snowflake,
@@ -245,11 +260,13 @@ pub async fn set_owner(
 ) -> ApiResult<Guild> {
     let mut tx = state.db.begin().await?;
     // Waits for members being removed right now (see `lock_owner`), so the
-    // next statement sees whether the new owner still is one.
-    sqlx::query("SELECT 1 FROM guilds WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(db_id(guild_id))
-        .execute(&mut *tx)
-        .await?;
+    // next statement sees whether the new owner still is one. The guild may
+    // have been handed over or deleted since the caller looked.
+    match lock_guild(&mut tx, guild_id).await? {
+        None => return Err(ApiError::not_found("guild")),
+        Some(owner) if owner != me => return Err(ApiError::forbidden()),
+        Some(_) => {}
+    }
     // The new owner must still be an active member when the row changes:
     // the lock waits for an account deletion in progress and then sees it.
     let row: Option<GuildRow> = sqlx::query_as(AssertSqlSafe(format!(
@@ -272,11 +289,15 @@ pub async fn set_owner(
     );
     // Both permission sets changed: clients and gateway sessions reload.
     for user in [me, new_owner] {
-        let member = super::load_member(state, guild_id, user).await?;
-        state.bus.publish(
-            Topic::Guild(guild_id),
-            ServerEvent::MemberUpdate { guild_id, member },
-        );
+        match super::load_member(state, guild_id, user).await {
+            Ok(member) => state.bus.publish(
+                Topic::Guild(guild_id),
+                ServerEvent::MemberUpdate { guild_id, member },
+            ),
+            // The change is committed. Someone who left meanwhile needs no
+            // update; otherwise their connections start over.
+            Err(_) => state.guard.resync_user(user),
+        }
     }
     let owner = new_owner.to_string();
     crate::audit::record(
@@ -300,7 +321,10 @@ pub async fn delete(
     if access.owner_id != me {
         return Err(ApiError::forbidden());
     }
-    remove(&state, guild_id).await?;
+    if remove(&state, guild_id, Some(me)).await?.is_none() {
+        // Handed over or deleted this very moment.
+        return Err(ApiError::not_found("guild"));
+    }
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::GuildDelete { id: guild_id },
@@ -309,13 +333,21 @@ pub async fn delete(
 }
 
 /// Deletes a guild with everything in it, including its icon. Returns its
-/// name, or `None` if it didn't exist. Callers publish `GUILD_DELETE`.
-pub async fn remove(state: &AppState, guild_id: Snowflake) -> ApiResult<Option<String>> {
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("DELETE FROM guilds WHERE id = $1 RETURNING name, icon_hash")
-            .bind(db_id(guild_id))
-            .fetch_optional(&state.db)
-            .await?;
+/// name, or `None` if it didn't exist (or isn't owned by `owner`, if given).
+/// Callers publish `GUILD_DELETE`.
+pub async fn remove(
+    state: &AppState,
+    guild_id: Snowflake,
+    owner: Option<Snowflake>,
+) -> ApiResult<Option<String>> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "DELETE FROM guilds WHERE id = $1 AND ($2::BIGINT IS NULL OR owner_id = $2)
+         RETURNING name, icon_hash",
+    )
+    .bind(db_id(guild_id))
+    .bind(owner.map(db_id))
+    .fetch_optional(&state.db)
+    .await?;
     let Some((name, icon)) = row else {
         return Ok(None);
     };
@@ -570,13 +602,20 @@ pub struct Joined {
 }
 
 /// Adds the user to the guild within the caller's transaction, unless
-/// banned. Returns `None` if they were a member already.
+/// banned. Returns `None` if they were a member already. Locks the guild,
+/// so take locks on what belongs to it (e.g. an invite) only afterwards or
+/// lock it first with [`lock_owner`].
 pub async fn add_member(
     state: &AppState,
     tx: &mut sqlx::PgConnection,
     guild_id: Snowflake,
     me: Snowflake,
 ) -> ApiResult<Option<Joined>> {
+    // A ban running right now is either finished (and seen below) or waits
+    // and then removes the new member.
+    if lock_owner(&mut *tx, guild_id).await?.is_none() {
+        return Err(ApiError::not_found("guild"));
+    }
     if super::moderation::is_banned(&mut *tx, guild_id, me).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,

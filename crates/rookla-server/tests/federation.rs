@@ -1116,3 +1116,47 @@ async fn a_remote_dm_exists_before_it_is_announced(db: PgPool) {
     // Announced once: opening it again asks nobody.
     assert_eq!(open().await.0, StatusCode::OK);
 }
+
+/// After a restart with a server on the blocklist, its users' sessions end.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn sessions_of_blocked_servers_end(db: PgPool) {
+    let (a, b) = pair(db).await;
+    let alice = a.register("alice").await;
+    let bob = b.register("bob").await;
+    let remote = remote_session(&a, &alice, &b).await;
+
+    let (name, key, blocked) = (
+        b.server_name.clone(),
+        b.signing_key.clone(),
+        a.server_name.clone(),
+    );
+    let restarted = common::spawn_full(
+        b.state.db.clone(),
+        |c| {
+            c.server_name = name;
+            c.federation.blocklist.insert(blocked);
+        },
+        |_| rookla_server::keys::ServerKey::from_signing_key(key),
+    )
+    .await;
+    let ended = rookla_server::federation::end_denied_sessions(&restarted.state)
+        .await
+        .unwrap();
+    assert_eq!(ended, 1);
+    rookla_server::load_guard(&restarted.state).await.unwrap();
+    for (user, expected) in [(&remote, StatusCode::UNAUTHORIZED), (&bob, StatusCode::OK)] {
+        let (s, _) = restarted
+            .call(Method::GET, "/users/@me", Some(&user.token), None)
+            .await;
+        assert_eq!(s, expected);
+        let (s, _) = restarted
+            .call(
+                Method::POST,
+                "/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": user.refresh })),
+            )
+            .await;
+        assert_eq!(s, expected);
+    }
+}

@@ -435,13 +435,17 @@ async fn guild_pushes_follow_notification_levels(db: PgPool) {
     // Default level in guilds: mentions only.
     send(&srv, &alice, general, "hello all").await;
     service.assert_quiet(0).await;
-    send(&srv, &alice, general, &format!("hey <@{}>", bob.id)).await;
+    // Only members are named, not just anyone with an account here.
+    let stranger = srv.register("stranger").await;
+    let text = format!("hey <@{}> <@{}>", bob.id, stranger.id);
+    send(&srv, &alice, general, &text).await;
     let r = service.nth(1).await;
     assert_eq!(r.path, "/up/bob");
     assert_eq!(r.headers["content-encoding"], "aes128gcm");
     assert_eq!(r.headers["urgency"], "high");
     let n = keys.decrypt(&r.body);
-    assert_eq!(n.body.as_deref(), Some("hey @bob"));
+    let expected = format!("hey @bob <@{}>", stranger.id);
+    assert_eq!(n.body, Some(expected));
     assert_eq!(n.guild_id, Some(guild.guild.id));
     assert_eq!(n.guild_name.as_deref(), Some("Place"));
     assert!(n.channel_name.is_some());

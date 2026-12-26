@@ -224,10 +224,12 @@ pub async fn ban(
     if exists.is_none() {
         return Err(ApiError::not_found("user"));
     }
-    let was_member = check_target(&state, guild_id, me, &access, user_id).await?;
+    check_target(&state, guild_id, me, &access, user_id).await?;
 
     let mut tx = state.db.begin().await?;
-    if super::guilds::lock_owner(&mut tx, guild_id).await? == Some(user_id) {
+    // Waits for a join running right now, and new ones wait for the ban
+    // (see `guilds::add_member`).
+    if super::guilds::lock_guild(&mut tx, guild_id).await? == Some(user_id) {
         return Err(ApiError::forbidden());
     }
     sqlx::query(
@@ -241,22 +243,27 @@ pub async fn ban(
     .bind(&reason)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
+    let was_member = sqlx::query("DELETE FROM members WHERE guild_id = $1 AND user_id = $2")
         .bind(db_id(guild_id))
         .bind(db_id(user_id))
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected()
+        > 0;
     let overwritten = delete_member_overwrites(&mut tx, guild_id, user_id).await?;
+    // Not the commits of encrypted channels: every device needs all of them.
     let purged: Vec<(i64, i64)> = if purge_secs > 0 {
         sqlx::query_as(
             "DELETE FROM messages m USING channels c
              WHERE m.channel_id = c.id AND c.guild_id = $1 AND m.author_id = $2
                AND m.created_at > now() - make_interval(secs => $3)
+               AND m.mls_kind IS DISTINCT FROM $4
              RETURNING m.id, m.channel_id",
         )
         .bind(db_id(guild_id))
         .bind(db_id(user_id))
         .bind(f64::from(purge_secs))
+        .bind(super::e2ee::MLS_COMMIT)
         .fetch_all(&mut *tx)
         .await?
     } else {

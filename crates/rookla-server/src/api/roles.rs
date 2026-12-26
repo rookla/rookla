@@ -21,7 +21,7 @@ use rookla_proto::{Permissions, Snowflake};
 use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::perms::{compute_access, GuildOverwrites, MemberContext, OverwriteRow, TARGET_ROLE};
-use super::{guild_access, load_member, GuildAccess, RoleRow};
+use super::{guild_access, load_member, load_member_on, GuildAccess, RoleRow};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::events::Topic;
@@ -534,9 +534,10 @@ async fn change_assignment(
             }
         }
     }
+    // Before the commit: afterwards a failure would leave everyone, the
+    // gateway included, with the old roles.
+    let member = load_member_on(state, &mut *tx, guild_id, user_id).await?;
     tx.commit().await?;
-
-    let member = load_member(state, guild_id, user_id).await?;
     state.bus.publish(
         Topic::Guild(guild_id),
         ServerEvent::MemberUpdate { guild_id, member },

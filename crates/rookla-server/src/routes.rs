@@ -57,8 +57,6 @@ const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// format for errors produced by the framework itself (malformed JSON,
 /// bad path parameters, unknown routes, oversized bodies, ...).
 async fn harden(req: Request, next: Next) -> Response {
-    // WebSocket upgrades answer immediately; the connection lives on.
-    let is_upgrade = req.headers().contains_key(header::UPGRADE);
     // Uploads read large bodies from possibly slow connections.
     let path = req.uri().path();
     let timeout = if path.ends_with("/attachments")
@@ -70,18 +68,16 @@ async fn harden(req: Request, next: Next) -> Response {
     } else {
         REQUEST_TIMEOUT
     };
-    let mut response = if is_upgrade {
-        next.run(req).await
-    } else {
-        match tokio::time::timeout(timeout, next.run(req)).await {
-            Ok(response) => response,
-            Err(_) => ApiError::new(
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "timeout",
-                "the request took too long",
-            )
-            .into_response(),
-        }
+    // WebSocket upgrades too: they answer right away, and the connection
+    // lives on in its own task.
+    let mut response = match tokio::time::timeout(timeout, next.run(req)).await {
+        Ok(response) => response,
+        Err(_) => ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "timeout",
+            "the request took too long",
+        )
+        .into_response(),
     };
 
     let status = response.status();

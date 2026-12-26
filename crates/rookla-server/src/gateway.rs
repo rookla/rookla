@@ -64,6 +64,7 @@ pub async fn upgrade(
         return axum::response::IntoResponse::into_response(err);
     }
     ws.max_message_size(MAX_CLIENT_MESSAGE)
+        .max_frame_size(MAX_CLIENT_MESSAGE)
         .on_upgrade(move |socket| async move {
             if let Err(err) = run(state, socket).await {
                 tracing::debug!(error = %err, "gateway connection ended with error");

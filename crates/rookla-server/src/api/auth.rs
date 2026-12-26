@@ -183,6 +183,7 @@ pub async fn register(
     }
     let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
     tx.commit().await?;
+    state.guard.remember_address(user_id, ip);
     tracing::info!(%user_id, %username, "user registered");
     Ok((StatusCode::CREATED, Json(tokens)))
 }
@@ -242,13 +243,19 @@ pub async fn login(
     if username.is_empty() || username.len() > 64 {
         return Err(invalid_credentials());
     }
-    state.rate_limit(&format!("login:{username}"), state.config.limits.login)?;
     let row: Option<LoginRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{LOGIN_SELECT} WHERE username = $1 AND home_server IS NULL"
     )))
     .bind(username)
     .fetch_optional(&state.db)
     .await?;
+    // Addresses the account is in use at have a limit of their own, so
+    // strangers trying its password can't keep its owner out.
+    let limit = match &row {
+        Some(r) if state.guard.knows_address(sf(r.id), ip) => format!("login:{username}@{ip}"),
+        _ => format!("login:{username}"),
+    };
+    state.rate_limit(&limit, state.config.limits.login)?;
 
     let stored = row.as_ref().and_then(|r| r.password_hash.clone());
     // Always run the hash check, even for unknown users (timing safety).
@@ -329,6 +336,7 @@ pub async fn login(
     }
     let tokens = issue_tokens(&state, &mut tx, user_id, state.ids.next()).await?;
     tx.commit().await?;
+    state.guard.remember_address(user_id, ip);
     Ok(Json(tokens))
 }
 
@@ -459,6 +467,7 @@ pub async fn refresh(
         .await?;
     let tokens = issue_tokens(&state, &mut tx, sf(user_id), sf(family_id)).await?;
     tx.commit().await?;
+    state.guard.remember_address(sf(user_id), ip);
     Ok(Json(tokens))
 }
 

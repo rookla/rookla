@@ -216,7 +216,8 @@ async fn notify_message(state: &AppState, target: Target, message: &Message) -> 
     let body = if encrypted {
         None
     } else {
-        Some(readable_body(state, guild_id, &message.content).await?).filter(|b| !b.is_empty())
+        Some(readable_body(state, guild_id, message.channel_id, &message.content).await?)
+            .filter(|b| !b.is_empty())
     };
     let base = PushNotification {
         event: PushEvent::Message,
@@ -363,20 +364,28 @@ async fn send(state: &AppState, users: &[i64], n: &PushNotification) -> ApiResul
 }
 
 /// The message as people read it: mentions become `@name` (markdown stays
-/// as typed). Shortened to [`PUSH_BODY_MAX`].
+/// as typed), but only for people who are in the guild or DM. Shortened to
+/// [`PUSH_BODY_MAX`].
 async fn readable_body(
     state: &AppState,
     guild_id: Option<Snowflake>,
+    channel_id: Snowflake,
     content: &str,
 ) -> ApiResult<String> {
     let parsed = parse_mentions(content);
     let mut text = content.to_owned();
     if !parsed.users.is_empty() {
-        let names: Vec<(i64, String)> =
-            sqlx::query_as("SELECT id, display_name FROM users WHERE id = ANY($1)")
-                .bind(&parsed.users)
-                .fetch_all(&state.db)
-                .await?;
+        let names: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM users u WHERE id = ANY($1)
+               AND (EXISTS (SELECT 1 FROM members m WHERE m.guild_id = $2 AND m.user_id = u.id)
+                    OR EXISTS (SELECT 1 FROM dm_participants p
+                               WHERE p.channel_id = $3 AND p.user_id = u.id))",
+        )
+        .bind(&parsed.users)
+        .bind(guild_id.map(db_id))
+        .bind(db_id(channel_id))
+        .fetch_all(&state.db)
+        .await?;
         for (id, name) in names {
             text = text.replace(&format!("<@{id}>"), &format!("@{name}"));
         }

@@ -51,6 +51,15 @@ pub async fn init(config: Config) -> Result<Arc<AppState>> {
         .context("connecting to database")?;
     MIGRATOR.run(&db).await.context("running migrations")?;
     let state = build_state(config, key, db)?;
+    let ended = federation::end_denied_sessions(&state)
+        .await
+        .map_err(|e| anyhow::anyhow!("ending denied sessions: {}", e.message))?;
+    if ended > 0 {
+        tracing::info!(
+            ended,
+            "ended sessions of servers we no longer federate with"
+        );
+    }
     load_guard(&state).await?;
     let recertified = api::e2ee::recertify_devices(&state)
         .await

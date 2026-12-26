@@ -2231,3 +2231,119 @@ async fn deleted_accounts_are_out_of_reach(db: PgPool) {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn banning_while_joining(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let g = guild_with_members(&srv, &alice, &[]).await;
+    let (invite, bans) = (format!("/invites/{}", g.invite), g.id.clone());
+    for i in 0..12 {
+        let bob = srv.register(&format!("bob{i}")).await;
+        let ban = format!("/guilds/{bans}/bans/{}", bob.id);
+        let ((_, _), (banned, _)) = tokio::join!(
+            srv.call(Method::POST, &invite, Some(&bob.token), None),
+            srv.call(Method::PUT, &ban, Some(&alice.token), None)
+        );
+        assert_eq!(banned, StatusCode::NO_CONTENT);
+    }
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM members")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(members, 1, "a banned user stayed in the guild");
+}
+
+/// A guild that is being handed over isn't deleted by the old owner, and
+/// is handed over only once.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn transfer_and_delete_at_once(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    for _ in 0..8 {
+        let g = guild_with_members(&srv, &alice, &[&bob, &carol]).await;
+        let path = format!("/guilds/{}", g.id);
+        let give = |to: &Session| {
+            let body = json!({ "owner_id": to.id });
+            srv.call(Method::PATCH, &path, Some(&alice.token), Some(body))
+        };
+        let ((to_bob, _), (to_carol, _), (deleted, _)) = tokio::join!(
+            give(&bob),
+            give(&carol),
+            srv.call(Method::DELETE, &path, Some(&alice.token), None)
+        );
+        let done = [to_bob, to_carol, deleted]
+            .iter()
+            .filter(|s| s.is_success())
+            .count();
+        assert_eq!(done, 1, "{to_bob} {to_carol} {deleted}");
+    }
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn a_ban_keeps_commits_of_encrypted_channels(db: PgPool) {
+    let srv = spawn(db.clone()).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    send(&srv, &bob, &g.general, "spam").await;
+    for (id, kind) in [(1_i64, 1_i16), (2, 2)] {
+        sqlx::query(
+            "INSERT INTO messages (id, channel_id, author_id, content, mls_kind, mls_data, mls_epoch, sender_device)
+             VALUES ($1, $2, $3, '', $4, 'x', 1, 1)",
+        )
+        .bind(id)
+        .bind(g.general.parse::<i64>().unwrap())
+        .bind(bob.id.parse::<i64>().unwrap())
+        .bind(kind)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let (s, _) = srv
+        .call(
+            Method::PUT,
+            &format!("/guilds/{}/bans/{}", g.id, bob.id),
+            Some(&alice.token),
+            Some(json!({ "delete_message_seconds": 3600 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let left: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM messages WHERE author_id = $1 AND kind = 0")
+            .bind(bob.id.parse::<i64>().unwrap())
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(left, [2]);
+}
+
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn reporting_needs_the_right_to_read(db: PgPool) {
+    let srv = spawn(db).await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let g = guild_with_members(&srv, &alice, &[&bob]).await;
+    let msg = send(&srv, &alice, &g.general, "old text").await;
+    let (s, b) = srv
+        .call(
+            Method::PUT,
+            &format!("/channels/{}/overwrites/{}", g.general, g.id),
+            Some(&alice.token),
+            Some(json!({ "kind": "role", "allow": "0",
+                         "deny": Permissions::READ_HISTORY.0.to_string() })),
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    let (s, b) = srv
+        .call(
+            Method::POST,
+            &format!("/channels/{}/messages/{}/report", g.general, msg.id),
+            Some(&bob.token),
+            Some(json!({ "category": "spam", "reason": "x" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}
