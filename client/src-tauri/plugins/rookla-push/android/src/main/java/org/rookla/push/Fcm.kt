@@ -3,6 +3,7 @@ package org.rookla.push
 import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.messaging.FirebaseMessaging
 
 /** Firebase, initialized from the build's configuration (see build.gradle.kts). */
 object Fcm {
@@ -21,5 +22,14 @@ object Fcm {
         .setGcmSenderId(BuildConfig.FCM_SENDER_ID)
         .build()
     return FirebaseApp.initializeApp(context.applicationContext, options)
+  }
+
+  /** Stops receiving FCM pushes and forgets their keys. */
+  fun drop(context: Context) {
+    if (app(context) != null) {
+      FirebaseMessaging.getInstance().isAutoInitEnabled = false
+      FirebaseMessaging.getInstance().deleteToken()
+    }
+    FcmKeys.delete(context)
   }
 }

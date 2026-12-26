@@ -17,6 +17,8 @@ class UnifiedPushService : PushService() {
     val previous = Store.registration(this)
     Store.saveRegistration(this, registration)
     PushPlugin.registrationChanged(registration)
+    // Replaced now that this one works.
+    if (previous?.kind == "fcm") Fcm.drop(this)
     if (previous != null && previous.kind == registration.kind && previous != registration) {
       val context = applicationContext
       thread { HomeServer.move(context, previous, registration) }
@@ -36,7 +38,9 @@ class UnifiedPushService : PushService() {
   }
 
   override fun onUnregistered(instance: String) {
-    if (Store.registration(this)?.kind == "unifiedpush") Store.saveRegistration(this, null)
+    // After a change to FCM this is only the end of the old one.
+    if (Store.registration(this)?.kind == "fcm") return
+    Store.saveRegistration(this, null)
     PushPlugin.registrationChanged(null)
   }
 }

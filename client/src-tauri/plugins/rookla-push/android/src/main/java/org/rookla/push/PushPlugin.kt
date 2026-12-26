@@ -72,6 +72,22 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     /** A UnifiedPush `register` waiting for the distributor's endpoint. */
     private var pendingRegister: Invoke? = null
 
+    /** How long a distributor may take; shorter than the client's own limit. */
+    private const val REGISTER_TIMEOUT_MS = 25_000L
+
+    /**
+     * Gives up waiting. An endpoint that still comes is announced with a
+     * `registration` event.
+     */
+    private val giveUp = Runnable { endPending("timeout", "timeout") }
+
+    private fun endPending(message: String, code: String) {
+      main.removeCallbacks(giveUp)
+      val pending = pendingRegister
+      pendingRegister = null
+      pending?.reject(message, code)
+    }
+
     private val main = Handler(Looper.getMainLooper())
 
     fun isShowing(server: String, channelId: String): Boolean = foreground && focused == Pair(server, channelId)
@@ -80,7 +96,8 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     fun registrationChanged(registration: Registration?) {
       main.post {
         val pending = pendingRegister
-        if (pending != null && registration != null) {
+        if (pending != null && registration?.kind == "unifiedpush") {
+          main.removeCallbacks(giveUp)
           pendingRegister = null
           pending.resolve(JSObject(registration.toJson().toString()))
           return@post
@@ -90,10 +107,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     fun registrationFailed(reason: String) {
-      main.post {
-        pendingRegister?.reject("UnifiedPush registration failed: $reason", reason)
-        pendingRegister = null
-      }
+      main.post { endPending("UnifiedPush registration failed: $reason", reason) }
     }
   }
 
@@ -112,6 +126,8 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onResume() {
     foreground = true
+    // Its channel is on screen again: what came meanwhile is seen now.
+    focused?.let { (server, channelId) -> Notifier.clear(activity, server, channelId) }
   }
 
   override fun onPause() {
@@ -173,9 +189,16 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       "unifiedpush" -> {
         val distributor = args.distributor
         if (distributor.isNullOrEmpty()) return invoke.reject("distributor missing", "invalid_args")
-        if (Store.registration(activity)?.kind == "fcm") dropFcm()
-        pendingRegister?.reject("superseded", "superseded")
+        // FCM keeps working until the distributor's endpoint is here (see
+        // UnifiedPushService). Another distributor's doesn't: it is gone
+        // with the change, so nobody may count on it.
+        val current = Store.registration(activity)
+        if (current?.kind == "unifiedpush" && current.distributor != distributor) {
+          Store.saveRegistration(activity, null)
+        }
+        endPending("superseded", "superseded")
         pendingRegister = invoke
+        main.postDelayed(giveUp, REGISTER_TIMEOUT_MS)
         UnifiedPush.saveDistributor(activity, distributor)
         UnifiedPush.register(activity, UNIFIEDPUSH_INSTANCE, "Rookla", null)
       }
@@ -185,10 +208,6 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   private fun registerFcm(invoke: Invoke) {
     if (Fcm.app(activity) == null) return invoke.reject("this build has no Firebase project", "fcm_unavailable")
-    if (Store.registration(activity)?.kind == "unifiedpush") {
-      UnifiedPush.unregister(activity, UNIFIEDPUSH_INSTANCE)
-      UnifiedPush.removeDistributor(activity)
-    }
     val set =
       try {
         FcmKeys.ensure(activity)
@@ -205,16 +224,18 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       }
       val registration = Registration("fcm", token, set.p256dh, set.auth, null)
       Store.saveRegistration(activity, registration)
+      // Only now: until here UnifiedPush keeps working.
+      dropUnifiedPush()
       invoke.resolve(JSObject(registration.toJson().toString()))
     }
   }
 
-  private fun dropFcm() {
-    if (Fcm.app(activity) != null) {
-      FirebaseMessaging.getInstance().isAutoInitEnabled = false
-      FirebaseMessaging.getInstance().deleteToken()
-    }
-    FcmKeys.delete(activity)
+  /** Also ends a registration whose endpoint hasn't come yet. */
+  private fun dropUnifiedPush() {
+    endPending("superseded", "superseded")
+    if (UnifiedPush.getSavedDistributor(activity) == null) return
+    UnifiedPush.unregister(activity, UNIFIEDPUSH_INSTANCE)
+    UnifiedPush.removeDistributor(activity)
   }
 
   /** The home server at this API URL knows the current registration. */
@@ -227,14 +248,9 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
   /** Stops receiving pushes on this device and removes what they left. */
   @Command
   fun unregister(invoke: Invoke) {
-    when (Store.registration(activity)?.kind) {
-      "fcm" -> dropFcm()
-      "unifiedpush" -> {
-        UnifiedPush.unregister(activity, UNIFIEDPUSH_INSTANCE)
-        UnifiedPush.removeDistributor(activity)
-      }
-    }
+    if (Store.registration(activity)?.kind == "fcm") Fcm.drop(activity)
     Store.saveRegistration(activity, null)
+    dropUnifiedPush()
     Store.saveApiUrl(activity, null)
     Notifier.clearAll(activity)
     invoke.resolve()

@@ -59,10 +59,10 @@ object AppUpdate {
       updateDir(activity).deleteRecursively()
     }
     pending?.let { apk ->
-      if (canInstall(activity)) {
-        pending = null
-        install(activity, apk)
-      }
+      // Back from the settings: without the permission the update is offered
+      // again later.
+      pending = null
+      if (canInstall(activity)) install(activity, apk)
       return
     }
     val now = System.currentTimeMillis()
@@ -230,19 +230,19 @@ object AppUpdate {
     }
     // Android 8+: the user allows Rookla to install apps once; the install
     // continues when they come back (onResume).
-    pending = apk
     val t = texts()
     AlertDialog.Builder(activity)
       .setTitle(t.title)
       .setMessage(t.permission)
       .setPositiveButton(t.settings) { _, _ ->
+        pending = apk
         runCatching {
           activity.startActivity(
             Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")),
           )
-        }
+        }.onFailure { pending = null }
       }
-      .setNegativeButton(t.later) { _, _ -> pending = null }
+      .setNegativeButton(t.later, null)
       .show()
   }
 

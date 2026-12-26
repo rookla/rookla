@@ -15,7 +15,7 @@ import { create } from "zustand";
 import { deletePushDevice, registerPushDevice, type PushDevice, type PushRegistration } from "../api/push";
 import type { PushKind } from "../api/types";
 import { isAndroidApp } from "../external";
-import { keyOf, serverOf, useChat } from "./chat";
+import { keyOf, serverOf, useChat, type ChannelRead, type Key } from "./chat";
 import { useNarrow, usePane } from "./mobile";
 import { useSession } from "./session";
 
@@ -202,10 +202,12 @@ export async function choosePush(choice: PushChoice): Promise<void> {
   } catch (err) {
     const error = nativeError(err);
     usePush.setState({ lastFailure: error.message });
+    // The old registration may be gone: then the app notifies by itself.
+    const status = await refreshPushStatus().catch(() => null);
+    if (status && !status.registration) await forget();
     throw error;
-  } finally {
-    await refreshPushStatus().catch(() => {});
   }
+  await refreshPushStatus().catch(() => {});
 }
 
 /**
@@ -231,6 +233,13 @@ async function syncPush(kinds: PushKind[]): Promise<void> {
     await refreshPushStatus().catch(() => {});
   }
   await announce(registration);
+}
+
+/** Channels read to the end that weren't before (or weren't known yet). */
+export function newlyRead(before: Record<Key, ChannelRead>, now: Record<Key, ChannelRead>): Key[] {
+  const read = (r: ChannelRead | undefined) =>
+    !!r?.lastReadId && (!r.lastMessageId || BigInt(r.lastReadId) >= BigInt(r.lastMessageId));
+  return Object.keys(now).filter((key) => now[key] !== before[key] && read(now[key]) && !read(before[key]));
 }
 
 /** Opens the channel of a tapped notification. */
@@ -271,6 +280,17 @@ export function usePushSetup(): void {
       },
     }).catch((err: unknown) => console.warn("[push] configure failed", err));
   }, [android, t, i18n.resolvedLanguage]);
+
+  // Read here or on another device: its notification goes.
+  useEffect(() => {
+    if (!android) return;
+    return useChat.subscribe((now, before) => {
+      if (now.readStates === before.readStates) return;
+      for (const key of newlyRead(before.readStates, now.readStates)) {
+        void plugin("clear", { server: serverOf(key), channelId: key.slice(key.lastIndexOf("|") + 1) }).catch(() => {});
+      }
+    });
+  }, [android]);
 
   // Endpoint changes (new FCM token, new distributor endpoint).
   useEffect(() => {
