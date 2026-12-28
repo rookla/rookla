@@ -20,7 +20,7 @@ ed25519-dalek.workspace = true
 hmac.workspace = true
 rookla-proto.workspace = true
 openmls = "0.9.2"
-openmls_basic_credential = "0.6"
+openmls_basic_credential = "0.7"
 openmls_rust_crypto = { version = "0.6", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_traits = "0.6"
 serde.workspace = true
