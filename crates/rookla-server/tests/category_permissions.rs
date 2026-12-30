@@ -637,3 +637,62 @@ async fn next_event(ws: &mut Socket) -> Value {
         }
     }
 }
+
+/// `GET /channels/{id}/viewers` follows inherited overwrites and only
+/// answers people who see the channel themselves.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn viewers_of_a_channel(db: PgPool) {
+    let s = setup(db).await;
+    let path = format!("/channels/{}/viewers", s.one.id);
+    let viewers = |who: &Session| {
+        let token = who.token.clone();
+        let (srv, path) = (&s.srv, &path);
+        async move { srv.call(Method::GET, path, Some(&token), None).await.1 }
+    };
+    assert_eq!(viewers(&s.bob).await, json!({"count": 3}));
+
+    // A personal overwrite hides it from Bob alone.
+    let personal = format!("/channels/{}/overwrites/{}", s.one.id, s.bob.id);
+    let body = overwrite("member", NONE, VIEW);
+    let status = s.status(&s.alice, Method::PUT, &personal, Some(body)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        viewers(&s.carol).await,
+        json!({"count": 2, "except": [s.bob.id]})
+    );
+    assert_eq!(s.status(&s.bob, Method::GET, &path, None).await, 404);
+
+    // The category hides it from everyone: only the owner is left. A role
+    // that still sees it counts, and so does its absence.
+    s.set(&s.cat_path(s.gid), NONE, VIEW).await;
+    assert_eq!(
+        viewers(&s.alice).await,
+        json!({"count": 1, "only": [s.alice.id]})
+    );
+    assert_eq!(s.status(&s.carol, Method::GET, &path, None).await, 404);
+    let staff = s.role("staff", NONE, &[&s.carol]).await;
+    s.set(&s.cat_path(staff.id), VIEW, NONE).await;
+    assert_eq!(viewers(&s.carol).await["count"], 2);
+
+    // Everyone sees it now, but only through a role: a new member wouldn't.
+    let status = s.status(&s.alice, Method::DELETE, &personal, None).await;
+    assert!(status == 200 || status == 204);
+    let give = format!("/guilds/{}/members/{}/roles/{}", s.gid, s.bob.id, staff.id);
+    let status = s.status(&s.alice, Method::PUT, &give, None).await;
+    assert!(status == 200 || status == 204);
+    assert_eq!(viewers(&s.bob).await, json!({"count": 3, "except": []}));
+
+    // The other direction: @everyone lost the permission in the guild.
+    let everyone = format!("/guilds/{}/roles/{}", s.gid, s.gid);
+    let body = json!({"permissions": SEND.to_string()});
+    let status = s
+        .status(&s.alice, Method::PATCH, &everyone, Some(body))
+        .await;
+    assert_eq!(status, 200);
+    let path = format!("/channels/{}/viewers", s.general.id);
+    let (_, general) = s
+        .srv
+        .call(Method::GET, &path, Some(&s.alice.token), None)
+        .await;
+    assert_eq!(general, json!({"count": 1, "only": [s.alice.id]}));
+}

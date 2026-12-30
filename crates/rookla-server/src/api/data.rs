@@ -60,7 +60,7 @@ pub async fn export(
         &mut tx,
         id,
         "SELECT id::text, username, home_server, display_name, avatar_hash, created_at,
-                bio, accent_color, banner_color, frame_hash, nameplate_hash, banner_hash, dm_policy, storage_quota, now() AS exported_at
+                bio, accent_color, banner_color, frame_hash, nameplate_hash, banner_hash, dm_policy, guild_order, storage_quota, now() AS exported_at
          FROM users WHERE id = $1",
     )
     .await?;
@@ -399,7 +399,7 @@ pub async fn erase(
     let avatar: Option<String> = sqlx::query_scalar(
         "UPDATE users u SET display_name = $2, password_hash = NULL, avatar_hash = NULL,
                 frame_hash = NULL, nameplate_hash = NULL, banner_hash = NULL,
-                bio = '', accent_color = NULL, banner_color = NULL,
+                bio = '', accent_color = NULL, banner_color = NULL, guild_order = '{}',
                 storage_quota = NULL, suspended_at = now(), suspension_reason = NULL,
                 totp_secret = NULL, totp_pending_secret = NULL, must_change_password = false,
                 deleted_at = now()

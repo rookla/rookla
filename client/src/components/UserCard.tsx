@@ -3,9 +3,11 @@ import { useTranslation } from "react-i18next";
 
 import type { User } from "../api/types";
 import { useChat } from "../store/chat";
+import { useCompact } from "../store/mobile";
 import { openDmWith, setBlocked, useIsBlocked } from "../store/privacy";
 import { useProfile } from "../store/profiles";
 import { Modal } from "./common";
+import { Popover, type Anchor } from "./Popover";
 import { ProfileCard } from "./ProfileCard";
 import { ReportDecoration } from "./ReportDecoration";
 import { confirmDialog } from "./dialogs";
@@ -29,18 +31,24 @@ export async function toggleBlock(
   await setBlocked(user.handle, !blocked);
 }
 
-/** Profile card of another user with "message" and "block" actions. */
+/**
+ * Profile card of another user with "message" and "block" actions: a dialog
+ * or, with `anchor` and enough room, a small window next to what was clicked.
+ */
 export function UserCard({
   user,
+  anchor,
   onClose,
   onModerate,
 }: {
   user: User;
+  anchor?: Anchor;
   onClose: () => void;
   /** Shown when the viewer may kick or ban this user here. */
   onModerate?: () => void;
 }) {
   const { t } = useTranslation();
+  const compact = useCompact();
   const me = useChat((s) => s.me);
   const blocked = useIsBlocked(user.handle);
   const { error, busy, run } = useAction();
@@ -56,8 +64,7 @@ export function UserCard({
           return hash ? [{ kind, hash }] : [];
         });
 
-  return (
-    <Modal title={user.display_name} onClose={onClose}>
+  const content = (
       <div className="stack">
         <ProfileCard
           user={user}
@@ -105,6 +112,17 @@ export function UserCard({
           </div>
         )}
       </div>
+  );
+  if (anchor && !compact) {
+    return (
+      <Popover label={user.display_name} anchor={anchor} onClose={onClose}>
+        {content}
+      </Popover>
+    );
+  }
+  return (
+    <Modal title={user.display_name} onClose={onClose}>
+      {content}
     </Modal>
   );
 }

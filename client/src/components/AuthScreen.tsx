@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api/client";
 import { useSession } from "../store/session";
 import { errorText } from "./common";
+import { isDesktopApp } from "../external";
+import { useInviteLink } from "../store/inviteLinks";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { OpenInApp } from "./modals/GuildModals";
 
 const LAST_SERVER_KEY = "rookla.lastServer";
 
@@ -52,6 +55,7 @@ export function AuthScreen() {
   const { t } = useTranslation();
   const signIn = useSession((s) => s.signIn);
   const resetPassword = useSession((s) => s.resetPassword);
+  const guildInvite = useInviteLink((s) => s.invite);
   const [invite, setInvite] = useState(() => urlParam("invite"));
   const [resetToken] = useState(() => urlParam("reset"));
   const [step, setStep] = useState<Step>(() => (resetToken ? "reset" : "credentials"));
@@ -161,6 +165,12 @@ export function AuthScreen() {
       <form className="card auth-card" onSubmit={onSubmit}>
         <h1>{t("app.name")}</h1>
         {step === "credentials" && <p className="muted">{t("app.tagline")}</p>}
+        {step === "credentials" && guildInvite && (
+          <div className="invite-preview">
+            {t("auth.guildInvite")}
+            {!isDesktopApp() && <OpenInApp invite={guildInvite} />}
+          </div>
+        )}
         {step === "two_factor" && <p className="muted">{t("auth.twoFactorHint")}</p>}
         {step === "new_password" && <p className="muted">{t("auth.newPasswordHint")}</p>}
         {step === "reset" && <p className="muted">{t("auth.resetHint")}</p>}

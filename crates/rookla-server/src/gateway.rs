@@ -729,6 +729,15 @@ async fn build_ready(
         None
     };
 
+    let guild_order = if privacy.is_some() {
+        Some(
+            crate::api::guild_order::load(state, user_id)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))?,
+        )
+    } else {
+        None
+    };
     let push_kinds = if privacy.is_some() {
         state.config.push.kinds()
     } else {
@@ -741,6 +750,7 @@ async fn build_ready(
             dm_channels,
             remote_dms,
             privacy,
+            guild_order,
             read_states,
             notification_settings,
             presences,

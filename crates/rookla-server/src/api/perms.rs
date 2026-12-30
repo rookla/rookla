@@ -380,6 +380,22 @@ impl GuildSnapshot {
             .has(Permissions::VIEW_CHANNELS)
     }
 
+    /// Whether no member can be kept from seeing the channel: `@everyone`
+    /// may view channels and nothing on this one takes that away. Saves
+    /// looking at every member; `false` only means "check them".
+    pub fn all_can_view(&self, channel_id: i64) -> bool {
+        let everyone = self
+            .roles
+            .get(&db_id(self.guild_id))
+            .is_some_and(|(p, _)| Permissions(*p).has(Permissions::VIEW_CHANNELS));
+        everyone
+            && !self
+                .overwrites
+                .effective(channel_id)
+                .iter()
+                .any(|o| Permissions(o.deny as u64).has(Permissions::VIEW_CHANNELS))
+    }
+
     /// Channels (with the member's permissions) and categories the member
     /// can see.
     pub fn visible(
@@ -418,6 +434,24 @@ impl GuildSnapshot {
             })
             .collect()
     }
+}
+
+/// Every member of a guild with their role ids, in one query.
+pub async fn members_with_roles(
+    db: &sqlx::PgPool,
+    guild_id: Snowflake,
+) -> ApiResult<Vec<(i64, Vec<i64>)>> {
+    Ok(sqlx::query_as(
+        "SELECT m.user_id,
+                COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')
+         FROM members m
+         LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
+         WHERE m.guild_id = $1
+         GROUP BY m.user_id",
+    )
+    .bind(db_id(guild_id))
+    .fetch_all(db)
+    .await?)
 }
 
 /// Role ids of a guild member, or `None` if they aren't a member.

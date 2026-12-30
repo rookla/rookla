@@ -162,6 +162,7 @@ existence is not revealed.
 | GET    | `/guilds/{id}/members?after=&after_time=&limit=` | member; oldest first, pages of up to 1000 (`after` = last user id, `after_time` = their `joined_at`; without it the page is empty if they left meanwhile) |
 | GET    | `/guilds/{id}/members?query=` | member; up to 25 members whose username or display name starts with `query` (case-insensitive) |
 | GET    | `/guilds/{id}/members?ids=` | member; the members among up to 100 comma-separated user ids (others are left out) |
+| GET    | `/channels/{id}/viewers` → `{count, only?, except?}`: which members see a guild channel (`only`: exactly these ids, `except`: everyone but these, whichever list is shorter; an empty `except`: all of them, but a new member might not; neither: everyone, whoever joins) | sees the channel |
 | DELETE | `/guilds/{id}/members/@me` | member (not owner) |
 | POST   | `/guilds/{id}/roles` `{name, permissions?, mentionable?, color?}` | MANAGE_ROLES |
 | PATCH  | `/guilds/{id}/roles/{role}` `{name?, permissions?, position?, mentionable?, color?}` | MANAGE_ROLES |
@@ -198,6 +199,13 @@ member's highest coloured role.
 | GET    | `/invites/{code}` | logged in |
 | DELETE | `/invites/{code}` | withdraw: own invites or MANAGE_GUILD |
 | POST   | `/invites/{code}` | logged in (joins the guild) |
+
+Guild invites are shared as `code@server`, as a link to a web client,
+`https://<web client>/invite/<code>@<server>` (`https://<server>/invite/<code>`
+is accepted too), or as `rookla://invite/<code>@<server>`, which opens the
+desktop and Android apps. A client opened through a link must not contact a
+server it has no session with until the user confirms: signing in there tells
+it who they are.
 
 Channel categories (`GuildDetail.categories`, `ChannelCategory {id,
 guild_id, name, position, overwrites?}`) sort the sidebar and can carry
@@ -565,6 +573,16 @@ Kept at the user's home server (remote sessions get 400 `remote_user`).
 
 Changes are sent to all of the user's sessions as `PRIVACY_UPDATE` (same
 payload); `READY` from the home server carries them as `privacy`.
+
+### Guild order – *implemented*
+
+`PUT /users/@me/guild-order` `{guilds: [{server, id}]}` saves the order the
+user gave their guilds, on any servers (max. 1000, duplicates are dropped).
+It lives at the home server (remote sessions get 400 `remote_user`), goes to
+all of the user's sessions as `GUILD_ORDER_UPDATE` (same payload) and comes
+with `READY` from the home server as `guild_order`; without that field the
+server is too old to store one. Guilds that aren't in it are shown last;
+clients skip entries they don't know.
 
 - **New DMs** are checked by the recipient's home server: refused with 403
   `dm_not_allowed` if the recipient blocks the sender, has `nobody`, or has
@@ -1070,7 +1088,7 @@ Events (`t`): `GUILD_CREATE`, `GUILD_UPDATE`, `GUILD_DELETE`,
 `PUSH_UNDELIVERED` (`{event: "message"|"call", channel_id, message_id?}`, only
 to the user: the hosting server couldn't hand a push for them to their home
 server, so a client that leaves notifying to pushes notifies itself), `MLS_WELCOME`,
-`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
+`REMOTE_DM_CREATE`, `PRIVACY_UPDATE`, `GUILD_ORDER_UPDATE`, `PRESENCE_UPDATE`, `USER_UPDATE` (a `User` whose display
 name or avatar changed; sent to the user, members of shared guilds and DM
 partners), `DEVICES_UPDATE` (no payload: an
 encryption device was added to or removed from the user's account; sent by

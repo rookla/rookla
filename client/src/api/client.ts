@@ -1,5 +1,6 @@
 import type {
   Channel,
+  ChannelViewers,
   ChannelCategory,
   ChannelKind,
   ChannelPlacement,
@@ -9,6 +10,7 @@ import type {
   Role,
   ErrorBody,
   GuildDetail,
+  GuildRef,
   Invite,
   LinkPreview,
   Member,
@@ -572,6 +574,12 @@ export class ApiClient {
     this.request<Invite>("GET", `/invites/${encodeURIComponent(code)}`);
   acceptInvite = (code: string) =>
     this.request<GuildDetail>("POST", `/invites/${encodeURIComponent(code)}`);
+
+  /** Replaces my order of the guild rail (home server only). */
+  saveGuildOrder = (guilds: GuildRef[]) =>
+    this.request<{ guilds: GuildRef[] }>("PUT", "/users/@me/guild-order", { guilds });
+  /** Which members see a guild channel. */
+  channelViewers = (channelId: string) => this.request<ChannelViewers>("GET", `/channels/${channelId}/viewers`);
 
   joinVoice = (channelId: string) =>
     this.request<VoiceJoinResponse>("POST", `/channels/${channelId}/voice`);

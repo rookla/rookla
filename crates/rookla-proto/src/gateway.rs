@@ -71,6 +71,9 @@ pub enum ServerEvent {
         /// DM policy and block list; only for users of this server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         privacy: Option<crate::moderation::PrivacySettings>,
+        /// The user's own order of their guilds; only for users of this server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guild_order: Option<Vec<crate::api::GuildRef>>,
         /// Read positions of all text channels and DMs in this payload.
         #[serde(default)]
         read_states: Vec<ReadState>,
@@ -212,6 +215,9 @@ pub enum ServerEvent {
 
     /// The user's DM policy or block list changed (home server only).
     PrivacyUpdate(crate::moderation::PrivacySettings),
+
+    /// The user rearranged their guilds (home server only).
+    GuildOrderUpdate(crate::api::GuildOrder),
 
     /// A user's public profile (display name, avatar) changed. Sent to
     /// the user, to everyone sharing a guild with them and to DM partners.

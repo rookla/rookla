@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GuildDetail, Invite, PublicGuild } from "../../api/types";
-import { formatInvite, parseInvite } from "../../api/invites";
+import { formatInvite, inviteAppLink, inviteLink, parseInvite } from "../../api/invites";
+import { isDesktopApp } from "../../external";
 import { keyOf, serverOf, useChat, type GuildEntry } from "../../store/chat";
 import { openDmWith, toHandle } from "../../store/privacy";
 import { useApiFor, useSession } from "../../store/session";
@@ -82,11 +83,12 @@ export function CreateGuildModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function JoinGuildModal({ onClose }: { onClose: () => void }) {
+/** `link`: an invite (`code@server`) from a link that opened the app. */
+export function JoinGuildModal({ link, onClose }: { link?: string; onClose: () => void }) {
   const { t } = useTranslation();
   const home = useHomeApi();
   const connectRemote = useSession((s) => s.connectRemote);
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(link ?? "");
   const [preview, setPreview] = useState<{ invite: Invite; server: string } | null>(null);
   const [invalid, setInvalid] = useState(false);
   const { busy, error, run } = useSubmit();
@@ -107,6 +109,17 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
       onClose();
     });
   };
+
+  // From a link: show the community right away, but only at servers I'm
+  // connected to. Anyone can send a link, and a first contact tells that
+  // server who I am, so it waits for "check".
+  useEffect(() => {
+    const ref = link ? parseInvite(link, home.serverName) : null;
+    const api = ref && useSession.getState().clients[ref.server];
+    if (!ref || !api) return;
+    void run(async () => setPreview({ invite: await api.previewInvite(ref.code), server: ref.server }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per link
+  }, [link]);
 
   return (
     <Modal title={t("modal.joinGuild.title")} onClose={onClose}>
@@ -133,6 +146,7 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
         )}
         {invalid && <p className="error">{t("modal.joinGuild.invalid")}</p>}
         {error && <p className="error">{error}</p>}
+        {link && !isDesktopApp() && <OpenInApp invite={link} />}
         <div className="actions">
           <button type="button" className="secondary" onClick={onClose}>
             {t("common.cancel")}
@@ -142,8 +156,18 @@ export function JoinGuildModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
-      <PublicGuildList onJoined={onClose} />
+      {!link && <PublicGuildList onJoined={onClose} />}
     </Modal>
+  );
+}
+
+/** On the web: hands an invite to the installed app. */
+export function OpenInApp({ invite }: { invite: string }) {
+  const { t } = useTranslation();
+  return (
+    <p className="small open-in-app">
+      <a href={inviteAppLink(invite)}>{t("modal.joinGuild.openInApp")}</a>
+    </p>
   );
 }
 
@@ -235,7 +259,7 @@ export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: ()
   const { t } = useTranslation();
   const api = useApiFor(guild.server);
   const [invite, setInvite] = useState<Invite | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"link" | "code" | null>(null);
   const { busy, error, run } = useSubmit();
 
   const generate = () =>
@@ -244,10 +268,11 @@ export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: ()
     });
 
   const reference = invite ? formatInvite(invite.code, guild.server) : "";
-  const copy = async () => {
-    if (!invite) return;
-    await navigator.clipboard.writeText(reference);
-    setCopied(true);
+  // The server hosting the guild serves a web client for people without the app.
+  const url = invite ? inviteLink(invite.code, guild.server, new URL(api.apiBaseUrl).origin) : "";
+  const copy = async (what: "link" | "code") => {
+    await navigator.clipboard.writeText(what === "link" ? url : reference);
+    setCopied(what);
   };
 
   return (
@@ -256,12 +281,22 @@ export function InviteModal({ guild, onClose }: { guild: GuildEntry; onClose: ()
         {invite ? (
           <>
             <p className="muted">{t("modal.invite.hint")}</p>
-            <div className="invite-code">
-              <code>{reference}</code>
-              <button type="button" onClick={() => void copy()}>
-                {copied ? t("common.copied") : t("common.copy")}
-              </button>
-            </div>
+            {(["link", "code"] as const).map((what) => (
+              <div key={what} className="stack invite-share">
+                <span className="small">{t(`modal.invite.${what}`)}</span>
+                <div className="invite-code">
+                  <code>{what === "link" ? url : reference}</code>
+                  <button
+                    type="button"
+                    className={what === "code" ? "secondary" : undefined}
+                    aria-label={`${t("common.copy")}: ${t(`modal.invite.${what}`)}`}
+                    onClick={() => void copy(what)}
+                  >
+                    {copied === what ? t("common.copied") : t("common.copy")}
+                  </button>
+                </div>
+              </div>
+            ))}
           </>
         ) : (
           <button type="button" onClick={generate} disabled={busy}>

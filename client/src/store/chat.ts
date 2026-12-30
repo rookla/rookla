@@ -217,7 +217,10 @@ interface ChatState {
   /** The user's record at each connected server (ids differ per server). */
   meByServer: Record<string, User>;
   guilds: Record<Key, GuildEntry>;
+  /** Guilds as the servers list them; the rail applies `savedOrder`. */
   guildOrder: Key[];
+  /** The user's own order (null: the home server can't store one). */
+  savedOrder: Key[] | null;
   dms: Record<Key, ChannelEntry>;
   /** Who is in a DM call, by DM channel key. */
   dmVoice: Record<Key, VoiceState[]>;
@@ -281,6 +284,7 @@ const initial = {
   meByServer: {},
   guilds: {},
   guildOrder: [],
+  savedOrder: null as Key[] | null,
   dms: {},
   remoteDms: [],
   members: {},
@@ -622,7 +626,7 @@ export const useChat = create<ChatState>((set, get) => {
           const isHome = server === s.homeServer;
           set({
             ...(isHome
-              ? { me: event.d.user, remoteDms: event.d.remote_dms ?? [], privacy: event.d.privacy ?? null }
+              ? { me: event.d.user, remoteDms: event.d.remote_dms ?? [], privacy: event.d.privacy ?? null, savedOrder: event.d.guild_order?.map((g) => keyOf(g.server, g.id)) ?? null }
               : {}),
             meByServer: { ...s.meByServer, [server]: event.d.user },
             guilds,
@@ -906,6 +910,9 @@ export const useChat = create<ChatState>((set, get) => {
         }
         case "PRIVACY_UPDATE":
           if (server === s.homeServer) set({ privacy: event.d });
+          return;
+        case "GUILD_ORDER_UPDATE":
+          if (server === s.homeServer) set({ savedOrder: event.d.guilds.map((g) => keyOf(g.server, g.id)) });
           return;
         case "USER_UPDATE":
           set(withUser(s, server, event.d));

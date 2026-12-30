@@ -35,6 +35,10 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["rookla"] },
+      "mobile": [{ "scheme": ["rookla"], "host": "invite", "appLink": false }]
+    },
     "updater": {
       "pubkey": "",
       "requireSignedVersion": true

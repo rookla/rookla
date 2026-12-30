@@ -23,6 +23,7 @@
     "error": "Fehler"
   },
   "auth": {
+    "guildInvite": "Du wurdest in eine Community eingeladen. Melde dich an oder erstelle ein Konto, um beizutreten.",
     "replacedTitle": "Mit anderem Konto angemeldet",
     "replaced": "In einem anderen Tab dieses Browsers wurde ein anderes Konto angemeldet. Dieser Tab nutzt jetzt ebenfalls dieses Konto.",
     "server": "Server",
@@ -148,6 +149,7 @@
     },
     "joinGuild": {
       "title": "Community beitreten",
+      "openInApp": "In der Rookla-App öffnen",
       "code": "Einladung",
       "placeholder": "code@chat.example.org",
       "preview_one": "{{name}} · {{count}} Mitglied",
@@ -174,6 +176,8 @@
     },
     "invite": {
       "title": "Leute zu {{name}} einladen",
+      "link": "Link (öffnet sich im Browser)",
+      "code": "Code für „Community beitreten“ in der App",
       "hint": "Teile diese Einladung. Sie funktioniert von jedem Server aus und ist 7 Tage gültig.",
       "generate": "Einladung erzeugen"
     },
@@ -253,6 +257,7 @@
     "channel_too_large": "Diese Unterhaltung hat zu viele Geräte für die Verschlüsselung (höchstens 200 in einem Kanal). Jemand muss sie erst verlassen oder sich auf einem Gerät abmelden.",
     "dm_not_allowed": "Diese Person nimmt keine Direktnachrichten von dir an.",
     "dm_blocked": "Hier können keine Nachrichten gesendet werden, solange einer von euch den anderen blockiert.",
+    "invalid_guild_order": "Diese Reihenfolge konnte nicht gespeichert werden.",
     "invalid_handle": "Das ist kein gültiger Benutzer-Handle.",
     "too_many_blocks": "Deine Blockierliste ist voll.",
     "file_too_large": "Die Datei ist zu groß.",

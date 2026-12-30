@@ -1,16 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { User } from "../api/types";
-import { useChat } from "../store/chat";
+import { useChat, type Key } from "../store/chat";
 import { memberColor } from "../roles";
 import { useGuildMembers, useMyIdAt } from "../store/hooks";
 import { useEnsureMembers } from "../store/members";
+import { isOpen, useChannelViewers, viewerTest } from "../store/viewers";
 import { MoreMembers } from "./MemberFilter";
 import { usePresence } from "../store/presence";
 import { keyOf } from "../store/chat";
 import { Modal } from "./common";
 import { Nameplate } from "./Decor";
+import type { Anchor } from "./Popover";
 import { PresenceAvatar } from "./Presence";
 import { ModerateMemberModal } from "./moderation/ModerateMemberModal";
 import { UserCard } from "./UserCard";
@@ -29,15 +31,29 @@ function MemberRow({ guildKey, user, className, children }: { guildKey: string; 
   );
 }
 
-/** The guild's members: the column on the right or, with `onClose`, an overlay for compact layouts. */
-export function MemberList({ guildId, onClose }: { guildId: string; onClose?: () => void }) {
+/** Large guilds: at most this many viewers of a private channel are looked up. */
+const VIEWERS_LOADED = 500;
+
+/**
+ * The members who see the open channel: the column on the right or, with
+ * `onClose`, an overlay for compact layouts.
+ */
+export function MemberList({
+  guildId,
+  channelKey,
+  onClose,
+}: {
+  guildId: string;
+  channelKey: Key | null;
+  onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const members = useGuildMembers(guildId);
   const guild = useChat((s) => s.guilds[guildId]);
   // My id differs per server, so compare against my id at this guild's server.
   const myId = useMyIdAt(guildId);
   const [target, setTarget] = useState<User | null>(null);
-  const [card, setCard] = useState<User | null>(null);
+  const [card, setCard] = useState<{ user: User; anchor: Anchor } | null>(null);
   const blocked = useChat((s) => s.privacy?.blocked);
   const statuses = usePresence((s) => s.statuses);
   // Large guilds: whoever is online is listed even if not paged in yet.
@@ -47,13 +63,16 @@ export function MemberList({ guildId, onClose }: { guildId: string; onClose?: ()
     .map((k) => k.slice(server.length + 1))
     .sort();
   useEnsureMembers(guild ? guildId : null, onlineIds);
+  const viewers = useChannelViewers(guildId, channelKey);
+  const sees = useMemo(() => viewerTest(viewers), [viewers]);
+  useEnsureMembers(guild ? guildId : null, viewers?.only?.slice(0, VIEWERS_LOADED) ?? []);
 
   if (!guild) return null;
   const { canKick, canBan } = moderation(guild, myId, { id: "" });
   // The server enforces the role hierarchy; here we only hide hopeless cases.
   const moderatable = (user: User) => moderation(guild, myId, user).allowed;
-  const sorted = (members ?? []).slice().sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
-  const total = Math.max(guild.member_count ?? 0, sorted.length);
+  const sorted = (members ?? []).filter((m) => sees(m.user.id)).sort((a, b) => a.user.display_name.localeCompare(b.user.display_name));
+  const total = Math.max(viewers && !isOpen(viewers) ? viewers.count : (guild.member_count ?? 0), sorted.length);
   const isOnline = (userId: string) => !!statuses[keyOf(guild.server, userId)];
   const groups = [
     { id: "online", list: sorted.filter((m) => isOnline(m.user.id)) },
@@ -82,7 +101,7 @@ export function MemberList({ guildId, onClose }: { guildId: string; onClose?: ()
               return (
                 <MemberRow key={m.user.id} guildKey={guildId} user={m.user} className={`has-nameplate ${isOnline(m.user.id) ? "" : "member-offline"}`}>
                   <Nameplate user={m.user} />
-                  <button type="button" className="member-open" onClick={() => setCard(m.user)}>
+                  <button type="button" className="member-open" onClick={(e) => setCard({ user: m.user, anchor: e.currentTarget.getBoundingClientRect() })}>
                     <PresenceAvatar server={guild.server} name={m.user.display_name} user={m.user} size={28} />
                     <div>
                       <div className="user-name">
@@ -115,12 +134,13 @@ export function MemberList({ guildId, onClose }: { guildId: string; onClose?: ()
       <MoreMembers guildKey={guildId} loaded={sorted.length} total={total} />
       {card && (
         <UserCard
-          user={card}
+          user={card.user}
+          anchor={card.anchor}
           onClose={() => setCard(null)}
           onModerate={
-            moderatable(card)
+            moderatable(card.user)
               ? () => {
-                  setTarget(card);
+                  setTarget(card.user);
                   setCard(null);
                 }
               : undefined

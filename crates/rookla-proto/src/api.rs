@@ -53,6 +53,8 @@ pub mod limits {
     pub const MEMBER_LIST_FULL_MAX: u64 = 1000;
     pub const MEMBER_SEARCH_MAX: i64 = 25;
     pub const MEMBER_LOOKUP_MAX: usize = 100;
+    /// Guilds in a user's saved order.
+    pub const GUILD_ORDER_MAX: usize = 1000;
     /// Self-written profile text.
     pub const BIO_MAX: usize = 500;
     pub const DECORATION_NAME_MAX: usize = 40;
@@ -66,6 +68,36 @@ pub mod limits {
 }
 
 // ---------------------------------------------------------------- models
+
+/// A guild on any server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GuildRef {
+    pub server: String,
+    pub id: Snowflake,
+}
+
+/// `PUT /users/@me/guild-order`, also sent as `GUILD_ORDER_UPDATE`: the
+/// order the user gave their guilds, kept at their home server. Guilds that
+/// aren't in it come last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildOrder {
+    pub guilds: Vec<GuildRef>,
+}
+
+/// `GET /channels/{id}/viewers`: which members of the guild can see the
+/// channel. Without `only` and `except`, everyone, whoever joins; otherwise
+/// the shorter of the two lists is given (`except` may be empty: all of them
+/// see it, but a new member might not).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelViewers {
+    pub count: u64,
+    /// Exactly these members see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<Snowflake>>,
+    /// Everyone but these members sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Vec<Snowflake>>,
+}
 
 /// The part of a user's profile they write and design themselves, shown on
 /// their user card. Lives at the home server: `GET /profiles?handle=` there

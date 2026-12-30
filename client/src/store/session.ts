@@ -23,6 +23,7 @@ import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { forgetPushDevice } from "./push";
 import { clearClosedRemoteDms, trackRemoteDms } from "./remoteDms";
 import { useTyping } from "./typing";
+import { forgetViewers, recordViewerEvent } from "./viewers";
 import { followVoiceMove } from "./voice";
 import { applyLocalMentions, clearLocalMentions, decryptUnread, forgetLocalMention, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
 
@@ -220,6 +221,7 @@ export const useSession = create<SessionState>((set, get) => {
     const reloadAgain = guildToReloadAgain(server, event);
     chat.apply(event, server);
     recordMemberEvent(server, event);
+    recordViewerEvent(server, event);
     if (event.t === "READY") membersAfterReady(server);
     trackRemoteDms(api, server, event);
     if (event.t === "READY") cancelGuildReloads(server);
@@ -339,6 +341,7 @@ export const useSession = create<SessionState>((set, get) => {
     get().gateways[server]?.stop();
     useChat.getState().dropServer(server);
     forgetMembers(server);
+    forgetViewers(server);
     set((s) => {
       const { [server]: _c, ...clients } = s.clients;
       const { [server]: _g, ...gateways } = s.gateways;
@@ -489,7 +492,10 @@ export const useSession = create<SessionState>((set, get) => {
     clearComposers();
     clearFiles();
     clearDecorationImages();
-    for (const server of Object.keys(clients)) forgetMembers(server);
+    for (const server of Object.keys(clients)) {
+      forgetMembers(server);
+      forgetViewers(server);
+    }
     useChat.getState().reset();
     set({ api: null, clients: {}, gateways: {}, statuses: {}, status: "closed", remoteFailures: {} });
     if (next) {

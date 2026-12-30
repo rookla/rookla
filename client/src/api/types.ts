@@ -444,6 +444,8 @@ export type ServerEvent =
         remote_dms?: RemoteDm[];
         /** Only from the home server. */
         privacy?: PrivacySettings;
+        /** My order of the guild rail; only from the home server (missing: too old for it). */
+        guild_order?: GuildRef[];
         read_states?: ReadState[];
         notification_settings?: NotificationSetting[];
         /** DM partners and me, if not offline. */
@@ -487,9 +489,26 @@ export type ServerEvent =
   | { t: "VOICE_MOVE"; d: { guild_id: Id; from_channel_id: Id; channel_id: Id; voice: VoiceJoinResponse } }
   | { t: "PUSH_UNDELIVERED"; d: { event: "message" | "call"; channel_id: Id; message_id?: Id | null } }
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
+  | { t: "GUILD_ORDER_UPDATE"; d: { guilds: GuildRef[] } }
   | { t: "DEVICES_UPDATE" }
   | { t: "USER_UPDATE"; d: User }
   | { t: "PRESENCE_UPDATE"; d: Presence };
+
+/** A guild on any server. */
+export interface GuildRef {
+  server: string;
+  id: Id;
+}
+
+/**
+ * Which members see a channel: exactly `only`, or everyone but `except`.
+ * Without either, everyone does and new members will too.
+ */
+export interface ChannelViewers {
+  count: number;
+  only?: Id[];
+  except?: Id[];
+}
 
 /** The user's read position in one channel. */
 export interface ReadState {

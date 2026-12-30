@@ -11,6 +11,7 @@ pub mod data;
 pub mod decorations;
 pub mod e2ee;
 pub mod guild_icons;
+pub mod guild_order;
 pub mod guilds;
 mod image_cache;
 mod invites;
@@ -80,6 +81,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/users/@me/privacy",
             get(privacy::get).patch(privacy::update),
         )
+        .route("/users/@me/guild-order", put(guild_order::update))
         .route(
             "/users/@me/blocks/{handle}",
             put(privacy::block).delete(privacy::unblock),
@@ -117,6 +119,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/guilds/{guild_id}/members/{user_id}/voice/move",
             post(crate::voice::move_member),
+        )
+        .route(
+            "/channels/{channel_id}/viewers",
+            get(guilds::channel_viewers),
         )
         .route("/channels/{channel_id}/voice", post(crate::voice::join))
         .route(

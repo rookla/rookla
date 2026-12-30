@@ -675,3 +675,65 @@ async fn simultaneous_icons_keep_the_current_file(db: PgPool) {
         assert_eq!(res.status(), StatusCode::OK);
     }
 }
+
+/// The order of the guild rail follows the user to all their devices.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn guild_order_is_saved_and_synced(db: PgPool) {
+    let (srv, _alice, bob, carol, guild) = setup(db.clone()).await;
+    let gid = guild.guild.id.to_string();
+    let path = "/users/@me/guild-order";
+    let put = |body: Value| srv.call(Method::PUT, path, Some(&bob.token), Some(body));
+    let mut ws = connect(&srv, &bob.token).await;
+    let mut other = connect(&srv, &carol.token).await;
+
+    // Guilds of other servers can be in it; duplicates are dropped.
+    let (status, body) = put(json!({"guilds": [
+        {"server": "Chat.Example.org", "id": "42"},
+        {"server": "chat.example.org", "id": "42"},
+        {"server": "127.0.0.1:1", "id": gid},
+    ]}))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = json!([
+        {"server": "chat.example.org", "id": "42"},
+        {"server": "127.0.0.1:1", "id": gid},
+    ]);
+    assert_eq!(body["guilds"], saved);
+    let ev = next_event(&mut ws).await;
+    assert_eq!(ev["t"], "GUILD_ORDER_UPDATE");
+    assert_eq!(ev["d"]["guilds"], saved);
+
+    // Bad input changes nothing.
+    for bad in [
+        json!({"guilds": [{"server": "a b", "id": "1"}]}),
+        json!({"guilds": vec![json!({"server": "a.example", "id": "1"}); 1001]}),
+    ] {
+        assert_eq!(put(bad).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    // The next connection starts with it.
+    let (mut again, _) = tokio_tungstenite::connect_async(srv.ws_url())
+        .await
+        .unwrap();
+    again
+        .send(Ws::text(
+            json!({"op":"identify","d":{"token": bob.token}}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let ready = next_event(&mut again).await;
+    assert_eq!(ready["d"]["guild_order"], saved);
+
+    // Nobody else is told.
+    let quiet = tokio::time::timeout(Duration::from_millis(300), next_event(&mut other)).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+
+    // Users of other servers keep theirs at home.
+    sqlx::query("UPDATE users SET home_server = 'b.example' WHERE username = 'bob'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (status, body) = put(json!({"guilds": []})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "remote_user");
+}

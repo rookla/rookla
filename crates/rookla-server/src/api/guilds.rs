@@ -6,14 +6,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use rookla_proto::api::{
-    limits, CreateGuildRequest, Guild, GuildDetail, Member, MemberQuery, PageQuery, PublicGuild,
-    PublicGuildQuery, UpdateGuildRequest,
+    limits, ChannelViewers, CreateGuildRequest, Guild, GuildDetail, Member, MemberQuery, PageQuery,
+    PublicGuild, PublicGuildQuery, UpdateGuildRequest,
 };
 use rookla_proto::gateway::ServerEvent;
 use rookla_proto::moderation::PublicDirectorySettings;
 use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 
+use super::perms::GuildSnapshot;
 use super::{
     guild_access, load_guild_detail, load_member, GuildRow, MemberRow, GUILD_COLUMNS, KIND_TEXT,
     MEMBER_GROUP, MEMBER_SELECT,
@@ -479,6 +480,44 @@ pub async fn members(
     Ok(Json(
         rows.into_iter().map(|r| state.member_from_row(r)).collect(),
     ))
+}
+
+/// `GET /channels/{id}/viewers`: which members can see a guild channel (for
+/// the member list). Clients can't work it out: they don't know the
+/// overwrites unless they may edit them.
+pub async fn channel_viewers(
+    State(state): State<Arc<AppState>>,
+    AuthUser(me): AuthUser,
+    Path(channel_id): Path<Snowflake>,
+) -> ApiResult<Json<ChannelViewers>> {
+    let (row, access) = super::channel_access(&state, channel_id, me).await?;
+    let super::ChannelAccess::Guild { guild_id, .. } = access else {
+        return Err(ApiError::not_found("channel"));
+    };
+    let snapshot = GuildSnapshot::load(&state.db, guild_id).await?;
+    if snapshot.all_can_view(row.id) {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE guild_id = $1")
+            .bind(db_id(guild_id))
+            .fetch_one(&state.db)
+            .await?;
+        return Ok(Json(ChannelViewers {
+            count: count as u64,
+            only: None,
+            except: None,
+        }));
+    }
+    let (viewers, others): (Vec<_>, Vec<_>) = super::perms::members_with_roles(&state.db, guild_id)
+        .await?
+        .into_iter()
+        .partition(|(user, roles)| snapshot.can_view(row.id, sf(*user), roles.clone()));
+    let ids = |list: &[(i64, Vec<i64>)]| Some(list.iter().map(|(user, _)| sf(*user)).collect());
+    let except = viewers.len() > others.len();
+    Ok(Json(ChannelViewers {
+        count: viewers.len() as u64,
+        only: if except { None } else { ids(&viewers) },
+        // Also when it is empty: the next member may not see the channel.
+        except: if except { ids(&others) } else { None },
+    }))
 }
 
 pub async fn leave(

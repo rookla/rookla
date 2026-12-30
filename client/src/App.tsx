@@ -8,9 +8,11 @@ import { OwnDeviceAlert } from "./components/e2ee/OwnDeviceAlert";
 import { GuildRail } from "./components/GuildRail";
 import { GlobalContextMenu } from "./components/Menu";
 import { MemberList } from "./components/MemberList";
+import { JoinGuildModal } from "./components/modals/GuildModals";
 import { Sidebar } from "./components/Sidebar";
 import { IncomingCalls, VoiceView, useVoiceLifecycle } from "./components/voice/Voice";
 import { useChat } from "./store/chat";
+import { clearInviteLink, useInviteLink } from "./store/inviteLinks";
 import { closeMembers, showContent, showNav, usePane } from "./store/mobile";
 import { useReadTracking } from "./store/notifications";
 import { usePushSetup } from "./store/push";
@@ -64,6 +66,7 @@ function Shell() {
   const opened = useChat((s) => s.opened);
   const pane = usePane((s) => s.pane);
   const membersOpen = usePane((s) => s.members);
+  const invite = useInviteLink((s) => s.invite);
   useVoiceLifecycle();
   useReadTracking();
   usePushSetup();
@@ -102,8 +105,9 @@ function Shell() {
         <ChatView key={channelId ?? "none"} />
       )}
       {/* Keyed: a dialog opened there must not move on to the next guild. */}
-      {guildId !== "@me" && <MemberList key={guildId} guildId={guildId} />}
-      {guildId !== "@me" && membersOpen && <MemberList key={`${guildId} drawer`} guildId={guildId} onClose={closeMembers} />}
+      {guildId !== "@me" && <MemberList key={guildId} guildId={guildId} channelKey={channelId} />}
+      {guildId !== "@me" && membersOpen && <MemberList key={`${guildId} drawer`} guildId={guildId} channelKey={channelId} onClose={closeMembers} />}
+      {invite && <JoinGuildModal key={invite} link={invite} onClose={clearInviteLink} />}
       <OwnDeviceAlert />
       <IncomingCalls />
     </div>

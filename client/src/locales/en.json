@@ -23,6 +23,7 @@
     "error": "Error"
   },
   "auth": {
+    "guildInvite": "You've been invited to a community. Sign in or create an account to join it.",
     "replacedTitle": "Signed in with another account",
     "replaced": "Another tab of this browser signed in with a different account. This tab now uses that account too.",
     "server": "Server",
@@ -148,6 +149,7 @@
     },
     "joinGuild": {
       "title": "Join a community",
+      "openInApp": "Open in the Rookla app",
       "code": "Invite",
       "placeholder": "code@chat.example.org",
       "preview_one": "{{name}} · {{count}} member",
@@ -174,6 +176,8 @@
     },
     "invite": {
       "title": "Invite people to {{name}}",
+      "link": "Link (opens in the browser)",
+      "code": "Code for “Join a community” in the app",
       "hint": "Share this invite. It works from any server and is valid for 7 days.",
       "generate": "Generate invite"
     },
@@ -253,6 +257,7 @@
     "channel_too_large": "This conversation has too many devices for encryption (at most 200 in a channel). Someone has to leave or sign out of a device first.",
     "dm_not_allowed": "This person doesn't accept direct messages from you.",
     "dm_blocked": "Messages can't be sent here while one of you blocks the other.",
+    "invalid_guild_order": "That order couldn't be saved.",
     "invalid_handle": "That is not a valid user handle.",
     "too_many_blocks": "Your block list is full.",
     "file_too_large": "The file is too large.",

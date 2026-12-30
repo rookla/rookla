@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatInvite, parseInvite } from "./invites";
+import { formatInvite, inviteAppLink, inviteLink, parseInvite } from "./invites";
 
 describe("invite references", () => {
   const home = "home.example";
@@ -25,6 +25,21 @@ describe("invite references", () => {
       code: "abc",
       server: "chat.example.org",
     });
+  });
+
+  it("accepts links that name the server", () => {
+    const ref = { code: "a_b-1", server: "chat.example.org:8443" };
+    expect(parseInvite(inviteLink(ref.code, ref.server, "https://app.example.org"), home)).toEqual(ref);
+    expect(parseInvite(inviteAppLink(formatInvite(ref.code, ref.server)), home)).toEqual(ref);
+    // Some systems encode the @ or add a slash.
+    expect(parseInvite("rookla://invite/abc%40chat.example.org/", home)).toEqual({ code: "abc", server: "chat.example.org" });
+  });
+
+  it("rejects other app links", () => {
+    expect(parseInvite("rookla://settings/abc@chat.example.org", home)).toBeNull();
+    expect(parseInvite("rookla://invite/a/b@chat.example.org", home)).toBeNull();
+    // A bare code names no server when there is no home server.
+    expect(parseInvite("rookla://invite/abc", "")).toBeNull();
   });
 
   it("rejects garbage", () => {

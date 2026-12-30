@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
@@ -56,6 +57,7 @@ import { FormattingHelp } from "./FormattingHelp";
 import { LinkPreviews } from "./Markdown";
 import { MentionTextarea, MessageText } from "./MentionInput";
 import { NotificationSettingsModal } from "./NotificationSettings";
+import type { Anchor } from "./Popover";
 import { SearchModal } from "./SearchModal";
 import { dmTitle } from "./Sidebar";
 import { CallButton, DmCall } from "./voice/Voice";
@@ -159,7 +161,7 @@ function SystemMessageItem({
 }) {
   const { t, i18n } = useTranslation();
   const api = useApi();
-  const [card, setCard] = useState(false);
+  const [card, setCard] = useState<Anchor | null>(null);
   const authorMenu = useContextMenu();
   const guildKey = channel.guild_id ? keyOf(channel.server, channel.guild_id) : undefined;
   const fmt = new Intl.DateTimeFormat(i18n.resolvedLanguage, { dateStyle: "short", timeStyle: "short" });
@@ -168,7 +170,7 @@ function SystemMessageItem({
     type: "button" as const,
     className: "author",
     title: message.author.handle,
-    onClick: () => setCard(true),
+    onClick: (e: ReactMouseEvent) => setCard(e.currentTarget.getBoundingClientRect()),
     onContextMenu: authorMenu.onContextMenu,
   };
 
@@ -222,7 +224,7 @@ function SystemMessageItem({
           </button>
         </div>
       )}
-      {card && <UserCard user={message.author} onClose={() => setCard(false)} />}
+      {card && <UserCard user={message.author} anchor={card} onClose={() => setCard(null)} />}
       {authorMenu.at && (
         <UserMenu user={message.author} guildKey={guildKey} at={authorMenu.at} onDone={authorMenu.close} />
       )}
@@ -262,7 +264,7 @@ function MessageItem({
   const encrypted = !!message.encrypted;
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
-  const [card, setCard] = useState(false);
+  const [card, setCard] = useState<Anchor | null>(null);
   const [reveal, setReveal] = useState(false);
   const authorMenu = useContextMenu();
   const [menu, setMenu] = useState<(Point & { target: NativeTarget }) | null>(null);
@@ -383,7 +385,7 @@ function MessageItem({
               className="author"
               title={message.author.handle}
               style={{ color: authorColor }}
-              onClick={() => setCard(true)}
+              onClick={(e) => setCard(e.currentTarget.getBoundingClientRect())}
               onContextMenu={authorMenu.onContextMenu}
             >
               {message.author.display_name}
@@ -458,7 +460,7 @@ function MessageItem({
           )}
         </div>
       )}
-      {card && <UserCard user={message.author} onClose={() => setCard(false)} />}
+      {card && <UserCard user={message.author} anchor={card} onClose={() => setCard(null)} />}
       {authorMenu.at && (
         <UserMenu user={message.author} guildKey={guildKey} at={authorMenu.at} onDone={authorMenu.close} />
       )}

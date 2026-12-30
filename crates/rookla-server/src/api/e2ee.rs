@@ -791,18 +791,7 @@ pub async fn channel_viewers(
     guild_id: Snowflake,
     channel_id: i64,
 ) -> ApiResult<Vec<Snowflake>> {
-    // Two queries for all members instead of two per member.
-    let members: Vec<(i64, Vec<i64>)> = sqlx::query_as(
-        "SELECT m.user_id,
-                COALESCE(array_agg(mr.role_id) FILTER (WHERE mr.role_id IS NOT NULL), '{}')
-         FROM members m
-         LEFT JOIN member_roles mr ON mr.guild_id = m.guild_id AND mr.user_id = m.user_id
-         WHERE m.guild_id = $1
-         GROUP BY m.user_id",
-    )
-    .bind(db_id(guild_id))
-    .fetch_all(&state.db)
-    .await?;
+    let members = super::perms::members_with_roles(&state.db, guild_id).await?;
     let snapshot = super::perms::GuildSnapshot::load(&state.db, guild_id).await?;
     Ok(members
         .into_iter()
