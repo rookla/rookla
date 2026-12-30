@@ -10,13 +10,14 @@ use pasetors::claims::{Claims, ClaimsValidationRules};
 use pasetors::keys::AsymmetricPublicKey;
 use pasetors::token::UntrustedToken;
 use pasetors::version4::V4;
-use pasetors::{public, Public};
+use pasetors::Public;
 use rookla_proto::federation::{FEDERATION_TOKEN_MAX_TTL_SECS, FEDERATION_TOKEN_PURPOSE};
 use rookla_proto::user_id::validate_server_name;
 use rookla_proto::UserId;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use crate::auth::tokens::verify_claims;
 use crate::error::{validate_text, ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -108,17 +109,13 @@ pub async fn verify(state: &AppState, token: &str) -> ApiResult<Verified> {
     let mut rules = ClaimsValidationRules::new();
     rules.validate_issuer_with(&issuer);
     rules.validate_audience_with(&state.config.server_name);
-    let trusted = public::verify(
+    let claims = verify_claims(
         &public_key,
         &untrusted,
         &rules,
-        None,
-        Some(FEDERATION_TOKEN_PURPOSE.as_bytes()),
+        FEDERATION_TOKEN_PURPOSE.as_bytes(),
     )
-    .map_err(|_| invalid("signature or claims invalid"))?;
-    let claims = trusted
-        .payload_claims()
-        .ok_or_else(|| invalid("missing claims"))?;
+    .ok_or_else(|| invalid("signature or claims invalid"))?;
 
     let str_claim = |name: &str| claims.get_claim(name).and_then(|v| v.as_str());
     let expires_at = str_claim("exp")

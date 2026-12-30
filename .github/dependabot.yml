@@ -16,6 +16,12 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
+    ignore:
+      # OpenMLS 0.10 can't read groups and keys of our post-quantum
+      # ciphersuite from 0.9: it needs a migration, not a version bump
+      # (docs/open-points.html, "OpenMLS upgrade").
+      - dependency-name: "openmls*"
+        update-types: [version-update:semver-minor, version-update:semver-major]
 
   - package-ecosystem: npm
     directories:

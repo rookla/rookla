@@ -17,8 +17,8 @@ use ed25519_dalek::SigningKey;
 use pasetors::claims::{Claims, ClaimsValidationRules};
 use pasetors::keys::{AsymmetricPublicKey, AsymmetricSecretKey};
 use pasetors::token::UntrustedToken;
-use pasetors::version4::V4;
-use pasetors::{public, Public};
+use pasetors::version4::{PublicToken, V4};
+use pasetors::Public;
 use rookla_proto::Snowflake;
 use sha2::{Digest, Sha256};
 
@@ -61,8 +61,7 @@ impl TokenService {
             .and_then(|()| claims.audience(&self.server_name))
             .and_then(|()| claims.subject(&user_id.to_string()))
             .map_err(|e| anyhow!("claims: {e}"))?;
-        public::sign(&self.secret, &claims, None, Some(ACCESS_PURPOSE))
-            .map_err(|e| anyhow!("signing failed: {e}"))
+        self.sign(&claims, ACCESS_PURPOSE)
     }
 
     /// Issues an access token bound to a session (refresh token family), so
@@ -76,8 +75,7 @@ impl TokenService {
             .and_then(|()| claims.subject(&user_id.to_string()))
             .and_then(|()| claims.add_additional("sid", session.to_string()))
             .map_err(|e| anyhow!("claims: {e}"))?;
-        public::sign(&self.secret, &claims, None, Some(ACCESS_PURPOSE))
-            .map_err(|e| anyhow!("signing failed: {e}"))
+        self.sign(&claims, ACCESS_PURPOSE)
     }
 
     /// Verifies an access token and returns its user and session.
@@ -86,9 +84,7 @@ impl TokenService {
         let mut rules = ClaimsValidationRules::new();
         rules.validate_issuer_with(&self.server_name);
         rules.validate_audience_with(&self.server_name);
-        let trusted =
-            public::verify(&self.public, &untrusted, &rules, None, Some(ACCESS_PURPOSE)).ok()?;
-        let claims = trusted.payload_claims()?;
+        let claims = verify_claims(&self.public, &untrusted, &rules, ACCESS_PURPOSE)?;
         let user_id = claims.get_claim("sub")?.as_str()?.parse().ok()?;
         let session_id = claims
             .get_claim("sid")
@@ -130,9 +126,7 @@ impl TokenService {
         let mut rules = ClaimsValidationRules::new();
         rules.validate_issuer_with(&self.server_name);
         rules.validate_audience_with(&self.server_name);
-        let trusted =
-            public::verify(&self.public, &untrusted, &rules, None, Some(MEDIA_PURPOSE)).ok()?;
-        let claims = trusted.payload_claims()?;
+        let claims = verify_claims(&self.public, &untrusted, &rules, MEDIA_PURPOSE)?;
         let att: Snowflake = claims.get_claim("att")?.as_str()?.parse().ok()?;
         if att != attachment {
             return None;
@@ -148,7 +142,9 @@ impl TokenService {
 
     /// Signs arbitrary claims for another token purpose (e.g. federation).
     pub(crate) fn sign(&self, claims: &Claims, purpose: &[u8]) -> Result<String> {
-        public::sign(&self.secret, claims, None, Some(purpose))
+        claims
+            .to_string()
+            .and_then(|message| PublicToken::sign(&self.secret, &message, None, Some(purpose)))
             .map_err(|e| anyhow!("signing failed: {e}"))
     }
 
@@ -158,15 +154,24 @@ impl TokenService {
         let mut rules = ClaimsValidationRules::new();
         rules.validate_issuer_with(&self.server_name);
         rules.validate_audience_with(&self.server_name);
-        let trusted =
-            public::verify(&self.public, &untrusted, &rules, None, Some(ACCESS_PURPOSE)).ok()?;
-        trusted
-            .payload_claims()?
-            .get_claim("sub")?
-            .as_str()?
-            .parse()
-            .ok()
+        let claims = verify_claims(&self.public, &untrusted, &rules, ACCESS_PURPOSE)?;
+        claims.get_claim("sub")?.as_str()?.parse().ok()
     }
+}
+
+/// Verifies a token's signature and purpose, then its claims (including the
+/// expiry). Rookla's tokens are PASETO v4 on the wire, so this names the
+/// version instead of using the `pasetors::public` default, which moves on.
+pub(crate) fn verify_claims(
+    key: &AsymmetricPublicKey<V4>,
+    token: &UntrustedToken<Public, V4>,
+    rules: &ClaimsValidationRules,
+    purpose: &[u8],
+) -> Option<Claims> {
+    let trusted = PublicToken::verify(key, token, None, Some(purpose)).ok()?;
+    let claims = Claims::from_string(trusted.payload()).ok()?;
+    rules.validate_claims(&claims).ok()?;
+    Some(claims)
 }
 
 /// Verified contents of an access token.
@@ -215,6 +220,30 @@ mod tests {
         assert_eq!(b.verify_access(&token), None);
         assert_eq!(a.verify_access("v4.public.garbage"), None);
         assert_eq!(a.verify_access(""), None);
+    }
+
+    #[test]
+    fn rejects_expired_tokens_and_other_purposes() {
+        let svc = service("a.example");
+        let sign = |claims: &Claims, purpose| svc.sign(claims, purpose).unwrap();
+        let mut claims = Claims::new_expires_in(&ACCESS_TOKEN_TTL).unwrap();
+        claims.issuer("a.example").unwrap();
+        claims.audience("a.example").unwrap();
+        claims.subject("42").unwrap();
+        let valid = sign(&claims, ACCESS_PURPOSE);
+        assert_eq!(svc.verify_access(&valid), Some(Snowflake(42)));
+        assert_eq!(svc.verify_access(&sign(&claims, MEDIA_PURPOSE)), None);
+
+        for claim in ["iat", "nbf"] {
+            claims.remove_claim(claim);
+        }
+        claims.issued_at("2020-01-01T00:00:00Z").unwrap();
+        claims.not_before("2020-01-01T00:00:00Z").unwrap();
+        claims.expiration("2020-01-01T00:15:00Z").unwrap();
+        assert_eq!(svc.verify_access(&sign(&claims, ACCESS_PURPOSE)), None);
+        // A token without an expiry must not count as valid forever.
+        claims.non_expiring();
+        assert_eq!(svc.verify_access(&sign(&claims, ACCESS_PURPOSE)), None);
     }
 
     #[test]
