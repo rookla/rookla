@@ -45,6 +45,8 @@ import { applyMe, myProfile, rememberProfile } from "../../store/profiles";
 import { Avatar, onTabListKey } from "../common";
 import { DecorationPicture, Nameplate } from "../Decor";
 import { confirmDialog } from "../dialogs";
+import { ReviewBadge } from "../ReviewBadge";
+import { useDecorationReviews } from "../../store/reviews";
 import { ProfileCard } from "../ProfileCard";
 import { ReportDecoration } from "../ReportDecoration";
 import { useAction } from "../useAction";
@@ -678,6 +680,7 @@ export function Decorations({ api }: { api: ApiClient }) {
   const me = useChat((s) => s.me);
   const hideOthers = useDecorationPrefs((s) => s.hideOthers);
   const [tab, setTab] = useState<SubTab>("gallery");
+  const reviews = useDecorationReviews();
   const [mine, setMine] = useState<MyDecorations | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const { error, run } = useAction();
@@ -720,7 +723,7 @@ export function Decorations({ api }: { api: ApiClient }) {
             onClick={() => setTab(id)}
           >
             {t(`decorations.tabs.${id}`)}
-            {id === "review" && !!mine?.open_reviews && <span className="badge">{mine.open_reviews}</span>}
+            {id === "review" && <ReviewBadge count={reviews} />}
           </button>
         ))}
       </div>

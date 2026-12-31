@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::{Method, StatusCode};
 use rookla_proto::api::{GuildDetail, Invite, Message, Role, TokenResponse};
 use rookla_proto::moderation::{
-    AdminGuild, AdminOverview, AdminUser, AuditLogEntry, Ban, Report, ReportStatus,
+    AdminGuild, AdminOverview, AdminUser, AuditLogEntry, Ban, OpenReviews, Report, ReportStatus,
 };
 use rookla_proto::Permissions;
 use rookla_server::ratelimit::Rule;
@@ -2440,4 +2440,134 @@ async fn reporting_needs_the_right_to_read(db: PgPool) {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}
+
+/// How many `REVIEWS_UPDATE` a connection got before the message `until`.
+async fn review_updates(ws: &mut Socket, until: &Message) -> usize {
+    let mut updates = 0;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for event")
+            .unwrap()
+            .unwrap();
+        let Ws::Text(text) = msg else { continue };
+        let event: Value = serde_json::from_str(&text).unwrap();
+        if event["t"] == "REVIEWS_UPDATE" {
+            assert!(
+                event["d"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|k| k == "guild_id"),
+                "internal fields stay on the server: {event}"
+            );
+            updates += 1;
+        }
+        if event["t"] == "MESSAGE_CREATE" && event["d"]["id"] == until.id.to_string() {
+            return updates;
+        }
+    }
+}
+
+/// Everyone sees how many reports wait for them and hears about changes;
+/// nobody else learns that something was reported.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn open_reviews_are_counted_and_announced(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let carol = srv.register("carol").await;
+    let g = guild_with_members(&srv, &alice, &[&bob, &carol, &admin]).await;
+    let mods = role(&srv, &alice, &g.id, "mods", Permissions::MANAGE_MESSAGES).await;
+    assign(&srv, &alice, &g.id, &bob, &mods).await;
+
+    let counts = |who: &Session| {
+        let (srv, token) = (&srv, who.token.clone());
+        async move {
+            let open: OpenReviews = srv
+                .ok(
+                    Method::GET,
+                    "/users/@me/reviews",
+                    &token,
+                    None,
+                    StatusCode::OK,
+                )
+                .await;
+            assert_eq!(open.decorations, 0);
+            (
+                open.guilds.iter().map(|g| g.reports).sum::<u64>(),
+                open.reports,
+            )
+        }
+    };
+    let report = |message: Message| {
+        let (srv, token, channel) = (&srv, carol.token.clone(), g.general.clone());
+        async move {
+            let path = format!("/channels/{channel}/messages/{}/report", message.id);
+            let body = json!({"category": "spam"});
+            srv.ok::<Report>(Method::POST, &path, &token, Some(body), StatusCode::CREATED)
+                .await
+        }
+    };
+    let by_alice = send(&srv, &alice, &g.general, "spam").await;
+    let by_bob = send(&srv, &bob, &g.general, "rude").await;
+    let mut sockets = Vec::new();
+    for who in [&alice, &bob, &carol, &admin] {
+        sockets.push(connect(&srv, &who.token).await);
+    }
+
+    let normal = report(by_alice).await;
+    let about_bob = report(by_bob).await;
+    assert_eq!(counts(&alice).await, (2, 0));
+    assert_eq!(counts(&bob).await, (1, 0), "not the one about himself");
+    assert_eq!(counts(&carol).await, (0, 0));
+    assert_eq!(counts(&admin).await, (0, 0), "not escalated");
+    let mark = send(&srv, &alice, &g.general, "one").await;
+    let mut updates = Vec::new();
+    for ws in &mut sockets {
+        updates.push(review_updates(ws, &mark).await);
+    }
+    assert_eq!(updates, [2, 1, 0, 0]);
+
+    let path = |r: &Report, action: &str| format!("/guilds/{}/reports/{}/{action}", g.id, r.id);
+    let _: Report = srv
+        .ok(
+            Method::POST,
+            &path(&about_bob, "escalate"),
+            &alice.token,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(counts(&admin).await, (0, 1));
+    let body = json!({"status": "dismissed"});
+    let _: Report = srv
+        .ok(
+            Method::POST,
+            &path(&normal, "resolve"),
+            &bob.token,
+            Some(body.clone()),
+            StatusCode::OK,
+        )
+        .await;
+    let _: Report = srv
+        .ok(
+            Method::POST,
+            &format!("/admin/reports/{}/resolve", about_bob.id),
+            &admin.token,
+            Some(body),
+            StatusCode::OK,
+        )
+        .await;
+    for who in [&alice, &bob, &carol, &admin] {
+        assert_eq!(counts(who).await, (0, 0));
+    }
+    let mark = send(&srv, &alice, &g.general, "two").await;
+    let mut updates = Vec::new();
+    for ws in &mut sockets {
+        updates.push(review_updates(ws, &mark).await);
+    }
+    assert_eq!(updates, [3, 1, 0, 2]);
 }

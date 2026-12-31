@@ -24,6 +24,7 @@ pub mod privacy;
 pub mod profiles;
 pub mod read_states;
 pub mod reports;
+pub mod reviews;
 mod roles;
 pub mod two_factor;
 pub mod unused_files;
@@ -69,6 +70,7 @@ pub fn router() -> Router<Arc<AppState>> {
             post(two_factor::regenerate_recovery_codes),
         )
         .route("/users/@me/reports", get(reports::mine))
+        .route("/users/@me/reviews", get(reviews::open))
         .route("/users/@me/attachments", get(attachments::own))
         .route("/users/@me/guilds", get(users::my_guilds))
         .route("/link-preview", get(crate::previews::preview))

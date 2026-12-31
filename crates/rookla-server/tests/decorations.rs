@@ -10,6 +10,7 @@ use rookla_proto::api::{
     TokenResponse, User, UserProfile,
 };
 use rookla_proto::federation::FederationTokenResponse;
+use rookla_proto::moderation::OpenReviews;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -579,4 +580,54 @@ async fn decorations_reach_other_servers(db: PgPool) {
         .call(Method::GET, "/decorations", Some(&at_b.access_token), None)
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Reviewers see how many decorations wait for them, without their own
+/// submissions, which someone else has to review.
+#[sqlx::test(migrator = "rookla_server::MIGRATOR")]
+async fn open_reviews_count_what_the_reviewer_can_decide(db: PgPool) {
+    let srv = spawn(db).await;
+    let admin = srv.register("admin").await;
+    let alice = srv.register("alice").await;
+    let bob = srv.register("bob").await;
+    let path = "/decorations/reviewers/alice";
+    assert_eq!(
+        status_of(&srv, &admin, Method::PUT, path, None).await,
+        StatusCode::OK
+    );
+    let own = upload(&srv, &alice, "frame", 1).await;
+    let other = upload(&srv, &bob, "frame", 2).await;
+    for (user, d) in [(&alice, &own), (&bob, &other)] {
+        let path = format!("/decorations/{}/submission", d.id);
+        assert_eq!(
+            status_of(&srv, user, Method::PUT, &path, None).await,
+            StatusCode::OK
+        );
+    }
+    let count = |who: &Session| {
+        let (srv, token) = (&srv, who.token.clone());
+        async move {
+            let open: OpenReviews = srv
+                .ok(
+                    Method::GET,
+                    "/users/@me/reviews",
+                    &token,
+                    None,
+                    StatusCode::OK,
+                )
+                .await;
+            open.decorations
+        }
+    };
+    assert_eq!(count(&admin).await, 2);
+    assert_eq!(count(&alice).await, 1);
+    assert_eq!(count(&bob).await, 0);
+    let path = format!("/decorations/{}/review", other.id);
+    let approve = Some(json!({"approve": true}));
+    assert_eq!(
+        status_of(&srv, &alice, Method::POST, &path, approve).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(count(&admin).await, 1);
+    assert_eq!(count(&alice).await, 0);
 }

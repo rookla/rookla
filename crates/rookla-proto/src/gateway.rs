@@ -219,6 +219,21 @@ pub enum ServerEvent {
     /// The user rearranged their guilds (home server only).
     GuildOrderUpdate(crate::api::GuildOrder),
 
+    /// The numbers of `GET /users/@me/reviews` may have changed. Sent only
+    /// to people who can decide about what changed.
+    ReviewsUpdate {
+        /// Set for a guild's reports.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guild_id: Option<Snowflake>,
+        /// Server-internal: the reported message's channel, if it still
+        /// exists. Only its moderators get the event.
+        #[serde(skip)]
+        channel_id: Option<Snowflake>,
+        /// Server-internal: the reported moderator, who must not notice.
+        #[serde(skip)]
+        hidden_from: Option<Snowflake>,
+    },
+
     /// A user's public profile (display name, avatar) changed. Sent to
     /// the user, to everyone sharing a guild with them and to DM partners.
     UserUpdate(User),

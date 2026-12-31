@@ -491,6 +491,8 @@ export type ServerEvent =
   | { t: "PRIVACY_UPDATE"; d: PrivacySettings }
   | { t: "GUILD_ORDER_UPDATE"; d: { guilds: GuildRef[] } }
   | { t: "DEVICES_UPDATE" }
+  /** `GET /users/@me/reviews` may have changed. */
+  | { t: "REVIEWS_UPDATE"; d: { guild_id?: Id } }
   | { t: "USER_UPDATE"; d: User }
   | { t: "PRESENCE_UPDATE"; d: Presence };
 

@@ -23,6 +23,7 @@ import { currentStatus, setPresenceBroadcast, usePresence } from "./presence";
 import { forgetPushDevice } from "./push";
 import { clearClosedRemoteDms, trackRemoteDms } from "./remoteDms";
 import { useTyping } from "./typing";
+import { forgetReviews, recordReviewEvent, refreshGuildReviews, resetReviews } from "./reviews";
 import { forgetViewers, recordViewerEvent } from "./viewers";
 import { followVoiceMove } from "./voice";
 import { applyLocalMentions, clearLocalMentions, decryptUnread, forgetLocalMention, notifyMessage, onEncryptedMessage, onPushUndelivered } from "./notifications";
@@ -222,6 +223,7 @@ export const useSession = create<SessionState>((set, get) => {
     chat.apply(event, server);
     recordMemberEvent(server, event);
     recordViewerEvent(server, event);
+    recordReviewEvent(api, server, event);
     if (event.t === "READY") membersAfterReady(server);
     trackRemoteDms(api, server, event);
     if (event.t === "READY") cancelGuildReloads(server);
@@ -268,6 +270,7 @@ export const useSession = create<SessionState>((set, get) => {
           : reloadAgain;
     if (guildId) {
       reloadGuild(api, server, guildId)
+        .then(() => refreshGuildReviews(api, keyOf(server, guildId)))
         // Without the new detail the sidebar and selection could show
         // channels I no longer see: reconnect for a fresh READY instead.
         .catch(() => get().gateways[server]?.resync());
@@ -342,6 +345,7 @@ export const useSession = create<SessionState>((set, get) => {
     useChat.getState().dropServer(server);
     forgetMembers(server);
     forgetViewers(server);
+    forgetReviews(server);
     set((s) => {
       const { [server]: _c, ...clients } = s.clients;
       const { [server]: _g, ...gateways } = s.gateways;
@@ -492,6 +496,7 @@ export const useSession = create<SessionState>((set, get) => {
     clearComposers();
     clearFiles();
     clearDecorationImages();
+    resetReviews();
     for (const server of Object.keys(clients)) {
       forgetMembers(server);
       forgetViewers(server);

@@ -1986,6 +1986,44 @@ button.author:hover {
   border-radius: 10px;
 }
 
+/* Reports and submissions waiting for the user's decision. */
+.review-badge {
+  display: inline-block;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.guild-name .review-badge,
+.user-info .review-badge {
+  margin-left: auto;
+}
+
+.guild-name .review-badge {
+  margin-right: 6px;
+}
+
+.rail-item .review-badge {
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  height: 20px;
+  min-width: 20px;
+  margin: 0;
+  border: 2px solid var(--rail);
+  line-height: 16px;
+}
+
 /* Dot on guilds with unread channels. */
 .rail-item.unread::before {
   content: "";

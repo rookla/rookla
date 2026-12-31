@@ -7,6 +7,8 @@ import { arrangeGuilds, saveGuildMove } from "../store/guildOrder";
 import { errorText } from "./common";
 import { alertDialog } from "./dialogs";
 import { GuildIcon } from "./GuildIcon";
+import { ReviewBadge } from "./ReviewBadge";
+import { useGuildReviews } from "../store/reviews";
 import { GuildMenuItems, GuildModals } from "./GuildMenu";
 import { ContextMenuHost, contextMenuPoint, MenuItem, useMenuHost, type Point } from "./Menu";
 import { CreateGuildModal, JoinGuildModal } from "./modals/GuildModals";
@@ -116,11 +118,13 @@ function GuildButton({
   const g = useChat((s) => s.guilds[guildKey]);
   const homeServer = useChat((s) => s.homeServer);
   const { unread, mentions } = useGuildUnread(guildKey);
+  const reviews = useGuildReviews(guildKey);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   if (!g) return null;
   const remote = g.server !== homeServer;
   const name = remote ? t("rail.remoteGuild", { name: g.name, server: g.server }) : g.name;
-  const label = unread ? `${name} (${t("unread.unread")})` : name;
+  const notes = [unread && t("unread.unread"), reviews > 0 && t("reviews.open", { count: reviews })].filter(Boolean);
+  const label = notes.length ? `${name} (${notes.join(", ")})` : name;
   // The menu lives outside the button so its clicks don't select the guild.
   return (
     <>
@@ -143,6 +147,7 @@ function GuildButton({
             {g.server.charAt(0).toUpperCase()}
           </span>
         )}
+        <ReviewBadge count={reviews} />
         <MentionBadge count={mentions} />
       </button>
       {menuAt && <GuildContextMenu guild={g} moves={moves} at={menuAt} onDone={() => setMenuAt(null)} />}

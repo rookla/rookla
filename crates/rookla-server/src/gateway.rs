@@ -537,6 +537,26 @@ impl Session {
                     Route::Skip
                 }
             }
+            // Only for those who handle the guild's reports.
+            ServerEvent::ReviewsUpdate {
+                guild_id: Some(guild_id),
+                channel_id,
+                hidden_from,
+            } if guild_topic => {
+                let moderates = |p: &Permissions| p.has(Permissions::MANAGE_MESSAGES);
+                let handles = match channel_id {
+                    Some(id) => self.channels.get(id).is_some_and(|(_, p)| moderates(p)),
+                    None => self
+                        .channels
+                        .values()
+                        .any(|(g, p)| g == guild_id && moderates(p)),
+                };
+                if handles && *hidden_from != Some(me) {
+                    Route::Forward
+                } else {
+                    Route::Skip
+                }
+            }
             // DM calls come on the user's own topic.
             ServerEvent::VoiceStateUpdate(vs) if vs.guild_id.is_none() => Route::Forward,
             ServerEvent::VoiceStateRemove { guild_id: None, .. } => Route::Forward,

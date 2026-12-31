@@ -28,6 +28,8 @@ import { useApi } from "../../store/session";
 import { Avatar, Modal, onTabListKey } from "../common";
 import { confirmDialog } from "../dialogs";
 import { ReportList } from "../moderation/ReportList";
+import { ReviewBadge } from "../ReviewBadge";
+import { useOperatorReviews } from "../../store/reviews";
 import { Guilds, Overview } from "./Directory";
 import { RegistrationInvites } from "./RegistrationInvites";
 import { useAction } from "../useAction";
@@ -537,6 +539,7 @@ function Transparency() {
 export function AdminModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("overview");
+  const reviews = useOperatorReviews(useApi().serverName);
   return (
     <Modal title={t("admin.title")} onClose={onClose} wide>
       <div className="tabs" role="tablist" onKeyDown={onTabListKey}>
@@ -551,6 +554,7 @@ export function AdminModal({ onClose }: { onClose: () => void }) {
             onClick={() => setTab(id)}
           >
             {t(`admin.tabs.${id}`)}
+            {id === "reports" && <ReviewBadge count={reviews} />}
           </button>
         ))}
       </div>

@@ -33,10 +33,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, PgConnection};
 
 use super::account::require_local;
-use super::admin::require_admin;
+use super::admin::{is_admin, require_admin};
 use super::attachments::UploadSlot;
 use super::avatars::{cached_image, genuine, prepare_image, unreadable, valid_hash};
 use super::image_cache;
+use super::reviews;
 use super::{load_user, USER_COLUMNS};
 use crate::audit::{operator, record_operator_in};
 use crate::auth::AuthUser;
@@ -370,14 +371,6 @@ async fn fetch_own(state: &AppState, me: Snowflake, id: Snowflake) -> ApiResult<
     to_decoration(state, row)
 }
 
-async fn is_admin(state: &AppState, me: Snowflake) -> ApiResult<bool> {
-    match require_admin(state, me).await {
-        Ok(()) => Ok(true),
-        Err(e) if e.status == StatusCode::FORBIDDEN => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 async fn is_reviewer(state: &AppState, me: Snowflake) -> ApiResult<bool> {
     if is_admin(state, me).await? {
         return Ok(true);
@@ -398,6 +391,25 @@ async fn require_reviewer(state: &AppState, me: Snowflake) -> ApiResult<()> {
     }
 }
 
+/// Submissions and reported images `me` can decide about; 0 for everyone
+/// who isn't a reviewer. Appointed reviewers can't decide about their own
+/// submissions (see [`review`]).
+pub async fn open_reviews(state: &AppState, me: Snowflake) -> ApiResult<u64> {
+    if !is_reviewer(state, me).await? {
+        return Ok(0);
+    }
+    let open: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM decorations
+                 WHERE status = 'pending' AND ($1 OR creator_id IS DISTINCT FROM $2))
+              + (SELECT count(DISTINCT hash) FROM decoration_reports)",
+    )
+    .bind(is_admin(state, me).await?)
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(open as u64)
+}
+
 // -------------------------------------------------------- own decorations
 
 /// `GET /users/@me/decorations`
@@ -412,25 +424,14 @@ async fn mine(
     .bind(db_id(me))
     .fetch_all(&state.db)
     .await?;
-    let can_review = is_reviewer(&state, me).await?;
-    let open_reviews: i64 = if can_review {
-        sqlx::query_scalar(
-            "SELECT (SELECT count(*) FROM decorations WHERE status = 'pending')
-                  + (SELECT count(DISTINCT hash) FROM decoration_reports)",
-        )
-        .fetch_one(&state.db)
-        .await?
-    } else {
-        0
-    };
     Ok(Json(MyDecorations {
         items: rows
             .into_iter()
             .map(|r| to_decoration(&state, r))
             .collect::<ApiResult<_>>()?,
-        can_review,
+        can_review: is_reviewer(&state, me).await?,
         can_manage_reviewers: is_admin(&state, me).await?,
-        open_reviews: open_reviews as u64,
+        open_reviews: open_reviews(&state, me).await?,
     }))
 }
 
@@ -512,6 +513,7 @@ async fn delete_own(
     .await?
     .ok_or_else(not_found)?;
     delete_unused(&state, vec![hash]).await;
+    reviews::decorations_changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -530,6 +532,7 @@ async fn submit(
     .bind(db_id(me))
     .execute(&state.db)
     .await?;
+    reviews::decorations_changed(&state).await;
     Ok(Json(fetch_own(&state, me, id).await?))
 }
 
@@ -548,6 +551,7 @@ async fn withdraw(
     .bind(db_id(me))
     .execute(&state.db)
     .await?;
+    reviews::decorations_changed(&state).await;
     Ok(Json(fetch_own(&state, me, id).await?))
 }
 
@@ -710,6 +714,7 @@ async fn report(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    reviews::decorations_changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -833,6 +838,7 @@ async fn review(
     }
     record_operator_in(&mut tx, &state, me, action, creator.map(sf), &details).await?;
     tx.commit().await?;
+    reviews::decorations_changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -887,6 +893,7 @@ async fn remove_image(
     }
     tx.commit().await?;
     delete_unused(&state, vec![hash]).await;
+    reviews::decorations_changed(&state).await;
     for (user, queued) in changed {
         super::users::profile_changed(&state, user, queued).await?;
     }
@@ -904,6 +911,7 @@ async fn dismiss_reports(
         .bind(&hash)
         .execute(&state.db)
         .await?;
+    reviews::decorations_changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -957,6 +965,7 @@ async fn add_reviewer(
         record_operator_in(&mut tx, &state, me, action, Some(sf(id)), &[]).await?;
     }
     tx.commit().await?;
+    reviews::reviewer_changed(&state, sf(id));
     Ok(Json(load_user(&state, sf(id)).await?))
 }
 
@@ -978,6 +987,7 @@ async fn remove_reviewer(
         record_operator_in(&mut tx, &state, me, action, Some(sf(id)), &[]).await?;
     }
     tx.commit().await?;
+    reviews::reviewer_changed(&state, sf(id));
     Ok(StatusCode::NO_CONTENT)
 }
 

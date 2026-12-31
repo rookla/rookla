@@ -1027,6 +1027,11 @@
     "wasMe": "Das war ich",
     "removeConfirm": "„{{name}}“ aus deinem Konto entfernen? Es kann dann keine neuen verschlüsselten Nachrichten mehr lesen."
   },
+  "reviews": {
+    "open_one": "{{count}} offene Prüfung",
+    "open_other": "{{count}} offene Prüfungen",
+    "guildReports": "Offene Meldungen"
+  },
   "unread": {
     "unread": "ungelesen",
     "newMessages": "Neue Nachrichten",

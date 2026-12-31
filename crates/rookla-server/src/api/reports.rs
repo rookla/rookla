@@ -24,7 +24,7 @@ use rookla_proto::{Permissions, Snowflake};
 use sqlx::AssertSqlSafe;
 use time::OffsetDateTime;
 
-use super::{channel_access, guild_access, ChannelAccess};
+use super::{channel_access, guild_access, reviews, ChannelAccess};
 use crate::audit::{self, action};
 use crate::auth::AuthUser;
 use crate::error::{validate_text, ApiError, ApiResult};
@@ -80,6 +80,18 @@ pub struct ReportRow {
 impl ReportRow {
     pub fn is_escalated(&self) -> bool {
         self.escalated
+    }
+
+    pub fn guild_id(&self) -> Option<Snowflake> {
+        self.guild_id.map(sf)
+    }
+
+    pub fn channel_id(&self) -> Snowflake {
+        sf(self.channel_id)
+    }
+
+    pub fn reported_user(&self) -> Snowflake {
+        sf(self.reported_id)
     }
 }
 
@@ -248,6 +260,7 @@ pub async fn create(
     }
     tracing::info!(report_id = %id, %channel_id, escalated, "message reported");
     let row = fetch_report(&state, id).await?;
+    reviews::report_changed(&state, &row).await;
     Ok((StatusCode::CREATED, Json(to_report(&state, row))))
 }
 
@@ -336,6 +349,36 @@ pub async fn list_guild(
     ))
 }
 
+/// How many open reports of the guild `me` may handle: the length of
+/// [`list_guild`], and 0 for everyone who isn't a moderator.
+pub async fn open_guild_reports(
+    state: &AppState,
+    guild_id: Snowflake,
+    me: Snowflake,
+) -> ApiResult<u64> {
+    let scope = match ReportScope::load(state, guild_id, me).await {
+        Ok(scope) => scope,
+        // No moderator, or left the guild meanwhile.
+        Err(e) if matches!(e.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => {
+            return Ok(0)
+        }
+        Err(e) => return Err(e),
+    };
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM reports WHERE guild_id = $1 AND status = $2
+           AND ($3 OR channel_id = ANY($4)) AND ($5 OR reported_user_id <> $6)",
+    )
+    .bind(db_id(guild_id))
+    .bind(STATUS_OPEN)
+    .bind(scope.all_channels)
+    .bind(&scope.channels)
+    .bind(scope.owner)
+    .bind(db_id(me))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(open as u64)
+}
+
 /// Which reports of a guild a moderator may handle.
 struct ReportScope {
     /// Owner and administrators: also reports from deleted channels.
@@ -416,6 +459,7 @@ pub async fn escalate_guild(
         .execute(&state.db)
         .await?;
     let row = fetch_report(&state, report_id).await?;
+    reviews::report_changed(&state, &row).await;
     Ok(Json(to_report(&state, row)))
 }
 
@@ -545,5 +589,6 @@ pub async fn resolve(
         }
     }
     let row = fetch_report(state, sf(row.id)).await?;
+    reviews::report_changed(state, &row).await;
     Ok(to_report(state, row))
 }

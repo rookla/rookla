@@ -382,6 +382,23 @@ pub struct ReportQuery {
     pub before: Option<Snowflake>,
 }
 
+/// `GET /users/@me/reviews`: what waits for the caller's decision here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenReviews {
+    /// Guilds with open reports the caller may handle.
+    pub guilds: Vec<GuildOpenReports>,
+    /// Open escalated reports (0 unless the caller is an operator).
+    pub reports: u64,
+    /// Decorations to review (0 unless the caller is a reviewer).
+    pub decorations: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildOpenReports {
+    pub guild_id: Snowflake,
+    pub reports: u64,
+}
+
 // --------------------------------------------------------------- admin
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

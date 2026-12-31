@@ -76,6 +76,16 @@ export interface Report {
   resolved_at: string | null;
 }
 
+/** What waits for my decision on a server (`GET /users/@me/reviews`). */
+export interface OpenReviews {
+  /** Guilds with open reports I may handle. */
+  guilds: { guild_id: Id; reports: number }[];
+  /** Open escalated reports (0 unless I'm an operator). */
+  reports: number;
+  /** Decorations to review (0 unless I'm a reviewer). */
+  decorations: number;
+}
+
 export interface AdminUser {
   user: User;
   is_admin: boolean;
@@ -216,6 +226,7 @@ export const blockUser = (api: ApiClient, handle: string) =>
   api.request<PrivacySettings>("PUT", `/users/@me/blocks/${encodeURIComponent(handle)}`);
 export const unblockUser = (api: ApiClient, handle: string) =>
   api.request<PrivacySettings>("DELETE", `/users/@me/blocks/${encodeURIComponent(handle)}`);
+export const openReviews = (api: ApiClient) => api.request<OpenReviews>("GET", "/users/@me/reviews");
 export const myReports = (api: ApiClient) => api.request<Report[]>("GET", "/users/@me/reports");
 
 // ------------------------------------------------------------ moderation

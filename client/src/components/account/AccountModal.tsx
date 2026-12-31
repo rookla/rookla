@@ -25,6 +25,8 @@ import { MyData } from "./MyData";
 import { TwoFactor } from "./TwoFactor";
 import { MyFiles, StorageUsage } from "./MyFiles";
 import { ReportList } from "../moderation/ReportList";
+import { ReviewBadge } from "../ReviewBadge";
+import { useDecorationReviews } from "../../store/reviews";
 import { VoiceSettingsFields } from "../voice/Voice";
 import { useAction } from "../useAction";
 import { PushSettings } from "./PushSettings";
@@ -454,6 +456,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
   const [tab, setTab] = useState<AccountTab>(initialTab);
   const api = useHomeApi();
   const [memberInvites, setMemberInvites] = useState(false);
+  const reviews = useDecorationReviews();
   useEffect(() => {
     let live = true;
     registrationInfo(api).then(
@@ -494,6 +497,7 @@ export function AccountModal({ onClose, initialTab = "profile" }: { onClose: () 
                 onClick={() => setTab(id)}
               >
                 {t(`account.tabs.${id}`)}
+                {id === "decorations" && <ReviewBadge count={reviews} />}
               </button>
             ))}
           </nav>

@@ -1027,6 +1027,11 @@
     "wasMe": "That was me",
     "removeConfirm": "Remove “{{name}}” from your account? It can no longer read new encrypted messages."
   },
+  "reviews": {
+    "open_one": "{{count}} item to review",
+    "open_other": "{{count}} items to review",
+    "guildReports": "Open reports"
+  },
   "unread": {
     "unread": "unread",
     "newMessages": "New messages",

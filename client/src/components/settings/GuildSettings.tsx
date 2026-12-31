@@ -16,6 +16,8 @@ import { filterMembers, MemberFilter, MoreMembers, PICKER_MAX } from "../MemberF
 import { Icon } from "../icons";
 import { AvatarCropper } from "../account/AvatarCropper";
 import { GuildIcon } from "../GuildIcon";
+import { ReviewBadge } from "../ReviewBadge";
+import { useGuildReviews } from "../../store/reviews";
 
 type Tab = "overview" | "roles" | "members" | "reports" | "invites" | "bans" | "audit";
 
@@ -590,10 +592,19 @@ function Members({ guild }: { guild: GuildEntry }) {
   );
 }
 
-export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: () => void }) {
+export function GuildSettings({
+  guildId,
+  onClose,
+  initialTab = "overview",
+}: {
+  guildId: string;
+  onClose: () => void;
+  initialTab?: Tab;
+}) {
   const { t } = useTranslation();
   const guild = useChat((s) => s.guilds[guildId]);
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const reviews = useGuildReviews(guildId);
   if (!guild) return null;
 
   const perms = guild.my_permissions;
@@ -616,6 +627,7 @@ export function GuildSettings({ guildId, onClose }: { guildId: string; onClose: 
             onClick={() => setTab(id)}
           >
             {t(`settings.tabs.${id}`)}
+            {id === "reports" && <ReviewBadge count={reviews} />}
           </button>
         ))}
       </div>

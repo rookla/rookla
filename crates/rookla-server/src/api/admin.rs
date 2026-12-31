@@ -43,6 +43,14 @@ pub async fn require_admin(state: &AppState, user: Snowflake) -> ApiResult<()> {
     }
 }
 
+pub async fn is_admin(state: &AppState, user: Snowflake) -> ApiResult<bool> {
+    match require_admin(state, user).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.status == StatusCode::FORBIDDEN => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// `GET /admin/reports?status=&before=`: escalated reports.
 pub async fn reports(
     State(state): State<Arc<AppState>>,

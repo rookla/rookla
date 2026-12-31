@@ -29,6 +29,8 @@ import { AdminModal } from "./admin/AdminModal";
 import { useAccount } from "../store/hooks";
 import { useJoinVoice, VoiceChannelItem, VoicePanel } from "./voice/Voice";
 import { MentionBadge } from "./GuildRail";
+import { ReviewBadge } from "./ReviewBadge";
+import { useDecorationReviews, useGuildReviews, useOperatorReviews } from "../store/reviews";
 import { MyAvatar, PresenceAvatar, StatusDot } from "./Presence";
 import { effectiveStatus, MY_STATUSES, usePresence } from "../store/presence";
 import { ContextMenuHost, contextMenuPoint, MenuItem, useContextMenu, useMenu, useMenuHost, type Point } from "./Menu";
@@ -225,6 +227,7 @@ const lowerHalf = (e: DragEvent) => {
 
 function GuildChannels({ guild }: { guild: GuildEntry }) {
   const { t } = useTranslation();
+  const reviews = useGuildReviews(guild.key);
   const api = useApiFor(guild.server);
   const myId = useChat((s) => s.meByServer[guild.server]?.id);
   const homeServer = useChat((s) => s.homeServer);
@@ -477,6 +480,7 @@ function GuildChannels({ guild }: { guild: GuildEntry }) {
             <span>{guild.name}</span>
             {guild.server !== homeServer && <span className="muted small">{guild.server}</span>}
           </span>
+          <ReviewBadge count={reviews} />
           <Icon name="chevronDown" size={16} />
         </button>
         {menu.open && (
@@ -765,6 +769,10 @@ function UserPanel() {
   const server = useChat(selectedServer);
   const menu = useMenu();
   const shown = effectiveStatus(pref, away);
+  const decorationReviews = useDecorationReviews();
+  const escalated = useOperatorReviews(server);
+  const operatorReviews = account?.is_admin ? escalated : 0;
+  const reviews = decorationReviews + operatorReviews;
 
   const open = (next: NonNullable<typeof panel>) => {
     menu.close(false);
@@ -782,7 +790,10 @@ function UserPanel() {
             type="button"
             className="user-info"
             {...menu.triggerProps}
-            aria-label={t("userMenu.open", { name: me.display_name, status: t(`presence.${shown === "invisible" ? "offline" : shown}`) })}
+            aria-label={[
+              t("userMenu.open", { name: me.display_name, status: t(`presence.${shown === "invisible" ? "offline" : shown}`) }),
+              ...(reviews > 0 ? [t("reviews.open", { count: reviews })] : []),
+            ].join(", ")}
           >
             <MyAvatar user={me} size={32} />
             <span className="user-text">
@@ -791,6 +802,7 @@ function UserPanel() {
                 {me.handle}
               </span>
             </span>
+            <ReviewBadge count={reviews} />
           </button>
           <button
             type="button"
@@ -828,7 +840,7 @@ function UserPanel() {
             {t("userMenu.profile")}
           </button>
           <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "decorations" })}>
-            {t("userMenu.decorations")}
+            {t("userMenu.decorations")} <ReviewBadge count={decorationReviews} />
           </button>
           <button type="button" role="menuitem" onClick={() => open({ kind: "account", tab: "appearance" })}>
             {t("userMenu.appearance")}
@@ -838,7 +850,7 @@ function UserPanel() {
           </button>
           {account?.is_admin && server && (
             <button type="button" role="menuitem" onClick={() => open({ kind: "admin", server })}>
-              {t("admin.open")}
+              {t("admin.open")} <ReviewBadge count={operatorReviews} />
             </button>
           )}
           <div className="menu-separator" role="separator" />

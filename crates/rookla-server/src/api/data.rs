@@ -430,7 +430,10 @@ pub async fn erase(
     }
     tx.commit().await?;
 
-    super::decorations::delete_unused(state, decorations).await;
+    if !decorations.is_empty() {
+        super::decorations::delete_unused(state, decorations).await;
+        super::reviews::decorations_changed(state).await;
+    }
 
     // Rejects every token and closes gateway connections.
     state.guard.set_suspended(me, true);
